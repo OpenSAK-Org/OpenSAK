@@ -623,8 +623,21 @@ def test_pause_between_requests_keeps_the_windows_alive(server, public, monkeypa
         def keep_alive(self):
             self.kept_alive += 1
 
+    # The pause goes through MacroRuntime._wait(), whose repaints
+    # test_macro_wait_1398 counts on a fake clock; counting them here, in
+    # real time, fails on a busy CI runner, whose waits overshoot.
+    waits: list[float] = []
+    real_wait = MacroRuntime._wait
+
+    def spy(self, seconds):
+        waits.append(seconds)
+        real_wait(self, seconds)
+
+    monkeypatch.setattr(MacroRuntime, "_wait", spy)
     host = Waiting()
     run(host, f'opensak.get_url("{url(server, "/")}")')
+    assert waits == []                          # no pause before the first request
     before = host.kept_alive                    # the request itself may keep it alive too
     run(host, f'opensak.get_url("{url(server, "/")}")\nopensak.get_url("{url(server, "/")}")')
-    assert host.kept_alive - before >= 5
+    assert len(waits) == 1 and 0 < waits[0] <= 0.5
+    assert host.kept_alive - before >= 1

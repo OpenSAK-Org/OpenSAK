@@ -21,6 +21,7 @@ from opensak.db.database import get_engine, get_session
 from opensak.db.models import Cache
 from opensak.macro import MacroError, MacroRuntime, WriteApproval
 from opensak.macro import db_access, sql
+from opensak.macro import runtime as macro_runtime
 from opensak.utils import flags
 
 
@@ -49,6 +50,14 @@ def _write(monkeypatch):
     db_access.reset_session()
     yield
     db_access.reset_session()
+
+
+@pytest.fixture
+def every_tick(monkeypatch):
+    """Keep the windows alive at every tick, not at most every
+    KEEP_ALIVE_INTERVAL_S: the count then follows the work done, not how
+    fast the machine does it (on CI a statement may take only 0.2 s)."""
+    monkeypatch.setattr(macro_runtime, "KEEP_ALIVE_INTERVAL_S", 0.0)
 
 
 class Window:
@@ -127,20 +136,20 @@ def cancel_during(rt: MacroRuntime, source: str) -> float:
 # ── Keeping the windows alive ───────────────────────────────────────────────
 
 
-def test_a_long_query_keeps_the_windows_alive():
+def test_a_long_query_keeps_the_windows_alive(every_tick):
     host = Host()
     out = run(host, f'print(opensak.sql("{counting()}")[1].c)')
     assert out == ["5000000"]                       # the result is unchanged
     assert host.kept_alive >= 5
 
 
-def test_sql_each_keeps_the_windows_alive():
+def test_sql_each_keeps_the_windows_alive(every_tick):
     host = Host()
     out = run(host, f'for row in opensak.sql_each("{counting()}") do print(row.c) end')
     assert out == ["5000000"] and host.kept_alive >= 5
 
 
-def test_a_long_write_keeps_the_windows_alive():
+def test_a_long_write_keeps_the_windows_alive(every_tick):
     host = Host()
     run(host, 'opensak.sql_write("UPDATE caches SET user_sort = '
               f'({counting("2000000")}) WHERE gc_code LIKE \'GCSQ%\'")')
@@ -150,7 +159,7 @@ def test_a_long_write_keeps_the_windows_alive():
     assert host.kept_alive >= 5
 
 
-def test_an_open_progress_window_is_repainted_instead():
+def test_an_open_progress_window_is_repainted_instead(every_tick):
     host = Host()
     run(host, f'local p = opensak.progress("Working", 10)\np:update(3, "three")\n'
               f'opensak.sql("{counting()}")\np:close()')
