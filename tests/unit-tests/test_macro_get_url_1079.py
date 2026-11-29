@@ -608,3 +608,36 @@ def test_web_site_questions_are_asked_on_the_macros_thread(server, public, tmp_p
         macro=tmp_path / "m.lua")
     assert [a["host"] for a in host.asked] == ["a.example.test", "b.example.test"]
     assert host.threads == [threading.main_thread()] * 2
+
+
+def test_pause_between_requests_keeps_the_windows_alive(server, public, monkeypatch):
+    # #1398: the pause between two requests to one host waited without
+    # letting the GUI paint.
+    monkeypatch.setattr(net_access, "MIN_INTERVAL_S", 0.5)
+
+    class Waiting(Host):
+        def __init__(self):
+            super().__init__()
+            self.kept_alive = 0
+
+        def keep_alive(self):
+            self.kept_alive += 1
+
+    # The pause goes through MacroRuntime._wait(), whose repaints
+    # test_macro_wait_1398 counts on a fake clock; counting them here, in
+    # real time, fails on a busy CI runner, whose waits overshoot.
+    waits: list[float] = []
+    real_wait = MacroRuntime._wait
+
+    def spy(self, seconds):
+        waits.append(seconds)
+        real_wait(self, seconds)
+
+    monkeypatch.setattr(MacroRuntime, "_wait", spy)
+    host = Waiting()
+    run(host, f'opensak.get_url("{url(server, "/")}")')
+    assert waits == []                          # no pause before the first request
+    before = host.kept_alive                    # the request itself may keep it alive too
+    run(host, f'opensak.get_url("{url(server, "/")}")\nopensak.get_url("{url(server, "/")}")')
+    assert len(waits) == 1 and 0 < waits[0] <= 0.5
+    assert host.kept_alive - before >= 1
