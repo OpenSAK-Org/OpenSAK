@@ -95,7 +95,7 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | FileCopy / FileErase | ✅ | `copy_file`, `move_file`, `delete_file`: data and picture file types only (no programs or scripts), write permission on the folder |
 | MkDir / RmDir | ✅ | `create_folder`, `delete_folder` (empty folders only) |
 | DriveExists | 🚫 | Windows-specific |
-| ZipFile | ✅ partial | `zip_files(target, entries)`: files the macro may read and texts, under relative names; only the macro's own database (`macro_db()`); no unzip |
+| ZipFile | ✅ partial | `zip_files(target, entries)`: files the macro may read and texts, under relative names; only the macro's own database (`macro_db()`); `{append=true}` adds to an existing ZIP, e.g. one database after the other; no unzip |
 
 ### Geocaching.com access
 

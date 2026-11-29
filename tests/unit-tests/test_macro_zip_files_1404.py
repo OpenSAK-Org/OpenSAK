@@ -191,6 +191,118 @@ def test_cancelled_while_zipping_leaves_the_old_target(src, out, monkeypatch):
     assert list(out.iterdir()) == [target]      # no half-written temporary file
 
 
+# ── append = true ────────────────────────────────────────────────────────────
+
+def _append(target: Path, entries: str, permissions, host=None):
+    return _run(f'print(opensak.zip_files("{_p(target)}", {entries}, {{ append = true }}))',
+                permissions, host)
+
+
+def test_append_adds_after_the_existing_entries(src, out):
+    target = out / "a.zip"
+    _run(f'opensak.zip_files("{_p(target)}", {{ {{ text = "1", name = "one.txt" }}, '
+         f'{{ path = "{_p(src / "pq.gpx")}", name = "Found/pq.gpx" }} }})', _perms(src, out))
+    with zipfile.ZipFile(target) as zf:
+        before = {i.filename: (i.date_time, i.external_attr) for i in zf.infolist()}
+    lines = _append(target, '{ { text = "2", name = "two.txt" } }', _perms(src, out))
+    assert lines == [str(resolve_path(target))]
+    with zipfile.ZipFile(target) as zf:
+        assert zf.testzip() is None
+        assert zf.namelist() == ["one.txt", "Found/pq.gpx", "two.txt"]
+        assert zf.read("one.txt") == b"1" and zf.read("two.txt") == b"2"
+        assert zf.read("Found/pq.gpx") == b"<gpx>caches</gpx>"
+        # The kept entries keep their time and attributes.
+        for name, kept in before.items():
+            info = zf.getinfo(name)
+            assert (info.date_time, info.external_attr) == kept
+    assert list(out.iterdir()) == [target]
+
+
+def test_append_creates_a_missing_zip(src, out):
+    _append(out / "new.zip", '{ { text = "x", name = "x.txt" } }', _perms(src, out))
+    assert _names(out / "new.zip") == ["x.txt"]
+
+
+def test_append_keeps_a_zip_made_elsewhere(src, out):
+    # Folders and stored (uncompressed) entries of another tool's ZIP survive.
+    target = out / "a.zip"
+    with zipfile.ZipFile(target, "w") as zf:
+        zf.writestr("Folder/", b"")
+        zf.writestr(zipfile.ZipInfo("Folder/stored.txt"), b"stored")
+    _append(target, '{ { text = "x", name = "x.txt" } }', _perms(src, out))
+    with zipfile.ZipFile(target) as zf:
+        assert zf.namelist() == ["Folder/", "Folder/stored.txt", "x.txt"]
+        assert zf.read("Folder/stored.txt") == b"stored"
+        assert zf.getinfo("Folder/").is_dir()
+
+
+def test_append_refuses_a_name_the_zip_has(src, out):
+    target = out / "a.zip"
+    _run(f'opensak.zip_files("{_p(target)}", {{ {{ text = "1", name = "Found/sqlite.db3" }} }})',
+         _perms(src, out))
+    before = target.read_bytes()
+    with pytest.raises(MacroError, match="already has 'Found/sqlite.db3'"):
+        _append(target, '{ { text = "2", name = "found\\\\SQLite.db3" } }', _perms(src, out))
+    assert target.read_bytes() == before
+    assert list(out.iterdir()) == [target]
+
+
+def test_append_to_a_file_that_is_no_zip(src, out):
+    target = out / "a.zip"
+    target.write_bytes(b"not a zip")
+    with pytest.raises(MacroError, match="not a ZIP file"):
+        _append(target, '{ { text = "x", name = "x.txt" } }', _perms(src, out))
+    assert target.read_bytes() == b"not a zip"
+
+
+def test_append_counts_the_existing_entries_in_the_limits(src, out, monkeypatch):
+    target = out / "a.zip"
+    _run(f'opensak.zip_files("{_p(target)}", {{ {{ text = "12345", name = "a.txt" }} }})',
+         _perms(src, out))
+    monkeypatch.setattr("opensak.macro.runtime.MAX_ZIP_ENTRIES", 1)
+    with pytest.raises(MacroError, match="at most 1 entries"):
+        _append(target, '{ { text = "x", name = "x.txt" } }', _perms(src, out))
+    monkeypatch.setattr("opensak.macro.runtime.MAX_ZIP_ENTRIES", 10)
+    monkeypatch.setattr("opensak.macro.runtime.MAX_ZIP_BYTES", 8)
+    with pytest.raises(MacroError, match="larger than"):
+        _append(target, '{ { text = "6789", name = "x.txt" } }', _perms(src, out))
+    assert _names(target) == ["a.txt"]
+
+
+def test_append_needs_read_permission_on_the_zip(out):
+    # A folder macros may write but not read.
+    folder = out / "write_only"
+    folder.mkdir()
+    target = folder / "a.zip"
+    with zipfile.ZipFile(target, "w") as zf:
+        zf.writestr("a.txt", b"a")
+    host = FakeHost(FolderApproval.DENY)
+    with pytest.raises(MacroError, match="denied by the user"):
+        _append(target, '{ { text = "x", name = "x.txt" } }',
+                [FolderPermission(str(folder), read=False, write=True)], host)
+    assert host.asked == [(resolve_path(folder), False)]
+    assert _names(target) == ["a.txt"]
+
+
+def test_cancelled_while_appending_leaves_the_old_zip(src, out, monkeypatch):
+    monkeypatch.setattr("opensak.macro.runtime.ZIP_CHUNK_BYTES", 1024)
+    monkeypatch.setattr("opensak.macro.runtime.KEEP_ALIVE_INTERVAL_S", 0)
+    (src / "big.gpx").write_bytes(os.urandom(64 * 1024))
+    target = out / "a.zip"
+    _run(f'opensak.zip_files("{_p(target)}", '
+         f'{{ {{ path = "{_p(src / "big.gpx")}", name = "big.gpx" }} }})', _perms(src, out))
+    before = target.read_bytes()
+    host = FakeHost()
+    runtime = MacroRuntime(host, output=lambda line: None,
+                           folder_permissions=_perms(src, out))
+    host.on_keep_alive = runtime.cancel
+    with pytest.raises(MacroError, match="cancelled"):
+        runtime.run(f'opensak.zip_files("{_p(target)}", '
+                    '{ { text = "x", name = "x.txt" } }, { append = true })')
+    assert target.read_bytes() == before
+    assert list(out.iterdir()) == [target]
+
+
 # ── Names in the archive ─────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("name", [
@@ -324,6 +436,47 @@ def test_the_macros_database_is_not_zipped_inside_a_transaction(tmp_db, out):
     assert not (out / "a.zip").exists()
 
 
+MULTI_BACKUP = """
+    local zip, db = "backup.zip", opensak.macro_db()
+    local names = { "Found", "Archive", "Zürich 2" }
+    for i, name in ipairs(names) do
+        opensak.sql("DROP TABLE IF EXISTS macro.Caches")
+        opensak.sql("CREATE TABLE macro.Caches (Code TEXT PRIMARY KEY)")
+        opensak.sql("INSERT INTO macro.Caches VALUES ('GC" .. i .. "')")
+        opensak.zip_files(zip, { { path = db, name = "GSAK/" .. name .. "/sqlite.db3" } },
+                          { overwrite = i == 1, append = i > 1 })
+    end
+    print(opensak.zip_files(zip, {
+        { text = "Valid GSAK Backup", name = "GSAK/GSAKValid.txt" },
+        { text = table.concat(names, "\\n") .. "\\n", name = "GSAK/GsakData.txt" },
+    }, { append = true }))
+"""
+
+
+def test_several_databases_from_one_macro_database(tmp_db, out, tmp_path):
+    lines = _run(MULTI_BACKUP, [FolderPermission(str(out), read=True, write=True)],
+                 chunk_name="cachedb.lua", base_dir=out)
+    zip_file = out / "backup.zip"
+    assert lines[-1] == str(resolve_path(zip_file))
+    names = ["Found", "Archive", "Zürich 2"]
+    assert _names(zip_file) == [*(f"GSAK/{n}/sqlite.db3" for n in names),
+                                "GSAK/GSAKValid.txt", "GSAK/GsakData.txt"]
+    unpacked = tmp_path / "unpacked"
+    with zipfile.ZipFile(zip_file) as zf:
+        assert zf.read("GSAK/GsakData.txt") == "Found\nArchive\nZürich 2\n".encode("utf-8")
+        zf.extractall(unpacked)
+    # Each database is the macro database as it was when it was added.
+    for i, name in enumerate(names, start=1):
+        conn = sqlite3.connect(unpacked / "GSAK" / name / "sqlite.db3")
+        try:
+            assert conn.execute("SELECT Code FROM Caches").fetchall() == [(f"GC{i}",)]
+        finally:
+            conn.close()
+    assert sorted(d.name for d in list_gsak_backup(zip_file).databases) == sorted(names)
+    # Still only the one macro database next to the macro.
+    assert sorted(f.name for f in out.iterdir()) == ["backup.zip", "cachedb.db3"]
+
+
 def test_works_without_a_window(tmp_db, out):
     lines: list[str] = []
     host = HeadlessHost(output=lines.append, status=lines.append)
@@ -352,6 +505,10 @@ def test_works_without_a_window(tmp_db, out):
     ('opensak.zip_files(T, { { name = "x.txt", path = "" } })', "path must be a file path"),
     ('opensak.zip_files(T, { { name = "x.txt", text = "x" } }, { overwrite = 1 })',
      "overwrite must be true or false"),
+    ('opensak.zip_files(T, { { name = "x.txt", text = "x" } }, { append = "yes" })',
+     "append must be true or false"),
+    ('opensak.zip_files(T, { { name = "x.txt", text = "x" } }, '
+     '{ overwrite = true, append = true })', "overwrite and append exclude each other"),
     ('opensak.zip_files(T, { { name = "x.txt", text = "x" } }, { replace = true })',
      "unknown option"),
 ])
