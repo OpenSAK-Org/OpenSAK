@@ -707,6 +707,52 @@ def safe_copy(
     return final
 
 
+def safe_zip(
+    path: str | Path,
+    entries: Iterable[tuple[str, Optional[Path], Optional[bytes]]],
+    permissions: Optional[Iterable[FolderPermission]] = None,
+    chunk_bytes: int = 1024 * 1024,
+    on_chunk: Optional[Callable[[], None]] = None,
+) -> Path:
+    """Write the ZIP file *path* for a macro through safe_write_stream()
+    (so every check of a write applies, and a failed run leaves no
+    half-written ZIP) and return the resolved target.
+
+    *entries* are ``(name, source, data)``: under the archive *name*,
+    either the already read-checked, resolved file *source*, or the bytes
+    *data*. The caller checks the names. A file is copied *chunk_bytes* at
+    a time, never read into memory whole, and *on_chunk* is called after
+    each piece (to keep the windows painting, or to stop a cancelled run
+    by raising). Compressed with deflate; ZIP64 where needed, so large
+    files and many entries are fine.
+    """
+    import time
+    import zipfile
+
+    planned = list(entries)
+    now = time.localtime()[:6]
+
+    def write(f: IO[Any]) -> None:
+        with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+            for name, source, data in planned:
+                if source is None:
+                    info = zipfile.ZipInfo(name, date_time=now)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.external_attr = 0o644 << 16
+                    zf.writestr(info, data or b"")
+                    continue
+                info = zipfile.ZipInfo.from_file(source, name, strict_timestamps=False)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                # The size from_file() set lets zipfile pick ZIP64 up front.
+                with open(source, "rb") as src, zf.open(info, "w") as out:
+                    while chunk := src.read(chunk_bytes):
+                        out.write(chunk)
+                        if on_chunk is not None:
+                            on_chunk()
+
+    return safe_write_stream(path, write, permissions, allowed_suffixes=(".zip",))[0]
+
+
 def safe_delete(
     path: str | Path,
     permissions: Optional[Iterable[FolderPermission]] = None,
