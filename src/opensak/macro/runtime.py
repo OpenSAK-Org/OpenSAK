@@ -45,6 +45,7 @@ import queue
 import sqlite3
 import threading
 import time
+import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -4570,13 +4571,41 @@ class MacroRuntime:
             raise MacroError(f"{func}: {where}: file not found: {source}")
         return source
 
+    def _zip_to_append(self, func: str, target: Path, names: dict[str, str],
+                       count: int, total: int) -> Path:
+        """The existing ZIP *target* that `append = true` adds to: readable
+        for the macro, a ZIP, with none of the new *names* (casefolded →
+        name) in it, and within the limits together with the *count* new
+        entries of *total* bytes."""
+        source = self._check_access(target, write=False)
+        try:
+            with zipfile.ZipFile(source) as zf:
+                infos = zf.infolist()
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise MacroError(f"{func}: cannot add to {source} — it is not a ZIP file "
+                             f"({exc})") from None
+        for info in infos:
+            folded = info.filename.casefold()
+            if folded in names:
+                raise MacroError(f"{func}: {source} already has {info.filename!r} "
+                                 f"(the entry {names[folded]!r})")
+        if count + len(infos) > MAX_ZIP_ENTRIES:
+            raise MacroError(f"{func}: at most {MAX_ZIP_ENTRIES} entries")
+        if total + sum(i.file_size for i in infos) > MAX_ZIP_BYTES:
+            raise MacroError(f"{func}: the files are larger than "
+                             f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB together")
+        return source
+
     def _zip_files(self, target=None, entries=None, options=None) -> str:
         func = "opensak.zip_files"
         dest = self._file_arg(func, target, "target ZIP file")
-        opts = self._options(func, {"overwrite": "overwrite"}, options)
-        overwrite = opts.get("overwrite", False)
-        if not isinstance(overwrite, bool):
-            raise MacroError(f"{func}: overwrite must be true or false, got {overwrite!r}")
+        opts = self._options(func, {"overwrite": "overwrite", "append": "append"}, options)
+        for key in ("overwrite", "append"):
+            if not isinstance(opts.get(key, False), bool):
+                raise MacroError(f"{func}: {key} must be true or false, got {opts[key]!r}")
+        overwrite, append = opts.get("overwrite", False), opts.get("append", False)
+        if overwrite and append:
+            raise MacroError(f"{func}: overwrite and append exclude each other")
         items = _from_lua(entries) if _is_lua_table(entries) else None
         if not isinstance(items, list) or not items:
             raise MacroError(f'{func}: entries must be a list of tables, e.g. '
@@ -4625,9 +4654,12 @@ class MacroRuntime:
                                  f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB together")
         permissions = self._writable(func, dest, (".zip",))
         resolved = check_access(dest, write=True, permissions=permissions)
-        if resolved.exists() and not overwrite:
+        keep = None
+        if resolved.exists() and append:
+            keep = self._zip_to_append(func, resolved, names, len(planned), total)
+        elif resolved.exists() and not overwrite:
             raise MacroError(f"{func}: {resolved} exists — pass {{ overwrite = true }} "
-                             "to replace it")
+                             "to replace it, or { append = true } to add to it")
 
         def piece_written() -> None:
             # A large file goes in piece by piece: the windows keep painting
@@ -4636,9 +4668,12 @@ class MacroRuntime:
             self._keep_windows_alive(KEEP_ALIVE_INTERVAL_S)
 
         try:
-            final = safe_zip(dest, planned, permissions, ZIP_CHUNK_BYTES, piece_written)
+            final = safe_zip(dest, planned, permissions, ZIP_CHUNK_BYTES, piece_written,
+                             keep=keep)
         except FolderAccessDenied as exc:
             raise MacroError(f"{func}: {exc}") from None
+        except zipfile.BadZipFile as exc:
+            raise MacroError(f"{func}: cannot add to {resolved}: {exc}") from None
         except OSError as exc:
             raise MacroError(f"{func}: cannot write {resolved}: {exc}") from None
         self._written.add(final)
@@ -7932,26 +7967,39 @@ API: tuple[ApiFunction, ...] = (
                     "the user is asked first. No database file can be added "
                     "but the macro's own (opensak.macro_db(), not inside "
                     "opensak.transaction()). An existing target is an error "
-                    "unless `overwrite = true`; the ZIP is written to a "
+                    "unless `overwrite = true`, or `append = true`, which adds "
+                    "the entries after those already in it (a name it has is "
+                    "an error) and creates the ZIP if there is none. "
+                    "Appending is how one ZIP gets several databases: fill "
+                    "the macro database, add it, empty and fill it again, "
+                    "add it under the next folder. The ZIP is written to a "
                     "temporary file first, so a failed run leaves no "
-                    f"half-written ZIP. At most {MAX_ZIP_ENTRIES} entries and "
+                    "half-written ZIP and the previous one as it was; "
+                    "appending therefore copies the existing entries each "
+                    f"time. At most {MAX_ZIP_ENTRIES} entries and "
                     f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB before "
                     "compression.",
-        example='local db = opensak.macro_db()\n'
-                '-- ... fill its tables with opensak.sql("INSERT INTO macro.Caches ...") ...\n'
-                'opensak.zip_files(opensak.temp_dir() .. "/Found.zip", {\n'
-                '    { path = db, name = "Found/sqlite.db3" },\n'
+        example='-- a GSAK backup with two databases, built from the macro database\n'
+                'local zip, db = opensak.temp_dir() .. "/backup.zip", opensak.macro_db()\n'
+                'local names = { "Found", "Archive" }\n'
+                'for i, name in ipairs(names) do\n'
+                '    -- ... empty and fill its tables with opensak.sql("INSERT INTO macro.Caches ...") ...\n'
+                '    opensak.zip_files(zip, { { path = db, name = name .. "/sqlite.db3" } },\n'
+                '                      { overwrite = i == 1, append = i > 1 })\n'
+                'end\n'
+                'opensak.zip_files(zip, {\n'
                 '    { text = "Valid GSAK Backup", name = "GSAKValid.txt" },\n'
-                '    { text = "Found\\n", name = "GsakData.txt" },\n'
-                '}, { overwrite = true })',
+                '    { text = table.concat(names, "\\n") .. "\\n", name = "GsakData.txt" },\n'
+                '}, { append = true })',
         since=6,
         bind=lambda rt, lua: rt._zip_files,
         params=(
             Param("target", "string", "The ZIP file to write (`.zip`)."),
             Param("entries", "opensak.ZipEntry[]", "What goes into the ZIP, "
                   "in this order."),
-            Param("options", "{overwrite?: boolean}",
-                  "`overwrite`: replace an existing target (default false).",
+            Param("options", "{overwrite?: boolean, append?: boolean}",
+                  "`overwrite`: replace an existing target; `append`: add "
+                  "to it (both default false, not both).",
                   optional=True),
         ),
         returns=("string", "The ZIP file written (full path)."),
