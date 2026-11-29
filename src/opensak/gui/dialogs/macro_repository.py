@@ -238,6 +238,8 @@ def confirm_remove(parent: Optional[QWidget], name: str, lua: Path,
 
 (B_NAME, B_VERSION, B_AUTHOR, B_API, B_PERMISSIONS, B_STATUS) = range(6)
 _ID_ROLE = Qt.ItemDataRole.UserRole
+# The full list is in the tooltip and the details below the list.
+_MAX_PERMISSIONS_WIDTH = 220
 
 
 class MacroBrowseDialog(QDialog):
@@ -281,10 +283,11 @@ class MacroBrowseDialog(QDialog):
         ])
         self._tree.setSortingEnabled(True)
         self._tree.sortByColumn(B_NAME, Qt.SortOrder.AscendingOrder)
+        # Interactive, so the user can drag the column widths; they are fitted
+        # to the contents once, on the first fill (see _fit_columns).
         header = self._tree.header()
-        for col in range(self._tree.columnCount()):
-            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(B_NAME, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self._columns_fitted = False
         self._tree.itemSelectionChanged.connect(self._show_details)
 
         self._details = QTextBrowser()
@@ -355,12 +358,25 @@ class MacroBrowseDialog(QDialog):
             ])
             item.setData(B_NAME, _ID_ROLE, macro.id)
             item.setToolTip(B_NAME, macro.description)
+            item.setToolTip(B_PERMISSIONS, perms)
             self._tree.addTopLevelItem(item)
             if macro.id == selected:
                 self._tree.setCurrentItem(item)
         self._tree.setSortingEnabled(True)
+        if not self._columns_fitted:
+            self._fit_columns()
         self._apply_search()
         self._show_details()
+
+    def _fit_columns(self) -> None:
+        """Fit every column to its contents once, the permissions capped so a
+        long network list cannot push the name out of view; later reloads
+        keep the widths the user dragged."""
+        for col in range(self._tree.columnCount()):
+            self._tree.resizeColumnToContents(col)
+        if self._tree.columnWidth(B_PERMISSIONS) > _MAX_PERMISSIONS_WIDTH:
+            self._tree.setColumnWidth(B_PERMISSIONS, _MAX_PERMISSIONS_WIDTH)
+        self._columns_fitted = self._tree.topLevelItemCount() > 0
 
     def selected_id(self) -> Optional[str]:
         items = self._tree.selectedItems() if hasattr(self, "_tree") else []
