@@ -111,6 +111,7 @@ from opensak import __version__, geodesy
 from opensak.coord_formats import INPUT_KEYS, parse_any
 from opensak.db import companion as companion_db
 from opensak.db import custom_fields
+from opensak.db import maintenance
 from opensak.db.cache_delete import delete_caches
 from opensak.db.models import Cache
 from opensak.macro import custom_data
@@ -150,7 +151,7 @@ from opensak.macro import inspect_text
 from opensak.macro import json_codec
 from opensak.macro import settings as macro_settings
 from opensak.macro.errors import MacroError
-from opensak.db.database import get_session, optimize_database
+from opensak.db.database import get_session, optimize_database, release_connections
 from opensak.macro.cache_data import (
     CacheField,
     UnknownField,
@@ -334,6 +335,9 @@ MAX_ZIP_ENTRIES = 10_000
 MAX_ZIP_BYTES = 4 * 1024 * 1024 * 1024
 MAX_ZIP_NAME = 1024
 ZIP_CHUNK_BYTES = 1024 * 1024
+# opensak.maintenance (#1412): what a call works on — the active database
+# with its companion (the default), or the macro's own database.
+MAINTENANCE_TARGETS = ("database", "macro")
 # opensak.open(): the file types it opens in their default app (documents
 # only — never a script, program or shortcut), and how often per run.
 OPEN_SUFFIXES = (".html", ".htm", ".svg", ".txt", ".csv", ".tsv", ".md", ".json",
@@ -2788,6 +2792,247 @@ class MacroRuntime:
         except SqlError as exc:
             raise MacroError(f"opensak.companion_tables: {exc}") from None
         return lua.table_from([lua.table_from(t) for t in tables])
+
+    # opensak.maintenance (#1412): what the Maintenance dialog of the
+    # Database Manager does (#1048) — Info, Check, Optimize, Checkpoint and
+    # Compact — for the active database together with its companion, or for
+    # the macro's own database (opensak.macro_db()). GSAK housekeeping macros
+    # purge old caches and logs and then run sqlite("sql", "vacuum").
+    #
+    # Each step opens its own connection and runs on a worker thread, as in
+    # the dialog: one VACUUM statement copies a whole table, so a progress
+    # handler alone would freeze the windows for minutes on a large file.
+    # The GUI thread, which runs the macro (#1398), keeps them painted
+    # meanwhile. Cancel interrupts the step where SQLite allows it; a running
+    # VACUUM either finishes or leaves the file as it was.
+
+    def _maintenance_args(self, func: str, target: Any, options: Any,
+                          names: tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
+        """(target, options) of an opensak.maintenance call; the options
+        table may come first: compact{ force = true }."""
+        if options is None and _is_lua_table(target):
+            target, options = None, target
+        if target is None:
+            target = MAINTENANCE_TARGETS[0]
+        if target not in MAINTENANCE_TARGETS:
+            choices = " or ".join(f'"{t}"' for t in MAINTENANCE_TARGETS)
+            raise MacroError(f"{func}: target must be {choices}, got {target!r}")
+        opts = self._options(func, {n: n for n in names}, options)
+        for key, value in opts.items():
+            if not isinstance(value, bool):
+                raise MacroError(f"{func}: {key} must be true or false, got {value!r}")
+        return target, opts
+
+    def _maintenance_files(self, func: str, target: str) -> list[tuple[str, Path]]:
+        """The files *target* stands for, as (key in the result, path): the
+        active database and its companion (if it has one), or the macro's
+        own database."""
+        if target == "macro":
+            if self._macro_db_path is None:
+                raise MacroError(f"{func}: the macro has no database open — "
+                                 "call opensak.macro_db() first")
+            return [("macro", self._macro_db_path)]
+        path = self._active_db_path()
+        files = [("database", path)]
+        if flags.companion_db and companion_db.exists(path):
+            files.append(("companion", companion_db.companion_path(path)))
+        return files
+
+    def _in_background(self, func: str, work: Callable[[maintenance.Tick], Any]) -> Any:
+        """Run *work* on a worker thread and wait for it, keeping the
+        windows painted (_keep_windows_alive). *work* gets the tick for its
+        connections: True once the run is cancelled. After a cancel this
+        still waits for *work* to end, so that no statement outlives the
+        run, then ends it."""
+        outcome: list[Any] = []
+        finished = threading.Event()
+
+        def work_thread() -> None:
+            try:
+                outcome.append(work(self._cancelled.is_set))
+            except BaseException as exc:            # handed to the GUI thread
+                outcome.append(exc)
+            finally:
+                finished.set()
+
+        threading.Thread(target=work_thread, name=func, daemon=True).start()
+        while not finished.wait(_WAIT_STEP_S):
+            self._keep_windows_alive()
+        self._check_cancelled()
+        [result] = outcome
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def _maintenance_info(self, lua, target=None):
+        func = "opensak.maintenance.info"
+        target, _opts = self._maintenance_args(func, target, None)
+        files = self._maintenance_files(func, target)
+
+        def work(tick: maintenance.Tick) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, path in files:
+                info = maintenance.file_info(path, tick=tick)
+                stats = info.stats
+                entry: dict[str, Any] = {
+                    "path": str(path),
+                    "size": info.file_bytes,
+                    "wal_size": info.wal_bytes,
+                    "free": stats.free_bytes,
+                    "free_percent": round(info.free_fraction * 100, 1),
+                    "page_size": stats.page_size,
+                    "schema_version": info.schema_version,
+                    "compactable": maintenance.is_worthwhile(
+                        stats, maintenance.MANUAL_MIN_RECLAIM_BYTES,
+                        maintenance.MANUAL_MIN_RECLAIM_FRACTION),
+                }
+                if key == "database":
+                    entry["rows"] = dict(info.rows)
+                    entry["sqlite_version"] = info.sqlite_version
+                result[key] = entry
+            return result
+
+        try:
+            result = self._in_background(func, work)
+        except sqlite3.Error as exc:
+            raise MacroError(f"{func}: cannot read the database: {exc}") from None
+        return lua.table_from(result, recursive=True)
+
+    def _maintenance_check(self, lua, target=None, options=None):
+        func = "opensak.maintenance.check"
+        target, opts = self._maintenance_args(func, target, options, ("thorough",))
+        thorough = opts.get("thorough", False)
+        files = self._maintenance_files(func, target)
+        active = self._active_db_path()
+
+        def work(tick: maintenance.Tick) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, path in files:
+                entry: dict[str, Any]
+                if key == "companion":
+                    found = companion_db.check(active, thorough, tick)
+                    if found is None:
+                        continue
+                    entry = {
+                        "ok": found.ok,
+                        "problems": list(found.problems),
+                        "foreign_key_problems": found.foreign_key_problems,
+                        "uuid_mismatch": found.uuid_mismatch,
+                        "orphans": dict(found.orphans),
+                        "missing": list(found.missing),
+                        "unregistered": list(found.unregistered),
+                    }
+                else:
+                    report = maintenance.check_file(path, thorough, tick)
+                    entry = {
+                        "ok": report.ok,
+                        "problems": list(report.problems),
+                        "foreign_key_problems": report.foreign_key_problems,
+                    }
+                result[key] = entry
+            result["ok"] = all(e["ok"] for e in result.values())
+            return result
+
+        try:
+            result = self._in_background(func, work)
+        except sqlite3.Error as exc:
+            raise MacroError(f"{func}: cannot read the database: {exc}") from None
+        return lua.table_from(result, recursive=True)
+
+    def _maintenance_optimize(self, target=None) -> bool:
+        func = "opensak.maintenance.optimize"
+        target, _opts = self._maintenance_args(func, target, None)
+        files = self._maintenance_files(func, target)
+        self._no_transaction(func)
+        return bool(self._in_background(func, lambda tick: all(
+            [maintenance.optimize_file(path, tick=tick) for _key, path in files])))
+
+    def _maintenance_checkpoint(self, target=None) -> bool:
+        func = "opensak.maintenance.checkpoint"
+        target, _opts = self._maintenance_args(func, target, None)
+        files = self._maintenance_files(func, target)
+        self._no_transaction(func)
+        if target == "database":
+            release_connections(files[0][1])    # the GUI's idle connections
+        return bool(self._in_background(func, lambda tick: all(
+            [maintenance.checkpoint_file(path, tick=tick) for _key, path in files])))
+
+    def _maintenance_compact(self, lua, target=None, options=None):
+        func = "opensak.maintenance.compact"
+        target, opts = self._maintenance_args(func, target, options, ("force", "backup"))
+        files = self._maintenance_files(func, target)
+        self._no_transaction(func)
+        active = None
+        if target == "database":
+            self._require_write(func)
+            active = get_db_manager().active
+        backup = opts.get("backup", False)
+        if backup and target != "database":
+            raise MacroError(f"{func}: backup is only for the active database; "
+                             "its backups include the macro's own database")
+        databases = [active] if backup and active is not None else []
+        if backup and not databases:
+            raise MacroError(f"{func}: the active database is not in the database list, "
+                             "so it cannot be backed up")
+        force = opts.get("force", False)
+        if target == "database":
+            # As the Maintenance dialog: VACUUM wants the files to itself.
+            release_connections(files[0][1])
+
+        def work(tick: maintenance.Tick) -> tuple[Optional[Path], list[maintenance.VacuumResult]]:
+            backup_path = None
+            if databases:
+                from opensak.backup.backupset import KIND_MANUAL, write_backup_set
+
+                backup_path = write_backup_set(databases, KIND_MANUAL).backup_set.path
+            results = []
+            for _key, path in files:
+                results.append(maintenance.vacuum_file(
+                    path, tick=tick, force=force,
+                    min_bytes=maintenance.MANUAL_MIN_RECLAIM_BYTES,
+                    min_fraction=maintenance.MANUAL_MIN_RECLAIM_FRACTION,
+                ))
+            # As the dialog: statistics again afterwards (#1048).
+            if any(r.ran for r in results):
+                for (_key, path), r in zip(files, results):
+                    if r.ran:
+                        maintenance.optimize_file(path, tick=tick)
+            return backup_path, results
+
+        from opensak.backup.backupset import BackupError
+
+        try:
+            backup_path, results = self._in_background(func, work)
+        except BackupError as exc:
+            raise MacroError(f"{func}: the backup failed, nothing was compacted: {exc}") from None
+        result: dict[str, Any] = {}
+        if backup_path is not None:
+            result["backup"] = str(backup_path)
+            self._output(f"{func}: backup written to {backup_path}")
+            try:
+                from opensak.backup.exit_state import record_backup_state
+
+                record_backup_state(databases)
+            except Exception:
+                logger.warning("%s: could not record the backup state", func, exc_info=True)
+        freed = 0
+        for (key, path), r in zip(files, results):
+            entry: dict[str, Any] = {
+                "status": r.status,
+                "size_before": r.size_before,
+                "size_after": r.size_after,
+                "freed": max(0, r.size_before - r.size_after),
+                "seconds": round(r.seconds, 1),
+            }
+            if r.error:
+                entry["error"] = r.error
+            result[key] = entry
+            freed += entry["freed"]
+            if r.ran:
+                self._output(f"{func}: {path.name} {r.size_before / 2**20:.1f} MB → "
+                             f"{r.size_after / 2**20:.1f} MB in {r.seconds:.1f} s")
+        result["freed"] = freed
+        return lua.table_from(result, recursive=True)
 
     def _sql_write(self, query=None, params=None) -> int:
         query, params = _sql_args("opensak.sql_write", query, params)
@@ -7118,6 +7363,137 @@ API: tuple[ApiFunction, ...] = (
         bind=lambda rt, lua: lambda: rt._companion_tables(lua),
         returns=("opensak.CompanionTable[]", "One table per table or view."),
         companion=True,
+    ),
+
+    # -- opensak.maintenance (#1412) --------------------------------------------
+    ApiFunction(
+        name="maintenance.info",
+        description="Size and free space of the active database and its "
+                    "companion database (`target` \"database\", the default), "
+                    "or of the macro's own database (\"macro\", after "
+                    "opensak.macro_db()), as in Manage Databases → Maintenance. "
+                    "Per file (`database`, `companion`, `macro`): `path`, `size` "
+                    "and `wal_size` in bytes, `free` (bytes inside the file "
+                    "that opensak.maintenance.compact() would give back), "
+                    "`free_percent`, `page_size`, `schema_version` (`PRAGMA "
+                    "user_version`) and `compactable` (true if compact() would "
+                    "run without `force`); for the database also `rows` "
+                    "(caches, logs, waypoints) and `sqlite_version`. The "
+                    "companion is only listed while there is one.",
+        example='local i = opensak.maintenance.info()\n'
+                'print(string.format("%.0f MB, %.0f%% free", i.database.size / 2^20, '
+                'i.database.free_percent))',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._maintenance_info(lua, *a),
+        params=(Param("target", '"database"|"macro"',
+                      'The active database with its companion ("database", '
+                      'default) or the macro\'s own database ("macro").', optional=True),),
+        returns=("opensak.MaintenanceInfo", "One table per file."),
+    ),
+    ApiFunction(
+        name="maintenance.check",
+        description="Check the active database and its companion database "
+                    "(or the macro's own database, `target` \"macro\") for "
+                    "damage, as Maintenance → Check: SQLite's `quick_check`, "
+                    "or the slower `integrity_check` with `{ thorough = true }`, "
+                    "and `foreign_key_check`. Changes nothing. Per file "
+                    "(`database`, `companion`, `macro`): `ok`, `problems` (the "
+                    "messages of the check) and `foreign_key_problems` (rows "
+                    "pointing to missing rows); for the companion also "
+                    "`uuid_mismatch` (it belongs to another database), "
+                    "`orphans` (table → rows of caches no longer in the "
+                    "database), `missing` (registered tables that are gone) "
+                    "and `unregistered` (tables without an owner). `ok` at the "
+                    "top is true if every file is ok. A damaged file is "
+                    "repaired in Manage Databases → Maintenance → Repair.",
+        example='local c = opensak.maintenance.check()\n'
+                'if not c.ok then\n'
+                '    print("Database problems:", table.concat(c.database.problems, "; "))\n'
+                'end',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._maintenance_check(lua, *a),
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),
+                Param("options", "{thorough?: boolean}",
+                      "`thorough`: `integrity_check` instead of `quick_check` "
+                      "(default false).", optional=True)),
+        overloads=((Param("options", "{thorough?: boolean}", "As above."),),),
+        returns=("opensak.MaintenanceCheck", "`ok` and one table per file."),
+    ),
+    ApiFunction(
+        name="maintenance.compact",
+        description="Give the free space inside the active database and its "
+                    "companion database (or the macro's own database, "
+                    "`target` \"macro\") back to the disk with SQLite's "
+                    "`VACUUM`, as Maintenance → Compact; GSAK macros do this "
+                    "with `sqlite(\"sql\", \"vacuum\")` after purging caches "
+                    "or logs. Deleting rows leaves the file as large as "
+                    "before. A file is only rewritten when it pays off (at "
+                    "least 10 MB and 5 % of it free, see "
+                    "opensak.maintenance.info()), unless `{ force = true }`, "
+                    "and only when the disk has room for a copy; otherwise "
+                    "its `status` says why not. `{ backup = true }` writes a "
+                    "backup set of the active database first, as the dialog "
+                    "offers; if it fails nothing is compacted. Compacting the "
+                    "active database needs the same approval as changing it "
+                    "(see Changing caches). The windows stay responsive "
+                    "meanwhile; Cancel ends the macro once SQLite stops, and "
+                    "an interrupted file stays as it was. Cannot be used "
+                    "inside opensak.transaction(). Per file (`database`, "
+                    "`companion`, `macro`): `status` (\"done\", "
+                    "\"not_worthwhile\", \"low_disk_space\", \"failed\"), "
+                    "`size_before`, `size_after`, `freed` (bytes, the -wal file "
+                    "included), `seconds` and `error` (if it failed); at the "
+                    "top `freed` in all and `backup` (the backup set written).",
+        example='opensak.sql_write("DELETE FROM logs WHERE log_date < \'2015-01-01\'")\n'
+                'local r = opensak.maintenance.compact()\n'
+                'print(r.database.status, string.format("%.1f MB freed", r.freed / 2^20))',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._maintenance_compact(lua, *a),
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),
+                Param("options", "{force?: boolean, backup?: boolean}",
+                      "`force`: rewrite the file however little is free "
+                      "(default false); `backup`: back up the active database "
+                      "first (default false).", optional=True)),
+        overloads=((Param("options", "{force?: boolean, backup?: boolean}", "As above."),),),
+        returns=("opensak.MaintenanceCompact", "What was done, per file."),
+    ),
+    ApiFunction(
+        name="maintenance.optimize",
+        description="Refresh the statistics SQLite's query planner uses, for "
+                    "the active database and its companion database (or the "
+                    "macro's own database, `target` \"macro\"), as Maintenance "
+                    "→ Optimize. OpenSAK does this itself after deletes, "
+                    "imports and opensak.maintenance.compact(); it helps after "
+                    "a macro created indexes or changed many rows with "
+                    "opensak.sql_write(). Cannot be used inside "
+                    "opensak.transaction().",
+        example='opensak.macro_db()\n'
+                'opensak.sql("CREATE INDEX IF NOT EXISTS macro.seen_code ON seen (code)")\n'
+                'opensak.maintenance.optimize("macro")',
+        since=6,
+        bind=lambda rt, lua: rt._maintenance_optimize,
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),),
+        returns=("boolean", "true if it worked for every file."),
+    ),
+    ApiFunction(
+        name="maintenance.checkpoint",
+        description="Write SQLite's write-ahead log (the `-wal` file next to "
+                    "it) back into the active database and its companion "
+                    "database (or the macro's own database, `target` "
+                    "\"macro\") and empty it, as Maintenance → Checkpoint — "
+                    "e.g. before copying the files elsewhere. Cannot be used "
+                    "inside opensak.transaction().",
+        example='if not opensak.maintenance.checkpoint() then\n'
+                '    print("still in use, the -wal file is not empty yet")\nend',
+        since=6,
+        bind=lambda rt, lua: rt._maintenance_checkpoint,
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),),
+        returns=("boolean", "false if another connection was still reading, "
+                            "so a -wal file could not be emptied."),
     ),
     ApiFunction(
         name="custom_fields",
