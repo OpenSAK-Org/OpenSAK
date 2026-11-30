@@ -972,18 +972,24 @@ def owner_missing(owner: Optional[str]) -> bool:
         return True
 
 
-def check(db_path: Path, thorough: bool = False) -> Optional[CheckResult]:
+def check(
+    db_path: Path, thorough: bool = False, tick: Optional[Callable[[], bool]] = None
+) -> Optional[CheckResult]:
     """
     Check (#1048) the companion of *db_path*: ``quick_check`` (or
     ``integrity_check`` when *thorough*) and ``foreign_key_check``, plus the
     companion's own consistency — db_uuid, registry against the real tables,
     orphan rows. Changes nothing. None without a companion. Raises
-    sqlite3.Error if it can't be read at all.
+    sqlite3.Error if it can't be read at all. *tick*: as in maintenance.py.
     """
+    from opensak.db import maintenance
+
     path = companion_path(db_path)
     if not path.is_file():
         return None
     conn = _connect(path)
+    if tick is not None:
+        conn.set_progress_handler(tick, maintenance.TICK_STEPS)
     try:
         problems = _check_rows(conn, "integrity_check" if thorough else "quick_check")
         if problems:
