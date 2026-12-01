@@ -6868,6 +6868,19 @@ def _rot13(text=None) -> str:
     return rot13(text)
 
 
+def _user_table(lua) -> Any:
+    """opensak.user() (#1422): the account from Settings → General, read on
+    each call, so a change in Settings applies without a restart. A new
+    table each time: changing it in Lua changes no setting."""
+    from opensak.gui.settings import get_settings
+
+    settings = get_settings()
+    return lua.table_from({
+        "name": (settings.gc_username or "").strip(),
+        "finder_id": (settings.gc_finder_id or "").strip(),
+    })
+
+
 API: tuple[ApiFunction, ...] = (
     ApiFunction(
         name="api_version",
@@ -8786,6 +8799,24 @@ API: tuple[ApiFunction, ...] = (
         since=5,
         bind=lambda rt, lua: lambda: rt._macro_info_table(lua),
         returns=("opensak.MacroInfo", "The header values."),
+    ),
+    ApiFunction(
+        name="user",
+        description="The user's geocaching account as set in Settings → "
+                    "General: the name and the numeric finder ID that "
+                    "OpenSAK uses for finds and `owned`. A value that is not "
+                    'set gives "". Read-only; the settings are read on each '
+                    "call. To find the user's own logs, match `logs.finder_id` "
+                    "when `finder_id` is set (it survives a name change) and "
+                    "the name otherwise.",
+        example='local u = opensak.user()\n'
+                'if u.name == "" and u.finder_id == "" then\n'
+                '    error("Set your geocaching name in Settings → General first")\n'
+                'end\n'
+                'print("Report for " .. u.name)',
+        since=6,
+        bind=lambda rt, lua: lambda: _user_table(lua),
+        returns=("opensak.User", "The account from Settings."),
     ),
     ApiFunction(
         name="run_macro",
