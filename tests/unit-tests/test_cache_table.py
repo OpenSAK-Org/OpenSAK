@@ -27,6 +27,7 @@ from opensak.gui.cache_table import (
     get_column_defs,
 )
 from opensak.db.models import Cache, UserNote
+from opensak.lang import AVAILABLE_LANGUAGES
 from opensak.utils.types import CoordFormat, DateFormat, TextSize, TEXT_SIZE_MAP
 
 ALL_COLUMNS = [
@@ -1904,6 +1905,44 @@ class TestView:
         view.load_caches([])
         from PySide6.QtCore import QPoint
         view._show_context_menu(QPoint(0, 0))  # indexAt -> invalid -> early return
+
+    @pytest.mark.parametrize("corrected", [False, True])
+    def test_context_menu_has_no_icon_gutter(
+        self, view, qtbot, monkeypatch, corrected,
+    ):
+        # Issue #1410: the menu entries carry their emoji in the label text.
+        # A single QIcon makes Qt reserve an icon gutter for the whole menu,
+        # which indented every other entry — so no action may have an icon.
+        built_menus = []
+
+        class _Menu(ct.QMenu):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                built_menus.append(self)
+            def exec(self, *a, **k):
+                return None
+        monkeypatch.setattr(ct, "QMenu", _Menu)
+
+        c = _cache(gc_code="GCICON", latitude=55.0, longitude=12.0)
+        c.user_note = _note() if corrected else None
+        view.load_caches([c])
+        view.show()
+        qtbot.addWidget(view)
+        pos = view.visualRect(view._model.index(0, 0)).center()
+        view._show_context_menu(pos)
+
+        with_icon = [a.text() for a in built_menus[-1].actions()
+                     if not a.icon().isNull()]
+        assert with_icon == []
+
+    @pytest.mark.parametrize("lang_code", sorted(AVAILABLE_LANGUAGES))
+    @pytest.mark.parametrize("key", ["ctx_add_corrected", "ctx_edit_corrected"])
+    def test_corrected_menu_labels_carry_warning_emoji(self, lang_code, key):
+        # Issue #1410: with the QIcon gone, the warning triangle lives in the
+        # label like the other entries' emoji — in every language.
+        import importlib
+        strings = importlib.import_module(f"opensak.lang.{lang_code}").STRINGS
+        assert strings[key].startswith("⚠️  ")
 
     def test_refresh_visuals_updates_row_height(self, view, fake_settings):
         # refresh_visuals must sync row height with the current text_size setting.

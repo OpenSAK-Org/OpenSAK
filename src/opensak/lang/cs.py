@@ -1718,8 +1718,8 @@ STRINGS: dict[str, str] = {
     "col_corrected_header_tooltip": "Opravené souřadnice — poklepejte pro úpravu",
     "col_corrected_tooltip":        "Opravené souřadnice: {coords}",
 
-    "ctx_add_corrected":            "Přidat opravené souřadnice…",
-    "ctx_edit_corrected":           "Upravit opravené souřadnice…",
+    "ctx_add_corrected":            "⚠️  Přidat opravené souřadnice…",
+    "ctx_edit_corrected":           "⚠️  Upravit opravené souřadnice…",
     "ctx_clear_corrected":          "✕  Vymazat opravené souřadnice",
 
     "corrected_dialog_title":       "Opravené souřadnice",

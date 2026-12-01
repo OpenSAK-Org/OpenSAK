@@ -1718,8 +1718,8 @@ STRINGS: dict[str, str] = {
     "col_corrected_header_tooltip": "Poprawione współrzędne — kliknij dwukrotnie, aby edytować",
     "col_corrected_tooltip":        "Poprawione współrzędne: {coords}",
 
-    "ctx_add_corrected":            "Dodaj poprawione współrzędne…",
-    "ctx_edit_corrected":           "Edytuj poprawione współrzędne…",
+    "ctx_add_corrected":            "⚠️  Dodaj poprawione współrzędne…",
+    "ctx_edit_corrected":           "⚠️  Edytuj poprawione współrzędne…",
     "ctx_clear_corrected":          "✕  Wyczyść poprawione współrzędne",
 
     "corrected_dialog_title":       "Poprawione współrzędne",

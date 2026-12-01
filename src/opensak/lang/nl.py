@@ -1719,8 +1719,8 @@ STRINGS: dict[str, str] = {
     "col_corrected_header_tooltip": "Gecorrigeerde coördinaten — dubbelklik om te bewerken",
     "col_corrected_tooltip":        "Gecorrigeerde coördinaten: {coords}",
 
-    "ctx_add_corrected":            "Gecorrigeerde coördinaten toevoegen…",
-    "ctx_edit_corrected":           "Gecorrigeerde coördinaten bewerken…",
+    "ctx_add_corrected":            "⚠️  Gecorrigeerde coördinaten toevoegen…",
+    "ctx_edit_corrected":           "⚠️  Gecorrigeerde coördinaten bewerken…",
     "ctx_clear_corrected":          "✕  Gecorrigeerde coördinaten wissen",
 
     "corrected_dialog_title":       "Gecorrigeerde coördinaten",

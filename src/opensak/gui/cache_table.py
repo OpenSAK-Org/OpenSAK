@@ -2071,14 +2071,16 @@ class CacheTableView(QTableView):
 
         menu.addSeparator()
 
-        # Korrigerede koordinater
+        # Korrigerede koordinater. Issue #1410: no QIcon here — the label
+        # carries its own emoji like every other entry. A single QIcon makes
+        # Qt reserve an icon gutter for the whole menu, which pushed all the
+        # other (emoji-prefixed) labels to the right.
         note = cache.user_note
         has_corrected = note and note.is_corrected
         if has_corrected:
             act_edit_corrected = menu.addAction(tr("ctx_edit_corrected"))
         else:
             act_edit_corrected = menu.addAction(tr("ctx_add_corrected"))
-        act_edit_corrected.setIcon(get_corrected_coords_icon(16))
         act_edit_corrected.triggered.connect(
             lambda checked=False, c=cache: self._edit_corrected(c)
         )
