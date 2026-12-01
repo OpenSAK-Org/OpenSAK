@@ -89,6 +89,22 @@ def _snapshot_cache(cache) -> dict:
     return snap
 
 
+def _log_ids_in_use(session, log_ids: list) -> set:
+    """#1418: which of *log_ids* the target database already has."""
+    from opensak.db.models import Log
+
+    wanted = list({lid for lid in log_ids if lid})
+    taken: set = set()
+    # Slices keep the query under SQLite's bound-parameter limit, however
+    # many logs one cache has.
+    for start in range(0, len(wanted), 500):
+        part = wanted[start:start + 500]
+        taken.update(
+            lid for (lid,) in session.query(Log.log_id).filter(Log.log_id.in_(part))
+        )
+    return taken
+
+
 def _insert_snapshot(session, snap: dict) -> None:
     """Insert a snapshot dict into the current session's database.
 
@@ -114,10 +130,17 @@ def _insert_snapshot(session, snap: dict) -> None:
     session.flush()  # assigns new_cache.id
 
     # Child records
+    # #1418: a log keeps its own log_id — the importer matches logs by it on
+    # the next import (without it every log was added a second time), and
+    # macros and exports read it. The cache's old rows in the target were
+    # deleted above, so its ids are free again; only an id that another
+    # cache in the target already uses (dummy ids such as "-2" from some
+    # GPX files) is cleared, since logs.log_id is UNIQUE.
+    taken = _log_ids_in_use(session, [lg.get("log_id") for lg in snap["_logs"]])
     for log_data in snap["_logs"]:
-        # Clear log_id to avoid unique constraint conflicts
         log_data_copy = dict(log_data)
-        log_data_copy.pop("log_id", None)
+        if log_data_copy.get("log_id") in taken:
+            log_data_copy["log_id"] = None
         session.add(Log(cache_id=new_cache.id, **log_data_copy))
 
     for attr_data in snap["_attributes"]:
