@@ -1718,8 +1718,8 @@ STRINGS: dict[str, str] = {
     "col_corrected_header_tooltip": "Coordenadas corrigidas — clique duplo para editar",
     "col_corrected_tooltip":        "Coordenadas corrigidas: {coords}",
 
-    "ctx_add_corrected":            "Adicionar coordenadas corrigidas…",
-    "ctx_edit_corrected":           "Editar coordenadas corrigidas…",
+    "ctx_add_corrected":            "⚠️  Adicionar coordenadas corrigidas…",
+    "ctx_edit_corrected":           "⚠️  Editar coordenadas corrigidas…",
     "ctx_clear_corrected":          "✕  Limpar coordenadas corrigidas",
 
     "corrected_dialog_title":       "Coordenadas Corrigidas",

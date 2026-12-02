@@ -1717,8 +1717,8 @@ STRINGS: dict[str, str] = {
     "col_corrected_header_tooltip": "Korrigerade koordinater — dubbelklicka för att redigera",
     "col_corrected_tooltip":        "Korrigerade koordinater: {coords}",
 
-    "ctx_add_corrected":            "Ange korrigerade koordinater…",
-    "ctx_edit_corrected":           "Editera korrigerade koordinater…",
+    "ctx_add_corrected":            "⚠️  Ange korrigerade koordinater…",
+    "ctx_edit_corrected":           "⚠️  Editera korrigerade koordinater…",
     "ctx_clear_corrected":          "✕  Rensa korrigerade koordinater",
 
     "corrected_dialog_title":       "Korrigerade koordinater",
