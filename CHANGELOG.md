@@ -4,6 +4,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.23.0-beta.10] — 2026-12-02
+
+> Headline: **Found dates and Last 4 Logs.**
+> A find stamped exactly midnight UTC in a Pocket Query is no longer
+> shown a day late in the Americas, and Mark as Found updates Last 4
+> Logs at once. No new features. This is planned as the last beta
+> before v1.23.0.
+
+### Fixed
+
+- **Find dates at midnight UTC (#1416)** — a find stamped exactly
+  midnight UTC in a Pocket Query is no longer shown a day late in the
+  Americas. GSAK exports and finds marked in OpenSAK, which store a bare
+  date this way, are read as before. Re-import your My Finds Pocket
+  Query to update existing found dates. Reported by C3GPS.
+- **Mark as Found updates Last 4 Logs (#1421)** — marking a cache as
+  found, or changing its found date, now updates Last 4 Logs, the log
+  count, the last log date and the last found date at once. Reported by
+  ianwok.
+
+---
+
 ## [1.23.0-beta.9] — 2026-12-02
 
 > Headline: **Macros keep OpenSAK responsive.**
