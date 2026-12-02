@@ -171,3 +171,37 @@ def test_markdown_link_rendered_in_log_html(qtbot):
 
     html = panel._log_browser.toHtml()
     assert "coord.info/GCAGGGG" in html
+
+
+# ── issue #1416: an own log at midnight UTC follows the found date ──────────
+
+
+def test_own_midnight_log_shows_the_found_date(qtbot, monkeypatch):
+    import functools
+    from datetime import date, timedelta, timezone
+
+    from opensak.gui.date_format import format_date
+    from opensak.gui.settings import get_settings
+    from opensak.utils.log_dates import shown_log_date
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "gc_username", "Tester")
+    monkeypatch.setattr(settings, "gc_finder_id", "")
+    monkeypatch.setattr(cd, "shown_log_date", functools.partial(
+        shown_log_date, local_tz=timezone(timedelta(hours=-7))))
+
+    panel = CacheDetailPanel()
+    qtbot.addWidget(panel)
+    stamp = datetime(2020, 2, 9, 0, 0, 0)
+    feb8 = format_date(date(2020, 2, 8), settings.date_format)
+    feb9 = format_date(date(2020, 2, 9), settings.date_format)
+
+    # Found date derived from a Pocket Query: the log agrees with it.
+    panel._render_log_html([_log("TFTC", date=stamp)], found_date=datetime(2020, 2, 8))
+    html = panel._log_browser.toHtml()
+    assert feb8 in html and feb9 not in html
+
+    # No found date to go by: midnight stays a bare date, as before.
+    panel._render_log_html([_log("TFTC", date=stamp)])
+    html = panel._log_browser.toHtml()
+    assert feb9 in html and feb8 not in html

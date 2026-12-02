@@ -10,8 +10,9 @@ import re
 import sqlite3
 import webbrowser
 from datetime import datetime
-from opensak.utils.constants import LOG_COLOURS
-from opensak.utils.log_dates import is_own_log, log_calendar_date
+from typing import Optional
+from opensak.utils.constants import FOUND_LOG_TYPES, LOG_COLOURS
+from opensak.utils.log_dates import is_own_log, shown_log_date
 from PySide6.QtCore import Qt, QUrl, Signal, QEvent, QSize
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -872,9 +873,10 @@ class CacheDetailPanel(QWidget):
             reverse=True
         )
         self._tabs.setTabText(2, tr("detail_tab_logs_count", count=len(logs)) if logs else tr("detail_tab_logs"))
-        self._render_log_html(logs)
+        self._render_log_html(logs, found_date=cache.found_date, dnf_date=cache.dnf_date)
 
-    def _render_log_html(self, logs: list) -> None:
+    def _render_log_html(self, logs: list, found_date: Optional[datetime] = None,
+                         dnf_date: Optional[datetime] = None) -> None:
         if not logs:
             self._log_browser.setPlainText(tr("detail_no_logs"))
             return
@@ -887,10 +889,19 @@ class CacheDetailPanel(QWidget):
             # Issue #875: the date the log was most likely written for, read
             # in local time for the user's own logs — the same date the
             # found/DNF date columns show. The stored timestamp is unchanged.
-            log_day = log_calendar_date(
+            # Issue #1416: an own log at midnight UTC follows the found / DNF
+            # date the importer derived for it (see shown_log_date()).
+            if log.log_type in FOUND_LOG_TYPES:
+                stored = found_date
+            elif log.log_type == "Didn't find it":
+                stored = dnf_date
+            else:
+                stored = None
+            log_day = shown_log_date(
                 log.log_date,
                 own=is_own_log(log.finder_id, log.finder,
                                settings.gc_finder_id, settings.gc_username),
+                stored_day=stored.date() if stored else None,
             )
             date_str = format_date(log_day, settings.date_format) if log_day else "?"
             # issue #218 — ingen trunkering: hele logteksten vises (QTextBrowser scroller selv)

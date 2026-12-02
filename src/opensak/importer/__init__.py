@@ -606,6 +606,10 @@ def _parse_wpt(wpt_el, creator: Optional[str] = None) -> Optional[dict]:
     )
     by_creator = _creator_rules(creator)
     is_gsak_source = bool(by_creator)
+    # Issue #1416: in a file straight from geocaching.com (a Pocket Query,
+    # creator "Groundspeak Pocket Query" / "Groundspeak, Inc.") a log stamped
+    # 00:00:00 UTC is a real time, not a bare date — see log_dates.py.
+    from_groundspeak = (creator or "").strip().lower().startswith("groundspeak")
     if by_creator is None:
         for gsak_uri in _GSAK_NAMESPACES:
             _gsak_ext_probe = wpt_el.find(f".//{{{gsak_uri}}}wptExtension")
@@ -889,6 +893,7 @@ def _parse_wpt(wpt_el, creator: Optional[str] = None) -> Optional[dict]:
         "gsak_guid":         gsak_guid,
         "gsak_custom":       gsak_custom,
         "found_by_me":       found_by_me,
+        "midnight_is_date":  not from_groundspeak,
         # Issue #1140: the waypoint symbol as given (GSAK's Symbol column).
         "symbol":            sym_raw.strip() if sym_raw and sym_raw.strip() else None,
     }
@@ -1703,9 +1708,11 @@ def _upsert_cache(
         # Issue #1145: GSAK's <gsak:UserFound> (also written by OpenSAK's own
         # export) is the found date as the user set it, so it wins over the
         # log-based guess.
+        # Issue #1416: midnight UTC in a Pocket Query is a real time.
         user_found = data.get("gsak_user_found")
         log_day = log_calendar_midnight(
-            found_log.get("log_date") if found_log else None, own=True)
+            found_log.get("log_date") if found_log else None, own=True,
+            midnight_is_date=data.get("midnight_is_date", True))
         if user_found and not (log_day and log_day.date() == user_found.date()):
             cache.found_date = user_found
         elif log_day:
@@ -1735,6 +1742,7 @@ def _upsert_cache(
                 latest_dnf.log_date,
                 own=is_own_log(latest_dnf.finder_id, latest_dnf.finder,
                                _dnf_sett.gc_finder_id, _dnf_sett.gc_username),
+                midnight_is_date=data.get("midnight_is_date", True),
             )
         else:
             cache.dnf_date = None

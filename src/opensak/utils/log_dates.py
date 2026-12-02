@@ -17,7 +17,8 @@ topic 37364):
 
 The fixed times are not always written the same way: PQs and databases
 also show 19:00 and 20:00 UTC (noon Pacific) and midnight for files that
-only carry a date. So:
+only carry a date (GSAK's export writes such dates as T00:00:00Z, and so
+does a find marked by hand in OpenSAK). So:
 
 * A timestamp on a whole hour (minutes, seconds and microseconds all zero)
   is taken as a fixed time, not a real one, and its calendar date is used.
@@ -25,6 +26,11 @@ only carry a date. So:
   Pacific (02:00 or 03:00 UTC the next day); that one is read in Pacific
   time. A real app log on the exact second of a whole hour is rare, and
   even then its date only comes out wrong close to midnight.
+* Midnight UTC is the exception (issue #1416): geocaching.com itself
+  never uses it as a fixed time, so in a file straight from geocaching.com
+  (a Pocket Query) it is a real time — 00:00 UTC is still the previous
+  evening in the Americas. The caller says which kind of file it has
+  (``midnight_is_date``); where that is unknown, midnight stays a date.
 * Any other timestamp is a real time. For the user's own logs it is
   converted to the local time zone of this computer, the best guess for
   where they were when they logged. For other finders' logs there is no
@@ -82,17 +88,26 @@ def is_fixed_time(value: datetime) -> bool:
     return value.minute == 0 and value.second == 0 and value.microsecond == 0
 
 
+def is_utc_midnight(value: datetime) -> bool:
+    """True when *value* (naive = UTC) is exactly 00:00:00 UTC."""
+    utc = _as_aware_utc(value)
+    return is_fixed_time(utc) and utc.hour == 0
+
+
 def log_calendar_date(value: Optional[datetime], *, own: bool,
-                      local_tz: Optional[tzinfo] = None) -> Optional[date]:
+                      local_tz: Optional[tzinfo] = None,
+                      midnight_is_date: bool = True) -> Optional[date]:
     """The date a log with timestamp *value* was most likely written for.
 
     *own* is True for the current user's own logs, which are read in this
     computer's local time zone (*local_tz*, for tests). Naive *value* is
-    taken as UTC."""
+    taken as UTC. *midnight_is_date* is False when the timestamp comes from
+    a file straight from geocaching.com, where 00:00:00 UTC is a real time
+    rather than a bare date (#1416)."""
     if value is None:
         return None
     utc = _as_aware_utc(value)
-    if is_fixed_time(utc):
+    if is_fixed_time(utc) and (midnight_is_date or utc.hour != 0):
         pacific = _pacific(utc)
         if pacific.hour == 19:
             return pacific.date()
@@ -106,12 +121,34 @@ def log_calendar_date(value: Optional[datetime], *, own: bool,
 
 
 def log_calendar_midnight(value: Optional[datetime], *, own: bool,
-                          local_tz: Optional[tzinfo] = None) -> Optional[datetime]:
+                          local_tz: Optional[tzinfo] = None,
+                          midnight_is_date: bool = True) -> Optional[datetime]:
     """log_calendar_date() as a naive midnight datetime — the form found and
     DNF dates are stored in (as the Mark as found dialog and the GSAK
     importer already store them)."""
-    d = log_calendar_date(value, own=own, local_tz=local_tz)
+    d = log_calendar_date(value, own=own, local_tz=local_tz,
+                          midnight_is_date=midnight_is_date)
     return datetime.combine(d, time()) if d is not None else None
+
+
+def shown_log_date(value: Optional[datetime], *, own: bool,
+                   stored_day: Optional[date] = None,
+                   local_tz: Optional[tzinfo] = None) -> Optional[date]:
+    """The date to show for a stored log (issue #1416).
+
+    A stored log no longer says which kind of file it came from, so an own
+    log at 00:00:00 UTC is ambiguous: a bare date, or a real time from a
+    Pocket Query. *stored_day* is the cache's found or DNF date derived at
+    import, when it knew; if it matches the real-time reading, that reading
+    is shown, so the log list agrees with the found / DNF date columns."""
+    day = log_calendar_date(value, own=own, local_tz=local_tz)
+    if (value is not None and own and stored_day is not None
+            and is_utc_midnight(value) and stored_day != day):
+        as_time = log_calendar_date(value, own=True, local_tz=local_tz,
+                                    midnight_is_date=False)
+        if as_time == stored_day:
+            return as_time
+    return day
 
 
 def is_own_log(finder_id: object, finder: Optional[str],
