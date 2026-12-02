@@ -4,6 +4,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.23.0-beta.9] — 2026-12-02
+
+> Headline: **Macros keep OpenSAK responsive.**
+> Long macros no longer freeze the windows: pauses, long Lua loops, slow
+> SQL statements and exports keep OpenSAK painting, and Cancel works
+> while they run. Moving or copying caches no longer makes the next
+> import add every log twice. No new features. This is planned as the
+> last beta before v1.23.0.
+
+### Fixed
+
+- **Macros no longer freeze OpenSAK (#1398)** — while a macro waits in
+  `opensak.sleep()`, runs a long Lua loop or a slow SQL statement, the
+  windows keep painting and the desktop no longer reports OpenSAK as
+  "not responding". Cancel stops the macro at once. `opensak.export_gpx()`
+  and `opensak.export_file()` now show a progress window with Cancel;
+  a cancelled export leaves no file behind. Contributed by nagisml.
+- **Moving or copying caches doubled the logs at the next import
+  (#1418)** — the copied logs lost their log IDs, so the next GPX or
+  Pocket Query import into the target database added every log again.
+  Logs now keep their IDs.
+- **Browse OpenSAK-Macros: column widths can be changed, and macro names
+  are no longer cut off (#1407)** — long permission lists no longer push
+  the name out of view; the full list is in the tooltip. Contributed by
+  nagisml.
+- **Right-click menu entries are aligned again (#1410)** — the
+  corrected-coordinates entry indented all the other entries.
+  Contributed by nagisml.
+
+### For developers
+
+- **Compact macro API reference (#1426)** — `docs/macros/api-compact.md`
+  is generated from the same registry as `docs/macros/api.md`, without
+  examples, e.g. to give an AI chat that writes a macro. Contributed by
+  nagisml.
+
+---
+
 ## [1.23.0-beta.8] — 2026-11-28
 
 > Headline: **Fixes before v1.23.0.**
