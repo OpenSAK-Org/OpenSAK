@@ -1487,6 +1487,96 @@ class TestView:
             assert len(logs) == 1
             assert logs[0].log_date.date() == date_cls(2026, 7, 20)
 
+    def test_toggle_found_mark_refreshes_log_summaries(
+        self, view, db_session, make_cache, monkeypatch, fake_settings,
+    ):
+        # Issue #1421 (3): Mark as Found added the log but left the cached
+        # summaries (Last 4 Logs, log count, last log date) as they were.
+        from datetime import date as date_cls
+        from opensak.db.models import Log
+        fake_settings.gc_username = "TestFinder"
+
+        c0 = make_cache(gc_code="GCLAB1", found=False)
+        db_session.add(c0)
+        db_session.flush()
+        db_session.add(Log(cache_id=c0.id, log_type="Found it",
+                           log_date=datetime(2026, 5, 1, 19, 0), finder="Other",
+                           text="", logged_by_owner=False))
+        c0.log_count = 1
+        c0.last_log_date = datetime(2026, 5, 1, 19, 0)
+        c0.last_four_logs = "2026-05-01T19:00:00\tFound it\tOther"
+        db_session.commit()
+        cache = _cache(gc_code="GCLAB1", found=False)
+        view.load_caches([cache])
+
+        class _FakeDialog:
+            def __init__(self, *a, **k):
+                pass
+            def exec(self):
+                return True
+            def get_date(self):
+                return date_cls(2026, 6, 15)
+
+        monkeypatch.setattr(
+            "opensak.gui.dialogs.mark_found_dialog.MarkFoundDialog", _FakeDialog,
+        )
+        view._toggle_found(cache, True)
+
+        from opensak.db.database import get_session
+        from opensak.db.models import Cache as CacheModel
+        with get_session() as s:
+            c = s.query(CacheModel).filter_by(gc_code="GCLAB1").first()
+            assert c.log_count == 2
+            assert c.last_log_date.date() == date_cls(2026, 6, 15)
+            assert c.last_found_date.date() == date_cls(2026, 6, 15)
+            assert c.found_log_count == 1
+            assert c.last_four_logs.splitlines() == [
+                "2026-06-15T00:00:00\tFound it\tTestFinder",
+                "2026-05-01T19:00:00\tFound it\tOther",
+            ]
+        # The table row shows the new summary at once.
+        assert view._model.cache_at(0).last_four_logs.startswith(
+            "2026-06-15T00:00:00\tFound it\tTestFinder")
+
+    def test_toggle_found_edit_to_earlier_date_lowers_last_found_date(
+        self, view, db_session, make_cache, monkeypatch, fake_settings,
+    ):
+        # Issue #1421: last_found_date used to only ever move forward, so
+        # moving a find to an earlier day left the old date behind.
+        from datetime import date as date_cls
+        fake_settings.gc_username = "TestFinder"
+
+        db_session.add(make_cache(gc_code="GCLAB2", found=False))
+        db_session.commit()
+        cache = _cache(gc_code="GCLAB2", found=False)
+        view.load_caches([cache])
+
+        picks = [date_cls(2026, 7, 20), date_cls(2026, 7, 19)]
+
+        class _FakeDialog:
+            def __init__(self, *a, **k):
+                pass
+            def exec(self):
+                return True
+            def get_date(self):
+                return picks.pop(0)
+
+        monkeypatch.setattr(
+            "opensak.gui.dialogs.mark_found_dialog.MarkFoundDialog", _FakeDialog,
+        )
+        view._toggle_found(cache, True)
+        view._toggle_found(view._model.cache_at(0), True)
+
+        from opensak.db.database import get_session
+        from opensak.db.models import Cache as CacheModel
+        with get_session() as s:
+            c = s.query(CacheModel).filter_by(gc_code="GCLAB2").first()
+            assert c.found_date.date() == date_cls(2026, 7, 19)
+            assert c.last_found_date.date() == date_cls(2026, 7, 19)
+            assert c.log_count == 1
+            assert c.found_log_count == 1
+            assert c.last_four_logs == "2026-07-19T00:00:00\tFound it\tTestFinder"
+
     def test_toggle_found_mark_with_lightweight_cache_does_not_crash(
         self, view, db_session, make_cache, monkeypatch, fake_settings,
     ):

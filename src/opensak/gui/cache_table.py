@@ -2267,12 +2267,19 @@ class CacheTableView(QTableView):
                         text="",
                         logged_by_owner=False,
                     ))
-                    c.found_log_count = (c.found_log_count or 0) + 1
 
                 c.found = True
                 c.found_date = found_dt
-                if c.last_found_date is None or found_dt > c.last_found_date:
-                    c.last_found_date = found_dt
+
+                # Issue #1421: the new or moved log changes the cached log
+                # summaries (Last 4 Logs, log count, last log date, last
+                # found date, own found-log count). Recalculate them the way
+                # the importer derives them, as macro writes already do —
+                # last_found_date included, so moving a find to an earlier
+                # date no longer leaves the old, later date behind.
+                from opensak.macro.cache_write import _session_executor, refresh_derived
+                session.flush()
+                refresh_derived(_session_executor(session), {c.id: {"logs"}})
 
             # Issue #649 follow-up: don't mutate the passed-in `cache`
             # object directly — the table's model may hold LightweightCache
