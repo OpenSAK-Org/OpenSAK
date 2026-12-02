@@ -5,6 +5,9 @@ These files are generated from the registry in runtime.py by
 scripts/generate_macro_api_docs.py; never edit them by hand:
 
   * docs/macros/api.md        — the reference for people (Markdown)
+  * docs/macros/api-compact.md
+                              — the same facts without examples, one line
+                                per signature, for AI chats (#1426)
   * macros/types/opensak.lua  — a ---@meta stub for the Lua Language Server,
                                 giving autocompletion and inline docs in
                                 VS Code while writing macros
@@ -24,6 +27,7 @@ OS, hash seed or working directory — or that workflow opens noise PRs.
 from __future__ import annotations
 
 import json
+import re
 import textwrap
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -39,10 +43,12 @@ from opensak.macro.editor_support import (
     ULTRAEDIT_NAME,
 )
 from opensak.macro.forms import (
+    COMMON_KEYS,
     FIELD_KEY_DOCS,
     FIELD_TYPES,
     FORM_KEY_DOCS,
     FORM_METHOD_DOCS,
+    VALUE_KEYS,
 )
 from opensak.macro.gsak_compare import GSAK_COMPARE
 from opensak.macro.lua_stdlib import LUA_FUNCTIONS, LuaFunction
@@ -62,6 +68,7 @@ from opensak.utils.flags import BETA_ONLY
 from opensak.macro.sql import INSERT_COLUMNS, PROTECTED_COLUMNS, WRITABLE_TABLES
 
 DOC_PATH = Path("docs/macros/api.md")
+COMPACT_PATH = Path("docs/macros/api-compact.md")
 STUB_PATH = Path("macros") / TYPES_DIR / STUB_NAME
 NPP_PATH = Path("macros") / TYPES_DIR / NPP_NAME
 ULTRAEDIT_PATH = Path("macros") / TYPES_DIR / ULTRAEDIT_NAME
@@ -1149,6 +1156,251 @@ def render_api_markdown(examples_dir: Path = EXAMPLES_DIR) -> str:
     return "\n".join(lines)
 
 
+# ── Compact reference ────────────────────────────────────────────────────────
+
+# A full stop ends a sentence when a space and a capital letter (or the end
+# of the text) follow, but not after these abbreviations.
+_SENTENCE_END = re.compile(r"(?<!e\.g)(?<!i\.e)(?<!etc)(?<!vs)\.(?=\s+[A-Z`\"(]|\s*$)")
+
+# What each header key is for, one short line each; a key without an entry
+# is listed with "...".
+_HEADER_HINTS: dict[str, str] = {
+    "Name": "Find easy traditionals",
+    "Author": "Jane Doe",
+    "Version": "1.0",
+    "Requires-API": "<the highest API version of the functions used>",
+    "Description": "<one sentence: what the macro does>",
+    "Headless": "no   (only when it cannot run without a window)",
+    "Permissions": "write, read-files   (words below, or none)",
+    "Network": "api.example.com   (every host opensak.get_url() contacts)",
+}
+
+
+def _first_sentence(text: str) -> str:
+    """The first sentence of *text*, for the one-line function summaries."""
+    match = _SENTENCE_END.search(text)
+    return text[:match.end()] if match else text
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _typed_signature(name: str, params: tuple[Param, ...]) -> str:
+    """E.g. "opensak.read_csv(path: string [, sep: string])"."""
+    text = ""
+    for i, p in enumerate(params):
+        sep = ", " if i else ""
+        text += f" [{sep}{p.name}: {p.type}]" if p.optional else f"{sep}{p.name}: {p.type}"
+    return f"opensak.{name}({text.strip()})"
+
+
+def _compact_function(func: ApiFunction) -> list[str]:
+    """One line per signature, then the parameters and the return value."""
+    if func.value:
+        sigs = [f"opensak.{func.name}: {func.returns[0] if func.returns else 'any'}"]
+    else:
+        ret = f" → {func.returns[0]}" if func.returns else ""
+        sigs = [_typed_signature(func.name, params) + ret
+                for params in (func.params, *func.overloads)]
+    notes = [f"API {func.since}"]
+    if func.deprecated:
+        notes.append(f"deprecated, use {func.deprecated[1]}")
+    if func.flag in BETA_ONLY:
+        notes.append(f"beta: nil unless the `{func.flag}` feature flag is on")
+    lines = [f"- `{sigs[0]}` — {_one_line(_first_sentence(func.description))} "
+             f"({'; '.join(notes)})"]
+    lines += [f"  - also `{sig}`" for sig in sigs[1:]]
+    params: dict[str, Param] = {}
+    for p in (*func.params, *(q for form in func.overloads for q in form)):
+        params.setdefault(p.name, p)
+    for p in params.values():
+        lines.append(f"  - `{p.name}`: {_deprecated_comment(p.deprecated)}{_one_line(p.description)}")
+    if func.returns and not func.value:
+        lines.append(f"  - returns: {_one_line(func.returns[1])}")
+    elif func.value and func.returns:
+        lines.append(f"  - {_one_line(func.returns[1])}")
+    return lines
+
+
+def _compact_header() -> list[str]:
+    keys = [k for k in HEADER_KEYS if not k.deprecated]
+    return [
+        "## Macro header",
+        "",
+        "Comment lines at the very top, before the first line of code. Every "
+        "key is optional and not case-sensitive:",
+        "",
+        *_code("-- OpenSAK Macro\n" + "\n".join(
+            f"-- {k.name}: {_HEADER_HINTS.get(k.name, '...')}" for k in keys)),
+        "",
+        "Permission words (comma-separated; declaring is information only, "
+        "OpenSAK still asks the user for every approval):",
+        "",
+        *(f"- `{name}` — {_one_line(text)}" for name, text in PERMISSIONS.items()),
+        f"- `{NO_PERMISSIONS}` — needs none of these (no `Permissions` line "
+        "means: not declared)",
+        "",
+        f"Never reachable from a macro: {_blocked_domains()} and their subdomains.",
+        "",
+    ]
+
+
+def _compact_sandbox() -> list[str]:
+    libraries = ", ".join(f"`{name}`" for name in LUA_LIBRARIES if name != "os")
+    os_funcs = ", ".join(f"`{g}`" for g in LUA_GLOBALS if g.startswith("os."))
+    return [
+        "## Sandbox",
+        "",
+        "- Lua 5.4. Standard libraries: " + libraries + f"; from `os` only {os_funcs}. "
+        "No `io`, `debug`, `package`, `require`, `load` or `dofile`: files only "
+        "through `opensak.*`.",
+        "- `print(...)` writes to the macro output pane (stdout in headless runs).",
+        "- File access is limited to approved folders; OpenSAK asks the user "
+        "for any other folder. OpenSAK's own settings and database files are "
+        "never accessible.",
+        "- Every change to a database asks the user once per macro (Deny, "
+        "until OpenSAK closes, Always). A denied write raises an error.",
+        "- Changes are committed one by one. Wrap several in "
+        "`opensak.transaction(function() ... end)` to keep them together "
+        "(an error undoes all of them); SQL `BEGIN`/`COMMIT` is refused.",
+        "- Types named `opensak.<Name>` are Lua tables; their keys are listed "
+        "in the sections below (filter keys, form keys, cache fields, rows).",
+        "",
+    ]
+
+
+def _compact_forms() -> list[str]:
+    common = ", ".join(f"`{k}`" for k in sorted(COMMON_KEYS))
+    value = ", ".join(f"`{k}`" for k in sorted(VALUE_KEYS))
+    lines = [
+        "## Forms (`opensak.form{}`)",
+        "",
+        "Returns two values: a table of the values of every field with an "
+        "`id`, and the id of the button that closed the form. Cancel, Esc, "
+        "the close button and a button with `cancel = true` return nil.",
+        "",
+        "Form keys:",
+        "",
+        *(f"- `{d.key}` (`{d.type}`) — {_one_line(d.description)}" for d in FORM_KEY_DOCS),
+        "",
+        f"Every field takes {common}. Fields with a value also take {value}. "
+        "Other keys only where listed:",
+        "",
+    ]
+    for t in FIELD_TYPES:
+        value_type = f"value `{t.value}`" if t.value else "no value"
+        keys = ", ".join(f"`{k}`" for k in t.keys) or "no own keys"
+        lines.append(f"- `{t.name}` — {value_type}; {keys}. {_one_line(t.description)}")
+    lines += ["", "Field keys:", ""]
+    lines += [f"- `{d.key}` (`{d.type}`) — {_one_line(d.description)}" for d in FIELD_KEY_DOCS]
+    lines += ["", "Form handle (first argument of callbacks; call with a colon):", ""]
+    lines += [f"- `{m.signature}` — {_one_line(m.description)}" for m in FORM_METHOD_DOCS]
+    lines.append("")
+    return lines
+
+
+def _compact_writes() -> list[str]:
+    lines = [
+        "## Changing data",
+        "",
+        "Writable cache fields (`opensak.update`, `opensak.insert{}`): "
+        + ", ".join(f"`{f.name}` (`{f.type}`)" for f in WRITABLE_FIELDS) + ". "
+        '`false` clears a non-boolean field, "" a text field. '
+        f"`opensak.insert{{}}` needs `code`, {', '.join(f'`{k}`' for k in INSERT_REQUIRED)}.",
+        "",
+        "Never writable: " + ", ".join(f"`{name}`" for name in PROTECTED_FIELDS) + ".",
+        "",
+        "`opensak.sql_write()` (INSERT, UPDATE, DELETE) may change only these tables:",
+        "",
+    ]
+    for table in sorted(WRITABLE_TABLES):
+        required = ", ".join(f"`{c}`" for c in INSERT_COLUMNS[table])
+        protected = ", ".join(f"`{c}`" for c in sorted(PROTECTED_COLUMNS[table]))
+        lines.append(f"- `{table}`: INSERT needs {required}; protected {protected}")
+    lines.append("")
+    for t in CHILD_TABLES:
+        lines.append(f"Fields of `opensak.{t.plural}()` rows (`opensak.insert_{t.singular}` "
+                     f"needs {', '.join(f'`{k}`' for k in t.required)}; `id` is fixed):")
+        lines.append("")
+        lines += [f"- `{f.name}` (`{f.type}`) — {_one_line(f.description)}" for f in t.fields]
+        lines.append("")
+    return lines
+
+
+def _compact_schema() -> list[str]:
+    lines = [
+        "## SQL tables (`opensak.sql`, `opensak.sql_each`)",
+        "",
+        "NULL (nil) where nothing is known. Value formats:",
+        "",
+    ]
+    lines += [f"- {f.label}: {_one_line(f.description)}" for f in FORMATS.values()]
+    for t in TABLES:
+        lines += ["", f"`{t.name}` — {_one_line(t.description)}", ""]
+        lines += [f"- `{c.name}` ({FORMATS[c.format].label}) — "
+                  f"{_deprecated_comment(c.deprecated)}{_one_line(c.description)}"
+                  for c in t.columns]
+    lines.append("")
+    return lines
+
+
+def render_api_compact() -> str:
+    """A short form of the API reference, one line per signature with
+    parameters, return values, keys, fields, tables and value lists, but no
+    examples: small enough to give to an AI chat with a request for a macro
+    (#1426). Rendered from the same registry as render_api_markdown(), so
+    docs/macros/api-compact.md always matches the API of the build."""
+    lines = [
+        f"<!-- {_GENERATED} -->",
+        "",
+        "# OpenSAK Lua macro API — compact reference",
+        "",
+        f"API version: **{API_VERSION}** (`opensak.api_version()`). Facts only, "
+        "no examples; the full reference with examples is docs/macros/api.md "
+        "in the OpenSAK repository. Use only the functions, keys and fields "
+        "listed here.",
+        "",
+        *_compact_header(),
+        *_compact_sandbox(),
+        "## Functions",
+        "",
+        "`[x]` is optional. Called with a table only, `f{...}` is the same as `f({...})`.",
+        "",
+    ]
+    for func in API:
+        lines += _compact_function(func)
+    lines += [
+        "",
+        "## Filter keys (`opensak.filter{}`, `opensak.caches{}`)",
+        "",
+        "Combined with AND, or OR with `mode = \"OR\"`. `opensak.filter{}` "
+        "returns the number of matches; with 0 the view stays unchanged. "
+        "`opensak.caches{}` with filter keys searches the whole database, "
+        "not the active filter.",
+        "",
+    ]
+    for doc in FILTER_KEY_DOCS:
+        keys = ", ".join(f"`{k}`" for k in doc.keys)
+        lines.append(f"- {keys} (`{doc.value}`) — {_one_line(doc.description)}")
+    lines += [
+        "",
+        "## Cache fields",
+        "",
+        "Keys of the table from `opensak.cache()`, `opensak.current()` and "
+        "`opensak.caches()`; missing data is nil.",
+        "",
+    ]
+    for field in (*CACHE_FIELDS, CUSTOM_FIELD):
+        lines.append(f"- `{field.name}` (`{field.type}`) — "
+                     f"{_deprecated_comment(field.deprecated)}{_one_line(field.description)}")
+    lines.append("")
+    lines += _compact_forms()
+    lines += _compact_writes()
+    lines += _compact_schema()
+    return "\n".join(lines)
+
+
 # ── Lua Language Server stub ─────────────────────────────────────────────────
 
 
@@ -1623,6 +1875,7 @@ def render_ultraedit_wordfile() -> str:
 # one of them (docs/macros/api.md or macros/types/).
 GENERATED_FILES = (
     (DOC_PATH, render_api_markdown),
+    (COMPACT_PATH, render_api_compact),
     (STUB_PATH, render_lua_stub),
     (NPP_PATH, render_npp_autocomplete),
     (ULTRAEDIT_PATH, render_ultraedit_wordfile),
