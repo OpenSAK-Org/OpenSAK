@@ -20,12 +20,15 @@ also show 19:00 and 20:00 UTC (noon Pacific) and midnight for files that
 only carry a date (GSAK's export writes such dates as T00:00:00Z, and so
 does a find marked by hand in OpenSAK). So:
 
-* A timestamp on a whole hour (minutes, seconds and microseconds all zero)
-  is taken as a fixed time, not a real one, and its calendar date is used.
-  The one fixed time whose UTC date is not the chosen date is 19:00
-  Pacific (02:00 or 03:00 UTC the next day); that one is read in Pacific
-  time. A real app log on the exact second of a whole hour is rare, and
-  even then its date only comes out wrong close to midnight.
+* A timestamp on one of these known fixed times — 07:00, 12:00 or 19:00
+  Pacific, or 12:00 UTC — is taken as a fixed time, not a real one, and
+  its calendar date is used. The one fixed time whose UTC date is not the
+  chosen date is 19:00 Pacific (02:00 or 03:00 UTC the next day); that one
+  is read in Pacific time.
+* Any other whole hour is a real time (issue #1416). Pocket Queries store
+  log times to the minute, so about one real log in sixty lands on a whole
+  hour; reading those as fixed times put evening finds in the Americas on
+  the next day (02:00 UTC in February is 18:00 PST, not a fixed time).
 * Midnight UTC is the exception (issue #1416): geocaching.com itself
   never uses it as a fixed time, so in a file straight from geocaching.com
   (a Pocket Query) it is a real time — 00:00 UTC is still the previous
@@ -82,16 +85,35 @@ def _as_aware_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def is_fixed_time(value: datetime) -> bool:
-    """True when *value* is on a whole hour, i.e. one of the fixed times
-    geocaching.com gives logs that carry no real time of logging."""
+def _on_the_hour(value: datetime) -> bool:
     return value.minute == 0 and value.second == 0 and value.microsecond == 0
+
+
+# Pacific wall-clock hours geocaching.com has stamped logs with: 07:00
+# before 2008, 19:00 from 2008, and noon (written as 19:00 / 20:00 UTC).
+_PACIFIC_FIXED_HOURS = (7, 12, 19)
+
+
+def is_fixed_time(value: datetime, *, midnight_is_date: bool = True) -> bool:
+    """True when *value* (naive = UTC) is one of the known fixed times
+    geocaching.com gives logs that carry no real time of logging: 07:00,
+    12:00 or 19:00 Pacific, or 12:00 UTC — and 00:00 UTC, the bare date of
+    a GSAK export or a find marked by hand, unless *midnight_is_date* is
+    False. Any other whole hour is a real time (#1416)."""
+    utc = _as_aware_utc(value)
+    if not _on_the_hour(utc):
+        return False
+    if utc.hour == 0:
+        return midnight_is_date
+    if utc.hour == 12:
+        return True
+    return _pacific(utc).hour in _PACIFIC_FIXED_HOURS
 
 
 def is_utc_midnight(value: datetime) -> bool:
     """True when *value* (naive = UTC) is exactly 00:00:00 UTC."""
     utc = _as_aware_utc(value)
-    return is_fixed_time(utc) and utc.hour == 0
+    return _on_the_hour(utc) and utc.hour == 0
 
 
 def log_calendar_date(value: Optional[datetime], *, own: bool,
@@ -107,7 +129,7 @@ def log_calendar_date(value: Optional[datetime], *, own: bool,
     if value is None:
         return None
     utc = _as_aware_utc(value)
-    if is_fixed_time(utc) and (midnight_is_date or utc.hour != 0):
+    if is_fixed_time(utc, midnight_is_date=midnight_is_date):
         pacific = _pacific(utc)
         if pacific.hour == 19:
             return pacific.date()

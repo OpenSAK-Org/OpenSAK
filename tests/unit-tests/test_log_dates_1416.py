@@ -19,7 +19,8 @@ from opensak.db.database import get_session, init_db
 from opensak.db.models import Cache, Log
 from opensak.importer import import_gpx
 from opensak.utils.log_dates import (
-    is_utc_midnight, log_calendar_date, log_calendar_midnight, shown_log_date,
+    is_fixed_time, is_utc_midnight, log_calendar_date, log_calendar_midnight,
+    shown_log_date,
 )
 from tests.data import write_gpx
 
@@ -89,6 +90,77 @@ def test_midnight_form_passes_the_flag_on():
                                  local_tz=US_MOUNTAIN) == datetime(2020, 2, 9)
 
 
+# ── other whole hours are real times (GC2KJRH) ───────────────────────────────
+#
+# C3GPS' macro output: his Pocket Query stores log times to the minute (every
+# one of 840 finds over Feb 7–9 2020 has seconds = 00), so about one real log
+# in sixty lands on a whole hour. GC2KJRH, found on Feb 8 in the evening, is
+# stamped 2020-02-09T02:00:00Z — 18:00 PST, not a fixed time.
+
+GC2KJRH = datetime(2020, 2, 9, 2, 0, 0, tzinfo=UTC)
+
+
+class TestKnownFixedTimesOnly:
+    @pytest.mark.parametrize("stamp", [
+        datetime(2006, 6, 1, 14, 0, tzinfo=UTC),    # 07:00 PDT
+        datetime(2006, 1, 5, 15, 0, tzinfo=UTC),    # 07:00 PST
+        datetime(2012, 8, 9, 2, 0, tzinfo=UTC),     # 19:00 PDT
+        datetime(2012, 1, 9, 3, 0, tzinfo=UTC),     # 19:00 PST
+        datetime(2026, 8, 8, 19, 0, tzinfo=UTC),    # noon PDT
+        datetime(2026, 1, 8, 20, 0, tzinfo=UTC),    # noon PST
+        datetime(2026, 8, 8, 12, 0, tzinfo=UTC),    # 12:00 UTC (opted out)
+        datetime(2026, 8, 8, 0, 0, tzinfo=UTC),     # bare date
+    ])
+    def test_known_fixed_times(self, stamp):
+        assert is_fixed_time(stamp)
+
+    @pytest.mark.parametrize("hour", [1, 2, 4, 5, 6, 9, 10, 11, 13, 16, 17, 18, 21, 22, 23])
+    def test_other_whole_hours_in_winter_are_real_times(self, hour):
+        # In February only 03:00 (19 PST), 12:00 UTC, 15:00 (07 PST) and
+        # 20:00 (noon PST) are fixed; 00:00 only as a bare date.
+        assert not is_fixed_time(datetime(2020, 2, 9, hour, 0, tzinfo=UTC))
+
+    def test_midnight_follows_the_flag(self):
+        assert is_fixed_time(GC674Q4)
+        assert not is_fixed_time(GC674Q4, midnight_is_date=False)
+
+    @pytest.mark.parametrize("tz", [US_MOUNTAIN, US_CENTRAL])
+    def test_gc2kjrh_is_the_evening_before(self, tz):
+        assert log_calendar_date(GC2KJRH, own=True, local_tz=tz) == date(2020, 2, 8)
+        assert log_calendar_date(GC2KJRH, own=True, local_tz=tz,
+                                 midnight_is_date=False) == date(2020, 2, 8)
+
+    def test_gc2kjrh_for_other_finders_stays_utc(self):
+        assert log_calendar_date(GC2KJRH, own=False, local_tz=US_MOUNTAIN) == date(2020, 2, 9)
+
+    def test_gc68m1g_still_reads_as_19_pacific(self):
+        # 2020-02-09T03:00:00Z is 19:00 PST: a fixed time, read in Pacific
+        # time — Feb 8 wherever the computer is.
+        stamp = datetime(2020, 2, 9, 3, 0, tzinfo=UTC)
+        for tz in (US_MOUNTAIN, DENMARK, NZ):
+            assert log_calendar_date(stamp, own=True, local_tz=tz) == date(2020, 2, 8)
+
+
+# Every whole-hour find in C3GPS' output, with the date he logged it for
+# (his found dates for all other finds put him at UTC−6/−7).
+@pytest.mark.parametrize("stamp, expected", [
+    (datetime(2020, 2, 8, 16, 0, tzinfo=UTC), date(2020, 2, 8)),   # GC3E55Y
+    (datetime(2020, 2, 8, 18, 0, tzinfo=UTC), date(2020, 2, 8)),   # GC663Z7
+    (datetime(2020, 2, 8, 19, 0, tzinfo=UTC), date(2020, 2, 8)),   # GC662MJ
+    (datetime(2020, 2, 8, 20, 0, tzinfo=UTC), date(2020, 2, 8)),   # GC66GJ6
+    (datetime(2020, 2, 8, 21, 0, tzinfo=UTC), date(2020, 2, 8)),   # GC66HJH
+    (datetime(2020, 2, 8, 22, 0, tzinfo=UTC), date(2020, 2, 8)),   # GC6740F
+    (datetime(2020, 2, 9, 0, 0, tzinfo=UTC), date(2020, 2, 8)),    # GC674Q4
+    (datetime(2020, 2, 9, 2, 0, tzinfo=UTC), date(2020, 2, 8)),    # GC2KJRH
+    (datetime(2020, 2, 9, 3, 0, tzinfo=UTC), date(2020, 2, 8)),    # GC68M1G
+    (datetime(2020, 2, 9, 18, 0, tzinfo=UTC), date(2020, 2, 9)),   # GC81AKE
+])
+@pytest.mark.parametrize("tz", [US_MOUNTAIN, US_CENTRAL])
+def test_c3gps_whole_hour_finds(stamp, expected, tz):
+    assert log_calendar_date(stamp, own=True, local_tz=tz,
+                             midnight_is_date=False) == expected
+
+
 # ── shown_log_date (the log list in the detail panel) ────────────────────────
 
 class TestShownLogDate:
@@ -116,7 +188,8 @@ class TestShownLogDate:
                               local_tz=US_MOUNTAIN) == date(2020, 2, 9)
 
     def test_only_midnight_is_affected(self):
-        stamp = datetime(2020, 2, 9, 2, 0, tzinfo=UTC)   # 18:00 PST, not 19
+        # Another fixed time keeps its own date, whatever the found date says.
+        stamp = datetime(2020, 2, 9, 12, 0, tzinfo=UTC)  # 12:00 UTC, fixed
         assert shown_log_date(stamp, own=True, stored_day=date(2020, 2, 8),
                               local_tz=US_MOUNTAIN) == date(2020, 2, 9)
 
@@ -194,6 +267,19 @@ def test_pocket_query_midnight_is_the_previous_evening(tmp_path, account, in_ari
     found_date, dnf_date = _import(tmp_path, creator)
     assert found_date == datetime(2020, 2, 8)
     assert dnf_date == datetime(2020, 1, 4)
+
+
+def test_pocket_query_whole_hour_is_a_real_time(tmp_path, account, in_arizona):
+    # GC2KJRH: any file, not only a Pocket Query — 02:00 UTC in February is
+    # not a fixed time.
+    init_db(db_path=tmp_path / "finds.db")
+    write_gpx(tmp_path, "finds.gpx", _GPX.format(creator="Groundspeak Pocket Query")
+              .replace("2020-02-09T00:00:00Z", "2020-02-09T02:00:00Z"))
+    with get_session() as s:
+        import_gpx(tmp_path / "finds.gpx", s)
+    with get_session() as s:
+        cache = s.query(Cache).filter_by(gc_code="GC674Q4").one()
+        assert cache.found_date == datetime(2020, 2, 8)
 
 
 @pytest.mark.parametrize("creator", ["GSAK", "OpenSAK", "lab2gpx", ""])

@@ -94,8 +94,11 @@ class TestFixedTimes:
         assert log_calendar_date(stamp, own=False, local_tz=tz) == expected
 
     def test_two_utc_on_a_non_dst_date_is_not_19_pacific(self):
-        # 02:00 UTC in January is 18:00 PST, not a fixed Pacific time.
-        assert log_calendar_date(utc(2026, 1, 9, 2, 0), own=True) == date(2026, 1, 9)
+        # 02:00 UTC in January is 18:00 PST, not a fixed Pacific time — a
+        # real time, read in local time for an own log (#1416, GC2KJRH).
+        stamp = utc(2026, 1, 9, 2, 0)
+        assert log_calendar_date(stamp, own=True, local_tz=US_CENTRAL) == date(2026, 1, 8)
+        assert log_calendar_date(stamp, own=False, local_tz=US_CENTRAL) == date(2026, 1, 9)
 
 
 def test_naive_values_are_utc():
