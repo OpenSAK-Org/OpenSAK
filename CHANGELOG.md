@@ -4,6 +4,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.23.0-beta.11] — 2026-12-03
+
+> Headline: **One more found-date fix.**
+> A find logged on an exact hour in the evening in the Americas is no
+> longer shown a day late. No new features. This is planned as the last
+> beta before v1.23.0.
+
+### Fixed
+
+- **Find dates on an exact hour (#1416)** — OpenSAK read any log time on
+  an exact hour as one of geocaching.com's fixed website times and kept
+  its UTC date. Pocket Queries store log times to the minute, so about one
+  real log in sixty is on an exact hour, and an evening find in the
+  Americas could show the next day. Only the times geocaching.com
+  actually uses (7 AM, noon and 7 PM Pacific, and noon UTC) are now read
+  that way. Re-import your My Finds Pocket Query to update existing found
+  dates. Reported by C3GPS.
+
+---
+
 ## [1.23.0-beta.10] — 2026-12-02
 
 > Headline: **Found dates and Last 4 Logs.**
