@@ -1,68 +1,97 @@
 name: Notify linked issues on beta merge
 
+# Runs on the push a merged pull request makes to beta, and finds the pull
+# request from the pushed commits. It used to run on pull_request_target,
+# which GitHub blocks by default in public repositories since 2 December
+# 2026. A push run gets this repository's own token, also for pull requests
+# from forks, and never runs code from the pull request.
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches:
       - beta
 
 jobs:
   notify:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     permissions:
+      contents: read
+      pull-requests: read
       issues: write
     steps:
       - name: Comment on linked issues
         uses: actions/github-script@v9
         with:
           script: |
-            const body = context.payload.pull_request.body || '';
-            const prNumber = context.payload.pull_request.number;
+            const { owner, repo } = context.repo;
 
-            const pattern = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi;
-            const issues = [...new Set([...body.matchAll(pattern)].map(m => parseInt(m[1])))];
+            // A merge from the web UI pushes one commit, but look at every
+            // commit in the push so a merge is never missed.
+            const shas = new Set((context.payload.commits || []).map(c => c.id));
+            if (context.sha) shas.add(context.sha);
 
-            if (issues.length === 0) {
-              console.log('No linked issues found in PR body.');
+            const prs = new Map();
+            for (const sha of shas) {
+              const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner, repo, commit_sha: sha,
+              });
+              for (const pr of data) {
+                if (pr.merged_at && pr.base.ref === 'beta') prs.set(pr.number, pr);
+              }
+            }
+
+            if (prs.size === 0) {
+              console.log('No merged pull request in this push.');
               return;
             }
 
-            for (const issueNumber of issues) {
-              const { data: issue } = await github.rest.issues.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issueNumber,
-              });
+            const pattern = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi;
 
-              const labels = issue.labels.map(l => l.name.toLowerCase());
-              const author = issue.user.login;
+            for (const pr of prs.values()) {
+              const prBody = pr.body || '';
+              const issues = [...new Set([...prBody.matchAll(pattern)].map(m => parseInt(m[1])))];
 
-              let subject;
-              if (labels.some(l => l.includes('bug'))) {
-                subject = 'This was fixed';
-              } else if (labels.some(l => l.includes('feature'))) {
-                subject = 'This feature has been completed';
-              } else if (labels.some(l => l.includes('improvement'))) {
-                subject = 'This improvement has been completed';
-              } else {
-                subject = 'This has been completed';
+              if (issues.length === 0) {
+                console.log(`PR #${pr.number}: no linked issues found in PR body.`);
+                continue;
               }
 
-              const body = `@${author} ${subject} in PR #${prNumber} and will be included in the **next beta release**. 🎉`;
+              for (const issueNumber of issues) {
+                const { data: issue } = await github.rest.issues.get({
+                  owner, repo, issue_number: issueNumber,
+                });
 
-              console.log(`Commenting and closing issue #${issueNumber}`);
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issueNumber,
-                body,
-              });
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issueNumber,
-                state: 'closed',
-                state_reason: 'completed',
-              });
+                if (issue.pull_request) {
+                  console.log(`#${issueNumber} is a pull request, skipping.`);
+                  continue;
+                }
+                if (issue.state === 'closed') {
+                  console.log(`Issue #${issueNumber} is already closed, skipping.`);
+                  continue;
+                }
+
+                const labels = issue.labels.map(l => (typeof l === 'string' ? l : l.name).toLowerCase());
+                const author = issue.user.login;
+
+                let subject;
+                if (labels.some(l => l.includes('bug'))) {
+                  subject = 'This was fixed';
+                } else if (labels.some(l => l.includes('feature'))) {
+                  subject = 'This feature has been completed';
+                } else if (labels.some(l => l.includes('improvement'))) {
+                  subject = 'This improvement has been completed';
+                } else {
+                  subject = 'This has been completed';
+                }
+
+                const body = `@${author} ${subject} in PR #${pr.number} and will be included in the **next beta release**. 🎉`;
+
+                console.log(`Commenting on and closing issue #${issueNumber} (PR #${pr.number})`);
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: issueNumber, body,
+                });
+                await github.rest.issues.update({
+                  owner, repo, issue_number: issueNumber,
+                  state: 'closed', state_reason: 'completed',
+                });
+              }
             }
