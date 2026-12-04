@@ -1240,6 +1240,7 @@ class MainWindow(QMainWindow):
         )
         # Issue #549: opening the database may just have migrated it.
         self.show_premigration_backup_notices()
+        self.suggest_log_purge()
 
     def show_companion_notices(self) -> None:
         """
@@ -1676,6 +1677,10 @@ class MainWindow(QMainWindow):
             if worker.isRunning():
                 worker.quit()
                 worker.wait(500)
+        # #1310: the log size check reads the database; it ends quickly.
+        suggester = getattr(self, "_log_purge_suggester", None)
+        if suggester is not None:
+            suggester.wait_idle()
         # #1048: fresh planner statistics for the next start. After the
         # exit backup; app.py records the backup state only afterwards, so
         # this doesn't count as a change.
@@ -2466,6 +2471,16 @@ class MainWindow(QMainWindow):
         self._statusbar.showMessage(
             tr("import_table_loaded", count=count), 5000
         )
+        self.suggest_log_purge()
+
+    def suggest_log_purge(self) -> None:
+        """#1310: suggest Purge logs… once when the logs make the active
+        database large (checked in the background)."""
+        suggester = getattr(self, "_log_purge_suggester", None)
+        if suggester is None:
+            from opensak.gui.log_purge_suggestion import LogPurgeSuggester
+            suggester = self._log_purge_suggester = LogPurgeSuggester(self)
+        suggester.check()
 
     def _refresh_table_only(self) -> None:
         """Reload cache-tabellen uden at opdatere kortet. Bruges efter import."""
