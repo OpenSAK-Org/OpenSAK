@@ -543,6 +543,14 @@ def _check_find_statistics(ctx, out):
     assert "Bear Pit" in page and "Autumn Meeting" in page
 
 
+def _check_find_statistics_tabs(ctx, out):
+    # #1448: three tabs, the CSS of the macro and a colour-scale D/T grid
+    page = _report(ctx, "find_statistics_tabs.html")
+    assert page.count('type="radio"') == 3 and page.count('class="tab-panel"') == 3
+    assert ".tabs > label { font-size: 16px;" in page
+    assert "style=\"fill:#" in page and "Find statistics" in page
+
+
 def _check_database_statistics(ctx, out):
     assert "Switzerland" in _report(ctx, "database_statistics.html")
 
@@ -600,6 +608,7 @@ SCENARIOS: dict[str, Scenario] = {
     "export_filters_to_gpx.lua": Scenario(check=_check_export_filters),
     "export_with_form.lua": Scenario(user=_export_form, check=_check_export_form),
     "find_statistics.lua": Scenario(check=_check_find_statistics),
+    "find_statistics_tabs.lua": Scenario(check=_check_find_statistics_tabs),
     "find_with_form.lua": Scenario(check=_check_find_with_form),
     "import_gsak_appdata.lua": Scenario(setup=_gsak_folder, check=_check_gsak),
     "new_since_last_run.lua": Scenario(setup=_first_run_then_import, check=_check_new_since),

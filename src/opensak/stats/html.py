@@ -10,10 +10,13 @@ own.
 
 from __future__ import annotations
 
+import itertools
 import math
 from decimal import ROUND_HALF_UP, Context, Decimal
 from html import escape as _escape
 from typing import Any, Mapping, Optional, Sequence
+
+from opensak.stats import colors as color_scale
 
 # The accent colour (light, dark): links and the bars of html.table{ bars = }.
 ACCENT_COLORS = ("#2a78d6", "#3987e5")
@@ -23,6 +26,9 @@ DARK_SERIES = ("#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9",
 # html.table{ bars = }: inline styles only, so the HTML also works where no
 # stylesheet is kept.
 BAR_WIDTH = 120
+# html.tabs(): the stylesheet shows the panel of the checked tab for this
+# many tabs (CSS cannot count, so there is one rule per position).
+MAX_TABS = 12
 
 PAGE_CSS = """\
 :root { --bg: #fcfcfb; --fg: #0b0b0b; --muted: #52514e; --line: #e4e3df;
@@ -50,8 +56,23 @@ th { color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; }
 svg { display: block; margin: 8px 0; }
 footer { margin-top: 40px; color: var(--muted); font-size: 13px; }
+.tabs { margin-top: 8px; }
+.tabs > input { position: absolute; opacity: 0; pointer-events: none; }
+.tabs > label { display: inline-block; padding: 6px 14px; margin: 0 2px 0 0; cursor: pointer;
+                border: 1px solid var(--line); border-bottom: none; border-radius: 6px 6px 0 0;
+                color: var(--muted); }
+.tabs > input:checked + label { color: var(--fg); font-weight: 600; background: var(--line); }
+.tabs > input:focus-visible + label { outline: 2px solid var(--accent); }
+.tabs > .tab-panel { display: none; border-top: 1px solid var(--line); padding-top: 8px; }
+%(tab_rules)s { display: block; }
+@media print {
+  .tabs > input, .tabs > label { display: none; }
+  .tabs > .tab-panel { display: block; border-top: none; }
+}
 """ % {"light": ACCENT_COLORS[0], "dark": ACCENT_COLORS[1],
-       "series": " ".join(f"--chart-color-{i + 2}: {c};" for i, c in enumerate(DARK_SERIES))}
+       "series": " ".join(f"--chart-color-{i + 2}: {c};" for i, c in enumerate(DARK_SERIES)),
+       "tab_rules": ",\n".join(f".tabs > input:nth-of-type({i}):checked ~ .tab-panel:nth-of-type({i})"
+                               for i in range(1, MAX_TABS + 1))}
 
 
 class HtmlError(ValueError):
@@ -309,6 +330,41 @@ def columns(parts: Sequence[str]) -> str:
     ) + "</div>"
 
 
+# A number per html.tabs() call, so the ids of two tab groups on one page
+# never clash.
+_tab_groups = itertools.count(1)
+
+
+def tabs(items: Any) -> str:
+    """*items* (a list of {label, body}) as tabs: one panel shown at a time,
+    the first at the start. CSS only (radio buttons and labels, no script);
+    the rules are in the stylesheet of page(). *label* is escaped, *body*
+    (a string or a list of strings) is put in as it is."""
+    if not isinstance(items, (list, tuple)) or not items:
+        raise HtmlError('tabs expects a list of { label = "...", body = "..." }')
+    if len(items) > MAX_TABS:
+        raise HtmlError(f"at most {MAX_TABS} tabs, got {len(items)}")
+    group = f"tabs{next(_tab_groups)}"
+    heads, panels = [], []
+    for i, item in enumerate(items, 1):
+        if not isinstance(item, Mapping):
+            raise HtmlError(f"tab {i} must be a table {{ label =, body = }}")
+        unknown = set(item) - {"label", "body"}
+        if unknown:
+            raise HtmlError(f"tab {i}: unknown key(s) {sorted(map(str, unknown))}; "
+                            "valid: body, label")
+        label = item.get("label")
+        if label is None or label == "":
+            raise HtmlError(f"tab {i} needs a label")
+        body = item.get("body")
+        parts = [] if body is None else _html_parts(body, f"the body of tab {i}")
+        checked = " checked" if i == 1 else ""
+        heads.append(f'<input type="radio" name="{group}" id="{group}-{i}"{checked}>'
+                     f'<label for="{group}-{i}">{escape(label)}</label>')
+        panels.append(f'<div class="tab-panel">{"".join(parts)}</div>')
+    return '<div class="tabs">' + "".join(heads) + "".join(panels) + "</div>"
+
+
 def page(
     body: Any,
     title: str = "Report",
@@ -358,11 +414,14 @@ def matrix(
     row_title: Optional[str] = None,
     col_title: Optional[str] = None,
     color: Optional[str] = None,
+    colors: Optional[Sequence[str]] = None,
 ) -> str:
     """A matrix (from stats.pivot) as an HTML table: the row and column
     values as headings, each cell shaded by its value (*shade*), shown as a
     share of all cells with *percent*, with a total row and column with
-    *totals*. Cells that are 0 stay empty. Inline styles only."""
+    *totals*. Cells that are 0 stay empty. *colors* (2 or 3 "#rrggbb")
+    shades from a colour scale instead of one colour: the smallest value
+    gets the first colour, the largest the last. Inline styles only."""
     if not isinstance(data, Mapping):
         raise HtmlError("matrix expects a table {rows =, cols =, cells =}, e.g. from stats.pivot")
     rows_, cols, cells = (data.get(k) for k in ("rows", "cols", "cells"))
@@ -376,7 +435,16 @@ def matrix(
     values = [[v if _is_number(v) else 0 for v in line] for line in cells]
     total = sum(sum(line) for line in values)
     top = max((v for line in values for v in line), default=0)
+    scale = None
+    if colors is not None:
+        if color is not None:
+            raise HtmlError("use either color or colors, not both")
+        try:
+            scale = color_scale.ColorScale(colors)
+        except color_scale.ColorScaleError as exc:
+            raise HtmlError(str(exc)) from None
     hex_color = _check_hex(color)
+    low, high = color_scale.scale_values(values)
 
     def show(v: float) -> str:
         if not v:
@@ -399,7 +467,10 @@ def matrix(
         out.append(f'<tr><th style="{cell_style}">{escape(r)}</th>')
         for v in line:
             style = cell_style
-            if shade and v > 0 and top > 0:
+            if shade and v > 0 and scale is not None:
+                fill = scale.at(color_scale.position(v, low, high))
+                style += f";background:{fill};color:{color_scale.ink(fill)}"
+            elif shade and v > 0 and top > 0:
                 alpha = 0.12 + 0.88 * v / top
                 style += f";background:{_rgba(hex_color, alpha)}"
                 if alpha > 0.55:
