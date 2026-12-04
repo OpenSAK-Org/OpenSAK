@@ -140,7 +140,8 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | ArcCosh, ArcSinh, ArcTanh, Cosh, Sinh, Tanh, Cotan | ➖ | one-line formulas; not in Lua 5.4 `math` |
 | Sqr | ➖ | `x^2` |
 | Round | ➖ | `string.format("%.2f", x)` / `math.floor(x * 10^n + 0.5) / 10^n` |
-| FormatNumber / Str / NumToStr / Val | ➖ | `string.format`, `tostring`, `tonumber` (no thousands separator) |
+| FormatNumber | ✅ | `text.format_number(value, decimals, thousands, decimal)`; in `html.table` its `decimals`, `thousands` and `decimal` options |
+| Str / NumToStr / Val | ➖ | `string.format`, `tostring`, `tonumber` |
 | GCalc | ✅ | `coords.parse/format/distance/bearing/project/midpoint` |
 
 ### String manipulation
