@@ -116,6 +116,7 @@ STRINGS: dict[str, str] = {
     "macro_mgr_unreadable":         "Cannot read this macro: {msg}",
     "macro_mgr_api_newer":          "Needs macro API version {needed}; this OpenSAK has version {have}.",
     "macro_mgr_col_permissions":    "Permissions",
+    "macro_repo_col_updated":       "Updated",
     "macro_mgr_col_headless":       "Headless",
     "macro_mgr_col_toolbar":        "On toolbar",
     "macro_mgr_toolbar_tip":        "Tick to put a button for this macro on the Macros toolbar in the main window.",

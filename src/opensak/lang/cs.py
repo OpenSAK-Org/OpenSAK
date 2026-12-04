@@ -116,6 +116,7 @@ STRINGS: dict[str, str] = {
     "macro_mgr_unreadable":         "Toto makro nelze přečíst: {msg}",
     "macro_mgr_api_newer":          "Vyžaduje API maker verze {needed}; tento OpenSAK má verzi {have}.",
     "macro_mgr_col_permissions":    "Oprávnění",
+    "macro_repo_col_updated":       "Aktualizováno",
     "macro_mgr_col_headless":       "Bez okna",
     "macro_mgr_col_toolbar":        "Na panelu nástrojů",
     "macro_mgr_toolbar_tip":        "Zaškrtněte pro přidání tlačítka tohoto makra na panel nástrojů Makra v hlavním okně.",
