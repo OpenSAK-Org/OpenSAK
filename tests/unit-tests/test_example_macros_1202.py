@@ -547,7 +547,7 @@ def _check_find_statistics_tabs(ctx, out):
     # #1448: three tabs, the CSS of the macro and a colour-scale D/T grid
     page = _report(ctx, "find_statistics_tabs.html")
     assert page.count('type="radio"') == 3 and page.count('class="tab-panel"') == 3
-    assert ".tabs > label { font-size: 16px;" in page
+    assert ".tabs > .tab { font-size: 16px;" in page
     assert "style=\"fill:#" in page and "Find statistics" in page
 
 

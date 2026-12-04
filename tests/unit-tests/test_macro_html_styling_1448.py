@@ -87,6 +87,21 @@ def test_heatmap_colors_from_smallest_to_largest():
     assert inks == [("#ffffff", "1"), ("#111111", "5.5"), ("#ffffff", "10"), ("#111111", "3")]
 
 
+def test_heatmap_equal_values_get_the_last_colour():
+    same = {"rows": ["1"], "cols": ["1", "2", "3"], "cells": [[4, 0, 4]]}
+    assert _cell_fills(charts.heatmap(same, colors=[GREEN, YELLOW, RED])) == [RED, RED]
+
+
+def test_colour_blind_scale_from_the_docs_is_readable():
+    viridis = ["#440154", "#21918c", "#fde725"]
+    svg = charts.heatmap(MATRIX, colors=viridis)
+    assert _cell_fills(svg)[:3] == viridis
+    # White on dark purple, dark on yellow, each with at least 4.5:1 contrast.
+    assert colors.ink(viridis[0]) == "#ffffff" and colors.ink(viridis[2]) == "#111111"
+    for fill in _cell_fills(svg):
+        assert colors.contrast(fill, colors.ink(fill)) >= 4.5, fill
+
+
 def test_heatmap_without_colors_is_unchanged():
     svg = charts.heatmap(MATRIX)
     assert "var(--chart-color" in svg and 'fill-opacity="1.00"' in svg
@@ -120,11 +135,10 @@ def test_tabs():
     out = report_html.tabs([{"label": "Finds <1>", "body": "<p>a</p>"},
                             {"label": "Placed", "body": ["<i>1</i>", "<i>2</i>"]},
                             {"label": 3}])
-    group = re.search(r'name="(tabs\d+)"', out).group(1)
     assert out.startswith('<div class="tabs">')
-    assert f'<input type="radio" name="{group}" id="{group}-1" checked>' in out
-    assert f'id="{group}-2">' in out and out.count(" checked") == 1
-    assert f'<label for="{group}-1">Finds &lt;1&gt;</label>' in out
+    assert '<input type="radio" name="tabs1" id="tabs1-1" checked>' in out
+    assert 'id="tabs1-2">' in out and out.count(" checked") == 1
+    assert '<label class="tab" for="tabs1-1">Finds &lt;1&gt;</label>' in out
     assert '<div class="tab-panel"><p>a</p></div>' in out
     assert '<div class="tab-panel"><i>1</i><i>2</i></div>' in out
     assert '<div class="tab-panel"></div>' in out
@@ -132,11 +146,24 @@ def test_tabs():
     assert out.rindex("<label") < out.index('class="tab-panel"')
 
 
-def test_tab_ids_are_unique_per_call():
-    first = report_html.tabs([{"label": "a", "body": ""}])
-    second = report_html.tabs([{"label": "a", "body": ""}])
-    ids = re.findall(r'id="([^"]+)"', first + second)
-    assert len(ids) == len(set(ids)) == 2
+def test_tab_group_numbers_the_ids():
+    first = report_html.tabs([{"label": "a", "body": ""}], group=1)
+    second = report_html.tabs([{"label": "a", "body": ""}], group=2)
+    assert 'id="tabs1-1"' in first and 'id="tabs2-1"' in second
+    # Same input, same output: no random ids.
+    assert report_html.tabs([{"label": "a"}], group=1) == report_html.tabs([{"label": "a"}])
+
+
+@pytest.mark.parametrize("open_", [2, 2.0])
+def test_tabs_open(open_):
+    out = report_html.tabs([{"label": "a"}, {"label": "b"}, {"label": "c"}], open=open_)
+    assert out.count(" checked") == 1 and 'id="tabs1-2" checked>' in out
+
+
+@pytest.mark.parametrize("open_", [0, 3, 1.5, "2", True, None])
+def test_tabs_open_must_be_a_tab_number(open_):
+    with pytest.raises(report_html.HtmlError, match="open must be a tab number from 1 to 2"):
+        report_html.tabs([{"label": "a"}, {"label": "b"}], open=open_)
 
 
 @pytest.mark.parametrize("items, message", [
@@ -161,6 +188,7 @@ def test_page_stylesheet_shows_the_checked_tab():
         assert (f".tabs > input:nth-of-type({i}):checked ~ .tab-panel:nth-of-type({i})"
                 in page)
     assert ".tabs > .tab-panel { display: none;" in page
+    assert ".tabs > input:checked + .tab {" in page
     assert "@media print" in page
 
 
@@ -183,6 +211,24 @@ def test_from_lua():
     assert out == ["true\ttrue", "true", "2\ttrue", "true"]
 
 
+TABS_MACRO = """
+    print(opensak.html.tabs{ { label = "a" } })
+    print(opensak.html.tabs{ open = 2, { label = "b" }, { label = "c" } })
+"""
+
+
+def test_tab_ids_are_numbered_per_run():
+    first = _run(TABS_MACRO)
+    assert 'id="tabs1-1" checked>' in first[0]
+    assert 'id="tabs2-1">' in first[1] and 'id="tabs2-2" checked>' in first[1]
+    # Run twice by the same runtime: the numbers start again at 1.
+    out: list[str] = []
+    rt = MacroRuntime(FakeHost(), output=out.append)
+    rt.run(TABS_MACRO)
+    rt.run(TABS_MACRO)
+    assert out == first + first
+
+
 @pytest.mark.parametrize("call, message", [
     ('opensak.chart.heatmap({rows = {1}, cols = {1}, cells = {{1}}}, '
      '{ color = "#ff0000", colors = {"#000000", "#ffffff"} })',
@@ -193,6 +239,11 @@ def test_from_lua():
      "opensak.html.matrix: colors must be a list of 2 or 3"),
     ("opensak.html.tabs{}", "opensak.html.tabs: tabs expects a list"),
     ('opensak.html.tabs{ { body = "x" } }', "opensak.html.tabs: tab 1 needs a label"),
+    ('opensak.html.tabs{ open = 3, { label = "a" }, { label = "b" } }',
+     "opensak.html.tabs: open must be a tab number from 1 to 2, got 3"),
+    ('opensak.html.tabs{ first = 1, { label = "a" } }',
+     "opensak.html.tabs: unknown key(s) ['first']; valid: open"),
+    ('opensak.html.tabs("x")', "opensak.html.tabs: tabs expects a list"),
 ])
 def test_errors_from_lua(call, message):
     with pytest.raises(MacroError, match=re.escape(message)):
@@ -208,6 +259,10 @@ def test_api_registry():
     page = funcs["html.page"].description
     for hook in ("--bg", "--fg", "--muted", "--line", "--accent", "--chart-color",
                  "--chart-color-2", ".tiles", ".tile", ".columns", ".table", "td.num",
-                 ".tabs", ".tab-panel", "p.sub", "footer"):
+                 ".tabs", ".tab", ".tab-panel", "p.sub", "footer"):
         assert f"`{hook}" in page, hook
     assert "`@media (prefers-color-scheme: dark)`" in page
+    assert "stable from API 6" in page
+    heatmap = funcs["chart.heatmap"].description
+    assert "not from 0" in heatmap and "colour-blind" in heatmap
+    assert "`open`" in funcs["html.tabs"].description
