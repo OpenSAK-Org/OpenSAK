@@ -2493,6 +2493,69 @@ class MacroRuntime:
         self._host.caches_changed([code], False)
         return True
 
+    # Log cleanup (#1310): the rules of db/log_purge.py, as in Database
+    # Manager → Maintenance → Purge logs….
+
+    _PURGE_OPTIONS = {
+        "keep_newest": "keep_newest", "older_than": "older_than",
+        "keep_coords": "keep_coords", "keep_owner": "keep_owner",
+        "before_find": "before_find", "codes": "codes", "preview": "preview",
+    }
+
+    def _purge_logs(self, lua, options=None):
+        from datetime import date
+
+        from opensak.db import log_purge
+        from opensak.gui.settings import get_settings
+
+        func = "opensak.purge_logs"
+        opts = self._options(func, self._PURGE_OPTIONS, options)
+        older_than = opts.get("older_than")
+        if older_than is not None:
+            try:
+                older_than = date.fromisoformat(str(older_than))
+            except ValueError:
+                raise MacroError(f'{func}: older_than must be a date like "2020-01-31", '
+                                 f"got {older_than!r}") from None
+        before = opts.get("before_find")
+        if before is not None and before != "all" and not (
+                isinstance(before, int) and not isinstance(before, bool) and before > 0):
+            raise MacroError(f'{func}: before_find must be "all" or a number above 0, '
+                             f"got {before!r}")
+        keep_newest = opts.get("keep_newest")
+        if keep_newest is not None and (isinstance(keep_newest, bool)
+                                        or not isinstance(keep_newest, int)):
+            raise MacroError(f"{func}: keep_newest must be a whole number, got {keep_newest!r}")
+        rules = log_purge.PurgeRules(
+            keep_newest=keep_newest, older_than=older_than,
+            keep_coords=bool(opts.get("keep_coords")), keep_owner=bool(opts.get("keep_owner")),
+            before_find_all=before == "all",
+            before_find_found=before if isinstance(before, int) else 0,
+        )
+        codes = None
+        if "codes" in opts:
+            codes = [_gc_code(c, func) for c in _as_list(opts["codes"])]
+        preview = bool(opts.get("preview"))
+        if not preview:
+            self._require_write(func)
+        settings = get_settings()
+        account = (settings.gc_finder_id, settings.gc_username)
+        run = log_purge.plan if preview else log_purge.purge
+        try:
+            with self._active_session() as session:
+                conn = session.connection().connection.dbapi_connection
+                result = run(conn, rules, account, codes)
+        except log_purge.PurgeError as exc:
+            raise MacroError(f"{func}: {exc}") from None
+        if not preview and result.affected_codes:
+            if not self._in_transaction():
+                optimize_database()   # #1048
+            self._host.caches_changed(result.affected_codes, False)
+        return lua.table_from({
+            "deleted": result.delete_count, "logs": result.logs, "caches": result.caches,
+            "affected": result.affected_caches, "bytes": result.bytes,
+        })
+
     def _caches_deleted(self, codes: list[str]) -> None:
         """Tell the host, count the deleted caches *codes* for the report at
         the end of the run, and delete their rows in the companion database
@@ -8019,6 +8082,46 @@ API: tuple[ApiFunction, ...] = (
         write=True,
     ),
     *_child_api(LOG),
+    ApiFunction(
+        name="purge_logs",
+        description="Delete old logs of other cachers from the active "
+                    "database to make it smaller, like Database Manager → "
+                    "Maintenance → Purge logs…. Set exactly one rule: "
+                    "`keep_newest` keeps the N newest logs of each cache, "
+                    "`older_than` deletes the logs dated before a day (logs "
+                    "without a date are kept). Your own logs are always kept, "
+                    "and the purge refuses to run without a geocaching.com "
+                    "username or finder ID in Settings. `keep_coords` and "
+                    "`keep_owner` also keep logs with coordinates and logs by "
+                    "the cache owner. `before_find` keeps logs up to the day "
+                    "of your first find: \"all\" of them, or the last N found "
+                    "logs of others. `codes` limits the purge to these caches, "
+                    "e.g. opensak.codes() for the active filter; by default it "
+                    "covers the whole database. Log count, last log date and "
+                    "last four logs are recalculated from the remaining logs. "
+                    "With `preview = true` nothing is deleted. The space only "
+                    "goes back to the disk after Compact. Needs the user's "
+                    "permission like opensak.update(), except for a preview.",
+        example='local p = opensak.purge_logs{ keep_newest = 5, keep_owner = true, preview = true }\n'
+                'print(p.deleted .. " of " .. p.logs .. " logs would go")\n'
+                'if opensak.confirm("Delete them?") then\n'
+                '    opensak.purge_logs{ keep_newest = 5, keep_owner = true }\nend',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._purge_logs(lua, *a),
+        params=(
+            Param("options",
+                  "{keep_newest?: integer, older_than?: string, keep_coords?: boolean, "
+                  "keep_owner?: boolean, before_find?: \"all\"|integer, codes?: string[], "
+                  "preview?: boolean}",
+                  "The rule (`keep_newest`, or `older_than` as \"YYYY-MM-DD\") and what to "
+                  "keep as well."),
+        ),
+        returns=("{deleted: integer, logs: integer, caches: integer, affected: integer, "
+                 "bytes: integer}",
+                 "Logs deleted (or to delete), logs and caches looked at, caches that lose "
+                 "logs, and roughly how many bytes the deleted logs took."),
+        write=True,
+    ),
     *_child_api(WAYPOINT),
     *_child_api(ATTRIBUTE),
     *_child_api(TRACKABLE),
