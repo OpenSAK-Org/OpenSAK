@@ -406,6 +406,50 @@ def test_search_survives_reload_and_enter_selects_first(make_manager, macros_dir
     assert d.selected_path() == (macros_dir / "beta.lua")
 
 
+def test_show_examples_hides_examples_and_is_remembered(make_manager, macros_dir):
+    """#1440: the examples can be hidden, and stay hidden next time."""
+    from opensak.settings_store import get_store
+
+    _lua(macros_dir / "mine.lua")
+    _lua(macros_dir / "examples" / "demo.lua")
+    _lua(macros_dir / "tools" / "examples.lua")          # not in the examples folder
+    d = make_manager()
+    assert d._show_examples.isVisibleTo(d) and d._show_examples.isChecked()
+    assert _shown(d) == ["demo", "examples", "mine"]
+    d._show_examples.setChecked(False)
+    assert _shown(d) == ["examples", "mine"]
+    assert get_store().get(mm.SHOW_EXAMPLES_KEY) is False
+    d._search.setText("demo")                            # search stays within them
+    assert _shown(d) == []
+    d._search.clear()
+    d.reload()
+    assert _shown(d) == ["examples", "mine"]
+    d2 = make_manager()
+    assert not d2._show_examples.isChecked()
+    assert _shown(d2) == ["examples", "mine"]
+    d2._show_examples.setChecked(True)
+    assert _shown(d2) == ["demo", "examples", "mine"]
+    assert get_store().get(mm.SHOW_EXAMPLES_KEY) is True
+
+
+def test_show_examples_deselects_and_select_path_shows_them(make_manager, macros_dir):
+    demo = _lua(macros_dir / "examples" / "demo.lua")
+    _lua(macros_dir / "mine.lua")
+    d = make_manager()
+    assert d.select_path(demo)
+    d._show_examples.setChecked(False)
+    assert d.selected_path() is None
+    assert d.select_path(demo)
+    assert d._show_examples.isChecked()
+    assert d.selected_path() == demo
+
+
+def test_show_examples_hidden_without_examples(make_manager, macros_dir):
+    _lua(macros_dir / "mine.lua")
+    d = make_manager()
+    assert not d._show_examples.isVisibleTo(d)
+
+
 def test_newer_api_is_marked(make_manager, macros_dir):
     _lua(macros_dir / "future.lua", f"-- Requires-API: {API_VERSION + 1}\nprint(1)\n")
     d = make_manager()
