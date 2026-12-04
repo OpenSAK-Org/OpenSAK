@@ -60,6 +60,33 @@ def _label(key: str) -> str:
     return f"{tr(key)}:"
 
 
+def is_custom_waypoint(cache: Cache) -> bool:
+    """True when *cache* is a user-made custom waypoint, not a geocache.
+
+    #1452: decided by the type, not the code. Adventure Lab caches ("LC…")
+    and other non-GC geocaches used to open as custom waypoints, showing
+    "Parking Area" as their type and overwriting it on Save.
+    """
+    if (cache.gc_code or "").upper().startswith("GC"):
+        return False
+    return (cache.cache_type or "") in CUSTOM_WP_TYPES
+
+
+def _select_or_add(combo: QComboBox, value: Optional[str]) -> None:
+    """Select *value* in *combo*, adding it first when the list lacks it.
+
+    #1452: without this an unknown stored value left the combo on its first
+    entry, and Save wrote that entry back over the real value.
+    """
+    if not value:
+        return
+    idx = combo.findText(value)
+    if idx < 0:
+        combo.addItem(value)
+        idx = combo.count() - 1
+    combo.setCurrentIndex(idx)
+
+
 class OptionalDateEdit(QWidget):
     """
     Dato-felt der også kan være "ikke sat" (None).
@@ -274,7 +301,7 @@ class WaypointDialog(QDialog):
 
         # Determine initial mode from existing cache
         if self._is_edit and cache is not None:
-            self._is_custom = not (cache.gc_code or "").upper().startswith("GC")
+            self._is_custom = is_custom_waypoint(cache)
         else:
             self._is_custom = False
 
@@ -871,17 +898,11 @@ class WaypointDialog(QDialog):
         self._name.setText(cache.name or "")
 
         if self._is_custom:
-            idx = self._cache_type_cw.findText(cache.cache_type or "")
-            if idx >= 0:
-                self._cache_type_cw.setCurrentIndex(idx)
+            _select_or_add(self._cache_type_cw, cache.cache_type)
             self._parent_gc.setText(cache.parent_gc_code or "")
         else:
-            idx = self._cache_type_gc.findText(cache.cache_type or "")
-            if idx >= 0:
-                self._cache_type_gc.setCurrentIndex(idx)
-            idx = self._container.findText(cache.container or "")
-            if idx >= 0:
-                self._container.setCurrentIndex(idx)
+            _select_or_add(self._cache_type_gc, cache.cache_type)
+            _select_or_add(self._container, cache.container)
             if cache.difficulty:
                 self._difficulty.setValue(cache.difficulty)
             if cache.terrain:
@@ -980,7 +1001,10 @@ class WaypointDialog(QDialog):
         if not gc_code:
             QMessageBox.warning(self, tr("warning"), tr("wp_val_gc_required"))
             return
-        if not gc_code.startswith("GC") or not gc_code[2:].isalnum():
+        # #1452: the code of an existing cache is read-only and may be a
+        # non-GC code (Adventure Lab "LC…", Opencaching "OC…"), so only a
+        # new cache needs a GC code.
+        if not self._is_edit and (not gc_code.startswith("GC") or not gc_code[2:].isalnum()):
             QMessageBox.warning(self, tr("warning"), tr("wp_val_gc_invalid"))
             return
 
@@ -1118,8 +1142,15 @@ class WaypointDialog(QDialog):
         cache_row.waypoint_count = len(waypoints)
 
     def _get_geocache_data(self) -> dict:
+        # #1452: keep an existing cache's code as stored. Upper-casing a
+        # mixed-case lab code ("LChCet01") made the caller's lookup miss the
+        # row, so the edit was silently dropped.
+        if self._is_edit and self._cache is not None:
+            gc_code = self._cache.gc_code or ""
+        else:
+            gc_code = self._gc_code.text().strip().upper()
         return {
-            "gc_code":           self._gc_code.text().strip().upper(),
+            "gc_code":           gc_code,
             "name":              self._name.text().strip(),
             "cache_type":        self._cache_type_gc.currentText(),
             "container":         self._container.currentText(),
