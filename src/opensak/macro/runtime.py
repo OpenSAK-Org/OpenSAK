@@ -359,7 +359,8 @@ HTML_OPTIONS = {
     "page": {"title": "title", "subtitle": "subtitle", "css": "css", "lang": "lang",
              "footer": "footer", "body": "body"},
     "matrix": {"shade": "shade", "percent": "percent", "totals": "totals",
-               "row_title": "row_title", "col_title": "col_title", "color": "color"},
+               "row_title": "row_title", "col_title": "col_title", "color": "color",
+               "colors": "colors"},
 }
 # opensak.stats.*: the keys of their option tables (Lua name → Python keyword).
 STATS_OPTIONS = {
@@ -374,7 +375,8 @@ CHART_KEYS = {
     "bar": frozenset({"x", "y", "title", "width", "height", "color", "horizontal", "labels",
                       "names"}),
     "line": frozenset({"x", "y", "title", "width", "height", "color", "area", "labels"}),
-    "heatmap": frozenset({"title", "width", "color", "labels", "row_title", "col_title"}),
+    "heatmap": frozenset({"title", "width", "color", "labels", "row_title", "col_title",
+                          "colors"}),
     "rose": frozenset({"x", "y", "title", "width", "color", "labels"}),
 }
 # opensak.chart.map() / chart.points(): the keys of the option table.
@@ -4350,6 +4352,11 @@ class MacroRuntime:
         if len(parts) == 1 and _is_lua_table(parts[0]):
             parts = tuple(_from_lua(parts[0]) or [])
         return self._report_call(func, report_html.columns, list(parts))
+
+    def _html_tabs(self, items=None) -> str:
+        func = "opensak.html.tabs"
+        data = _from_lua(items)
+        return self._report_call(func, report_html.tabs, [] if data == {} else data)
 
     def _html_page(self, spec=None) -> str:
         func = "opensak.html.page"
@@ -8973,17 +8980,30 @@ API: tuple[ApiFunction, ...] = (
                     "SVG string: one cell per row × column value, the darker "
                     "the larger, e.g. finds per difficulty × terrain. "
                     "`labels = false` leaves the numbers out of the cells; "
-                    "`row_title` and `col_title` name the two fields.",
+                    "`row_title` and `col_title` name the two fields. "
+                    "`colors` (2 or 3 \"#rrggbb\") fills the cells from a "
+                    "colour scale instead of one colour: the smallest value "
+                    "gets the first colour, the largest the last, with 3 "
+                    "colours the middle one halfway (e.g. green → yellow → "
+                    "red; green → red alone turns brown in the middle). "
+                    "These fills are fixed, so --chart-color does not "
+                    "change them, and the numbers are white or black, "
+                    "whichever reads better. Not together with `color`.",
         example='local dt = opensak.stats.pivot(finds, "difficulty", "terrain",\n'
                 '  { rows = {1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5}, cols = {1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5} })\n'
-                'local svg = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T" })',
+                'local svg = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T" })\n'
+                'local svg2 = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T",\n'
+                '  colors = { "#2e7d32", "#f9a825", "#c62828" } })',
         since=3,
+        changed=((6, "added `colors`"),),
         bind=lambda rt, lua: functools.partial(rt._chart, "heatmap"),
         params=(
             Param("matrix", "opensak.Matrix", "The result of opensak.stats.pivot()."),
             Param("options", "{title?: string, width?: number, color?: string, "
-                  "labels?: boolean, row_title?: string, col_title?: string}",
-                  "As for opensak.chart.bar, plus the field titles.", optional=True),
+                  "labels?: boolean, row_title?: string, col_title?: string, "
+                  "colors?: string[]}",
+                  "As for opensak.chart.bar, plus the field titles and `colors`.",
+                  optional=True),
         ),
         returns=("string", "The chart as SVG."),
     ),
@@ -9372,17 +9392,24 @@ API: tuple[ApiFunction, ...] = (
                     "a share of all, `totals = true` adds a total row and "
                     "column, `shade = false` leaves the colours out; "
                     "`row_title` and `col_title` name the fields, `color` "
-                    "(\"#rrggbb\") the shading. Inline styles only, so the "
-                    "shading also shows without the stylesheet of "
-                    "opensak.html.page.",
+                    "(\"#rrggbb\") the shading. `colors` (2 or 3 "
+                    "\"#rrggbb\") shades from a colour scale instead, as in "
+                    "opensak.chart.heatmap: smallest value first colour, "
+                    "largest last colour, text white or black, whichever "
+                    "reads better; not together with `color`. Inline styles "
+                    "only, so the shading also shows without the stylesheet "
+                    "of opensak.html.page.",
         example='local dt = opensak.stats.pivot(finds, "difficulty", "terrain")\n'
-                'local html = opensak.html.matrix(dt, { row_title = "D", col_title = "T", totals = true })',
+                'local html = opensak.html.matrix(dt, { row_title = "D", col_title = "T", totals = true })\n'
+                'local html2 = opensak.html.matrix(dt, { colors = { "#2e7d32", "#c62828" } })',
         since=3,
+        changed=((6, "added `colors`"),),
         bind=lambda rt, lua: rt._html_matrix,
         params=(
             Param("matrix", "opensak.Matrix", "The matrix."),
             Param("options", "{shade?: boolean, percent?: boolean, totals?: boolean, "
-                  "row_title?: string, col_title?: string, color?: string}",
+                  "row_title?: string, col_title?: string, color?: string, "
+                  "colors?: string[]}",
                   "See above.", optional=True),
         ),
         returns=("string", "HTML."),
@@ -9412,15 +9439,61 @@ API: tuple[ApiFunction, ...] = (
         returns=("string", "HTML."),
     ),
     ApiFunction(
+        name="html.tabs",
+        description="HTML parts as tabs, one shown at a time (the first at "
+                    "the start): a list of `{label =, body =}`, `body` a "
+                    "string or a list of strings. CSS only, no script, so "
+                    f"they work in any browser; at most {report_html.MAX_TABS} "
+                    "tabs. The rules are in the stylesheet of "
+                    "opensak.html.page — without it all panels show one "
+                    "below the other. Labels are escaped, bodies put in as "
+                    "they are. Each call gets its own ids, so a page can have "
+                    "several tab groups, also one inside another. Printed, "
+                    "all panels show.",
+        example='local html = opensak.html.page{ title = "My finds",\n'
+                '  opensak.html.tabs{\n'
+                '    { label = "Finds",  body = opensak.chart.bar(per_year, { title = "Finds per year" }) },\n'
+                '    { label = "Placed", body = opensak.html.table(placed) },\n'
+                '    { label = "D/T",    body = opensak.chart.heatmap(dt) },\n'
+                '  } }',
+        since=6,
+        bind=lambda rt, lua: rt._html_tabs,
+        params=(Param("items", "{label: string, body: string|string[]}[]", "The tabs."),),
+        returns=("string", "HTML."),
+    ),
+    ApiFunction(
         name="html.page",
         description="A complete HTML page for opensak.write_text: `title` "
                     "(also the heading), `subtitle`, the body — the strings "
                     "in the list part of the table, and/or `body` — and "
                     "`footer`. A built-in stylesheet with a light and a dark "
-                    "theme styles headings (`<h2>`), tables, tiles and "
-                    "columns; `css` is added after it. The body is put in as "
+                    "theme styles headings (`<h2>`), tables, tiles, columns "
+                    "and tabs; `css` is added after it. The body is put in as "
                     "it is: build it from the html.* functions, or escape "
-                    "your own text with html.escape.",
+                    "your own text with html.escape.\n\n"
+                    "Styling the page: `css` comes after the built-in sheet, "
+                    "so its rules win. The colours are CSS variables on "
+                    "`:root`, set again for the dark theme inside "
+                    "`@media (prefers-color-scheme: dark)`. A variable you "
+                    "set in `:root` applies to both themes; for a different "
+                    "dark value, set it again in your own `@media "
+                    "(prefers-color-scheme: dark)` block. Change `--bg` and "
+                    "`--fg` together, or one theme becomes hard to read.\n\n"
+                    "- `--bg`, `--fg`: page background and text\n"
+                    "- `--muted`: subtitle, table headings, tile labels, "
+                    "footer, inactive tabs\n"
+                    "- `--line`: table lines, tile and tab borders, the "
+                    "active tab\n"
+                    "- `--accent`: links\n"
+                    "- `--chart-color`: the bars, lines and cells of every "
+                    "opensak.chart.* (series 1); `--chart-color-2` … "
+                    "`--chart-color-8` the further series of stacked bars\n\n"
+                    "Class names: `.tiles` with `.tile` (`.value`, `.label`) "
+                    "from html.tiles; `.columns` from html.columns; `.table` "
+                    "around each table, with `td.num` / `th.num` for "
+                    "numbers; `.tabs` with `.tab-panel` from html.tabs; "
+                    "`p.sub` (subtitle) and `footer`. Charts are `<svg>` "
+                    "elements with 12 px text.",
         example='local rows = opensak.sql("SELECT code, name, difficulty FROM caches LIMIT 50")\n'
                 'local page = opensak.html.page{\n'
                 '  title = "Caches", subtitle = opensak.database(),\n'
@@ -9428,7 +9501,17 @@ API: tuple[ApiFunction, ...] = (
                 '  "<h2>First 50</h2>",\n'
                 '  opensak.html.table(rows, { columns = { "code", "name", "difficulty" } }),\n'
                 '}\n'
-                'opensak.write_text(opensak.temp_dir() .. "/caches.html", page)',
+                'opensak.write_text(opensak.temp_dir() .. "/caches.html", page)\n'
+                '\n'
+                '-- Smaller tables to match the 12 px chart text, green charts in both themes\n'
+                'local css = [[\n'
+                'table { font-size: 12px; }\n'
+                'th, td { padding: 2px 8px; border-bottom: 1px solid #ccc; }\n'
+                ':root { --chart-color: #2e7d32; }\n'
+                '@media (prefers-color-scheme: dark) { :root { --chart-color: #66bb6a; } }\n'
+                ']]\n'
+                'local styled = opensak.html.page{ title = "Caches", css = css,\n'
+                '  opensak.html.table(rows) }',
         since=3,
         bind=lambda rt, lua: rt._html_page,
         params=(Param("spec", "{title?: string, subtitle?: string, css?: string, "
