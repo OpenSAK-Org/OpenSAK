@@ -354,7 +354,8 @@ class _Call:
 # opensak.html.*: the keys of their option tables (Lua name → Python keyword).
 HTML_OPTIONS = {
     "table": {"columns": "columns", "link": "link", "caption": "caption", "bars": "bars",
-              "color": "color"},
+              "color": "color", "decimals": "decimals", "thousands": "thousands",
+              "decimal": "decimal"},
     "page": {"title": "title", "subtitle": "subtitle", "css": "css", "lang": "lang",
              "footer": "footer", "body": "body"},
     "matrix": {"shade": "shade", "percent": "percent", "totals": "totals",
@@ -4322,6 +4323,16 @@ class MacroRuntime:
         if "bars" in opts and not isinstance(opts["bars"], list):
             raise MacroError(f'{func}: bars must be a list of field names, e.g. {{ "count" }}')
         return self._report_call(func, report_html.table, data, **opts)
+
+    def _format_number(self, value=None, decimals=None, thousands=None, decimal=None) -> str:
+        func = "opensak.text.format_number"
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            kind = _lua_kind(value) or {type(None): "nil", bool: "boolean", str: "string"}.get(
+                type(value), type(value).__name__)
+            raise MacroError(f"{func} expects a number, got {kind}")
+        return self._report_call(func, report_html.format_number, value, decimals,
+                                 "" if thousands is None else thousands,
+                                 "." if decimal is None else decimal)
 
     @staticmethod
     def _html_escape(value=None) -> str:
@@ -8862,6 +8873,34 @@ API: tuple[ApiFunction, ...] = (
         ),
         returns=("string", "The code."),
     ),
+    ApiFunction(
+        name="text.format_number",
+        description="A number as text with a fixed number of decimals, rounded "
+                    "half up (2.5 → 3), and optional separators, like GSAK's "
+                    "FormatNumber. Without `decimals` it shows up to 2 decimals "
+                    "and drops trailing zeros, as opensak.html.table() does. "
+                    "`thousands` goes between groups of three digits (default: "
+                    "none), `decimal` is the decimal mark (default \".\"); each "
+                    f"at most {report_html.MAX_SEPARATOR} characters, no digits. "
+                    "For opensak.html.tiles(), captions and messages; in "
+                    "opensak.html.table() use its options of the same names, "
+                    "so the column stays a right-aligned number column.",
+        example='print(opensak.text.format_number(12345.678, 1, "\'"))     -- 12\'345.7\n'
+                'print(opensak.text.format_number(1234.5, 2, ".", ","))  -- 1.234,50\n'
+                'print(opensak.text.format_number(2.5, 0))               -- 3',
+        since=6,
+        bind=lambda rt, lua: rt._format_number,
+        params=(
+            Param("value", "number", "The number."),
+            Param("decimals", "integer",
+                  f"Digits after the decimal point, 0 to {report_html.MAX_DECIMALS}.",
+                  optional=True),
+            Param("thousands", "string", "Thousands separator, e.g. \"'\" (default: none).",
+                  optional=True),
+            Param("decimal", "string", "Decimal mark (default \".\").", optional=True),
+        ),
+        returns=("string", "The formatted number."),
+    ),
 
     # -- opensak.chart --------------------------------------------------------
     ApiFunction(
@@ -9297,18 +9336,31 @@ API: tuple[ApiFunction, ...] = (
                     "{\"count\"}` adds a bar next to each value of those "
                     "number fields, scaled to the largest (in `color`, "
                     "\"#rrggbb\"). The bars use inline styles only, so they "
-                    "also show without the stylesheet of opensak.html.page.",
+                    "also show without the stylesheet of opensak.html.page. "
+                    "`decimals = { km = 0 }` shows the numbers of those fields "
+                    f"with that many decimals (0 to {report_html.MAX_DECIMALS}), "
+                    "rounded half up; other numbers keep up to 2 decimals. "
+                    "`thousands = \"'\"` puts a separator between groups of "
+                    "three digits and `decimal = \",\"` sets the decimal mark, "
+                    "both for every number in the table (a year stored as a "
+                    "number gets the separator too). As with "
+                    "opensak.text.format_number(), only the text changes: the "
+                    "value stays a number, so the column stays right-aligned and "
+                    "the bars use the exact value.",
         example='local rows = opensak.sql(\n'
                 '  "SELECT country, COUNT(*) AS n FROM caches GROUP BY country ORDER BY n DESC")\n'
                 'local html = opensak.html.table(rows, {\n'
-                '  columns = { {"country", "Country"}, {"n", "Caches"} }, bars = { "n" } })',
+                '  columns = { {"country", "Country"}, {"n", "Caches"} }, bars = { "n" },\n'
+                '  thousands = "\'" })',
         since=3,
+        changed=((6, "added `decimals`, `thousands` and `decimal`"),),
         bind=lambda rt, lua: rt._html_table,
         params=(
             Param("rows", "table[]", "The rows."),
             Param("options", "{columns?: (string|string[])[], link?: table<string, string>, "
-                  "caption?: string, bars?: string[], color?: string}", "See above.",
-                  optional=True),
+                  "caption?: string, bars?: string[], color?: string, "
+                  "decimals?: table<string, integer>, thousands?: string, decimal?: string}",
+                  "See above.", optional=True),
         ),
         returns=("string", "HTML."),
     ),
