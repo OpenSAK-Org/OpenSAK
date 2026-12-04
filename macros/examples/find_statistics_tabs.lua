@@ -38,7 +38,7 @@ th, td { padding: 2px 8px; }
 :root { --chart-color: #2e7d32; }
 @media (prefers-color-scheme: dark) { :root { --chart-color: #66bb6a; } }
 /* Bigger tabs */
-.tabs > label { font-size: 16px; padding: 8px 18px; }
+.tabs > .tab { font-size: 16px; padding: 8px 18px; }
 ]]
 
 local stats, chart, html = opensak.stats, opensak.chart, opensak.html

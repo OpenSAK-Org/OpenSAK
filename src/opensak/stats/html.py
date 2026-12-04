@@ -10,7 +10,6 @@ own.
 
 from __future__ import annotations
 
-import itertools
 import math
 from decimal import ROUND_HALF_UP, Context, Decimal
 from html import escape as _escape
@@ -58,15 +57,15 @@ svg { display: block; margin: 8px 0; }
 footer { margin-top: 40px; color: var(--muted); font-size: 13px; }
 .tabs { margin-top: 8px; }
 .tabs > input { position: absolute; opacity: 0; pointer-events: none; }
-.tabs > label { display: inline-block; padding: 6px 14px; margin: 0 2px 0 0; cursor: pointer;
+.tabs > .tab { display: inline-block; padding: 6px 14px; margin: 0 2px 0 0; cursor: pointer;
                 border: 1px solid var(--line); border-bottom: none; border-radius: 6px 6px 0 0;
                 color: var(--muted); }
-.tabs > input:checked + label { color: var(--fg); font-weight: 600; background: var(--line); }
-.tabs > input:focus-visible + label { outline: 2px solid var(--accent); }
+.tabs > input:checked + .tab { color: var(--fg); font-weight: 600; background: var(--line); }
+.tabs > input:focus-visible + .tab { outline: 2px solid var(--accent); }
 .tabs > .tab-panel { display: none; border-top: 1px solid var(--line); padding-top: 8px; }
 %(tab_rules)s { display: block; }
 @media print {
-  .tabs > input, .tabs > label { display: none; }
+  .tabs > input, .tabs > .tab { display: none; }
   .tabs > .tab-panel { display: block; border-top: none; }
 }
 """ % {"light": ACCENT_COLORS[0], "dark": ACCENT_COLORS[1],
@@ -330,21 +329,22 @@ def columns(parts: Sequence[str]) -> str:
     ) + "</div>"
 
 
-# A number per html.tabs() call, so the ids of two tab groups on one page
-# never clash.
-_tab_groups = itertools.count(1)
-
-
-def tabs(items: Any) -> str:
+def tabs(items: Any, group: int = 1, open: Any = 1) -> str:
     """*items* (a list of {label, body}) as tabs: one panel shown at a time,
-    the first at the start. CSS only (radio buttons and labels, no script);
-    the rules are in the stylesheet of page(). *label* is escaped, *body*
-    (a string or a list of strings) is put in as it is."""
+    tab number *open* (1 = the first) at the start. CSS only (radio buttons
+    and labels, no script); the rules are in the stylesheet of page().
+    *label* is escaped, *body* (a string or a list of strings) is put in as
+    it is. *group* numbers the ids (tabs<group>-<i>): give each call on one
+    page its own, so they never clash."""
     if not isinstance(items, (list, tuple)) or not items:
         raise HtmlError('tabs expects a list of { label = "...", body = "..." }')
     if len(items) > MAX_TABS:
         raise HtmlError(f"at most {MAX_TABS} tabs, got {len(items)}")
-    group = f"tabs{next(_tab_groups)}"
+    if isinstance(open, float) and open.is_integer():
+        open = int(open)
+    if isinstance(open, bool) or not isinstance(open, int) or not 1 <= open <= len(items):
+        raise HtmlError(f"open must be a tab number from 1 to {len(items)}, got {open!r}")
+    group_id = f"tabs{group}"
     heads, panels = [], []
     for i, item in enumerate(items, 1):
         if not isinstance(item, Mapping):
@@ -358,9 +358,9 @@ def tabs(items: Any) -> str:
             raise HtmlError(f"tab {i} needs a label")
         body = item.get("body")
         parts = [] if body is None else _html_parts(body, f"the body of tab {i}")
-        checked = " checked" if i == 1 else ""
-        heads.append(f'<input type="radio" name="{group}" id="{group}-{i}"{checked}>'
-                     f'<label for="{group}-{i}">{escape(label)}</label>')
+        checked = " checked" if i == open else ""
+        heads.append(f'<input type="radio" name="{group_id}" id="{group_id}-{i}"{checked}>'
+                     f'<label class="tab" for="{group_id}-{i}">{escape(label)}</label>')
         panels.append(f'<div class="tab-panel">{"".join(parts)}</div>')
     return '<div class="tabs">' + "".join(heads) + "".join(panels) + "</div>"
 
