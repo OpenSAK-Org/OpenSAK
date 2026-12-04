@@ -489,6 +489,9 @@ def main() -> None:
         # Issue #1045: the last active database was unavailable (e.g. a
         # removed USB drive) and startup fell back to another one.
         window.show_database_fallback_notice,
+        # Issue #1310: suggest a log cleanup when the logs make the
+        # database large.
+        window.suggest_log_purge,
     ]
     if settings_restore_result is not None:
         startup_notices.append(

@@ -354,11 +354,13 @@ class _Call:
 # opensak.html.*: the keys of their option tables (Lua name → Python keyword).
 HTML_OPTIONS = {
     "table": {"columns": "columns", "link": "link", "caption": "caption", "bars": "bars",
-              "color": "color"},
+              "color": "color", "decimals": "decimals", "thousands": "thousands",
+              "decimal": "decimal"},
     "page": {"title": "title", "subtitle": "subtitle", "css": "css", "lang": "lang",
              "footer": "footer", "body": "body"},
     "matrix": {"shade": "shade", "percent": "percent", "totals": "totals",
-               "row_title": "row_title", "col_title": "col_title", "color": "color"},
+               "row_title": "row_title", "col_title": "col_title", "color": "color",
+               "colors": "colors"},
 }
 # opensak.stats.*: the keys of their option tables (Lua name → Python keyword).
 STATS_OPTIONS = {
@@ -373,7 +375,8 @@ CHART_KEYS = {
     "bar": frozenset({"x", "y", "title", "width", "height", "color", "horizontal", "labels",
                       "names"}),
     "line": frozenset({"x", "y", "title", "width", "height", "color", "area", "labels"}),
-    "heatmap": frozenset({"title", "width", "color", "labels", "row_title", "col_title"}),
+    "heatmap": frozenset({"title", "width", "color", "labels", "row_title", "col_title",
+                          "colors"}),
     "rose": frozenset({"x", "y", "title", "width", "color", "labels"}),
 }
 # opensak.chart.map() / chart.points(): the keys of the option table.
@@ -1934,6 +1937,9 @@ class MacroRuntime:
         self._removed: Optional[RemovedFunction] = None
         self._slept = 0.0
         self._polygons: dict[Path, LineShape] = {}
+        # opensak.html.tabs: the calls in this run, which number the ids of
+        # each tab group (#1448)
+        self._tab_groups = 0
         self._boundaries: Optional[tuple[Any, Any]] = None  # (store, resolver)
         # opensak.chart.map / points / geo.*: the boundary data, False once
         # it was found missing in this run.
@@ -2425,6 +2431,69 @@ class MacroRuntime:
             return False
         self._host.caches_changed([code], False)
         return True
+
+    # Log cleanup (#1310): the rules of db/log_purge.py, as in Database
+    # Manager → Maintenance → Purge logs….
+
+    _PURGE_OPTIONS = {
+        "keep_newest": "keep_newest", "older_than": "older_than",
+        "keep_coords": "keep_coords", "keep_owner": "keep_owner",
+        "before_find": "before_find", "codes": "codes", "preview": "preview",
+    }
+
+    def _purge_logs(self, lua, options=None):
+        from datetime import date
+
+        from opensak.db import log_purge
+        from opensak.gui.settings import get_settings
+
+        func = "opensak.purge_logs"
+        opts = self._options(func, self._PURGE_OPTIONS, options)
+        older_than = opts.get("older_than")
+        if older_than is not None:
+            try:
+                older_than = date.fromisoformat(str(older_than))
+            except ValueError:
+                raise MacroError(f'{func}: older_than must be a date like "2020-01-31", '
+                                 f"got {older_than!r}") from None
+        before = opts.get("before_find")
+        if before is not None and before != "all" and not (
+                isinstance(before, int) and not isinstance(before, bool) and before > 0):
+            raise MacroError(f'{func}: before_find must be "all" or a number above 0, '
+                             f"got {before!r}")
+        keep_newest = opts.get("keep_newest")
+        if keep_newest is not None and (isinstance(keep_newest, bool)
+                                        or not isinstance(keep_newest, int)):
+            raise MacroError(f"{func}: keep_newest must be a whole number, got {keep_newest!r}")
+        rules = log_purge.PurgeRules(
+            keep_newest=keep_newest, older_than=older_than,
+            keep_coords=bool(opts.get("keep_coords")), keep_owner=bool(opts.get("keep_owner")),
+            before_find_all=before == "all",
+            before_find_found=before if isinstance(before, int) else 0,
+        )
+        codes = None
+        if "codes" in opts:
+            codes = [_gc_code(c, func) for c in _as_list(opts["codes"])]
+        preview = bool(opts.get("preview"))
+        if not preview:
+            self._require_write(func)
+        settings = get_settings()
+        account = (settings.gc_finder_id, settings.gc_username)
+        run = log_purge.plan if preview else log_purge.purge
+        try:
+            with self._active_session() as session:
+                conn = session.connection().connection.dbapi_connection
+                result = run(conn, rules, account, codes)
+        except log_purge.PurgeError as exc:
+            raise MacroError(f"{func}: {exc}") from None
+        if not preview and result.affected_codes:
+            if not self._in_transaction():
+                optimize_database()   # #1048
+            self._host.caches_changed(result.affected_codes, False)
+        return lua.table_from({
+            "deleted": result.delete_count, "logs": result.logs, "caches": result.caches,
+            "affected": result.affected_caches, "bytes": result.bytes,
+        })
 
     def _caches_deleted(self, codes: list[str]) -> None:
         """Tell the host, count the deleted caches *codes* for the report at
@@ -4260,6 +4329,16 @@ class MacroRuntime:
             raise MacroError(f'{func}: bars must be a list of field names, e.g. {{ "count" }}')
         return self._report_call(func, report_html.table, data, **opts)
 
+    def _format_number(self, value=None, decimals=None, thousands=None, decimal=None) -> str:
+        func = "opensak.text.format_number"
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            kind = _lua_kind(value) or {type(None): "nil", bool: "boolean", str: "string"}.get(
+                type(value), type(value).__name__)
+            raise MacroError(f"{func} expects a number, got {kind}")
+        return self._report_call(func, report_html.format_number, value, decimals,
+                                 "" if thousands is None else thousands,
+                                 "." if decimal is None else decimal)
+
     @staticmethod
     def _html_escape(value=None) -> str:
         if _is_lua_table(value) or _is_lua_function(value):
@@ -4276,6 +4355,22 @@ class MacroRuntime:
         if len(parts) == 1 and _is_lua_table(parts[0]):
             parts = tuple(_from_lua(parts[0]) or [])
         return self._report_call(func, report_html.columns, list(parts))
+
+    def _html_tabs(self, items=None) -> str:
+        func = "opensak.html.tabs"
+        if not _is_lua_table(items):
+            raise MacroError(f'{func}: tabs expects a list of {{ label = "...", body = "..." }}')
+        # The array part are the tabs, `open` the one shown at the start:
+        # html.tabs{ open = 2, {label =, body =}, ... }.
+        named = {k: v for k, v in items.items() if not isinstance(k, int) or isinstance(k, bool)}
+        unknown = set(named) - {"open"}
+        if unknown:
+            raise MacroError(f"{func}: unknown key(s) {sorted(map(str, unknown))}; valid: open")
+        tabs = [_from_lua(items[i]) for i in range(1, len(items) + 1)]
+        opts = {"open": named["open"]} if "open" in named else {}
+        # Numbered per run, not at random, so the same macro writes the same page.
+        self._tab_groups += 1
+        return self._report_call(func, report_html.tabs, tabs, group=self._tab_groups, **opts)
 
     def _html_page(self, spec=None) -> str:
         func = "opensak.html.page"
@@ -5716,6 +5811,7 @@ class MacroRuntime:
         self._exit_code = None
         self._slept = 0.0
         self._polygons = {}
+        self._tab_groups = 0
         self._macro_depth = 0
         self._shift = shift
         self._warned = set()
@@ -6154,7 +6250,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 5
+API_VERSION = 6
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
@@ -7303,6 +7399,46 @@ API: tuple[ApiFunction, ...] = (
         write=True,
     ),
     *_child_api(LOG),
+    ApiFunction(
+        name="purge_logs",
+        description="Delete old logs of other cachers from the active "
+                    "database to make it smaller, like Database Manager → "
+                    "Maintenance → Purge logs…. Set exactly one rule: "
+                    "`keep_newest` keeps the N newest logs of each cache, "
+                    "`older_than` deletes the logs dated before a day (logs "
+                    "without a date are kept). Your own logs are always kept, "
+                    "and the purge refuses to run without a geocaching.com "
+                    "username or finder ID in Settings. `keep_coords` and "
+                    "`keep_owner` also keep logs with coordinates and logs by "
+                    "the cache owner. `before_find` keeps logs up to the day "
+                    "of your first find: \"all\" of them, or the last N found "
+                    "logs of others. `codes` limits the purge to these caches, "
+                    "e.g. opensak.codes() for the active filter; by default it "
+                    "covers the whole database. Log count, last log date and "
+                    "last four logs are recalculated from the remaining logs. "
+                    "With `preview = true` nothing is deleted. The space only "
+                    "goes back to the disk after Compact. Needs the user's "
+                    "permission like opensak.update(), except for a preview.",
+        example='local p = opensak.purge_logs{ keep_newest = 5, keep_owner = true, preview = true }\n'
+                'print(p.deleted .. " of " .. p.logs .. " logs would go")\n'
+                'if opensak.confirm("Delete them?") then\n'
+                '    opensak.purge_logs{ keep_newest = 5, keep_owner = true }\nend',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._purge_logs(lua, *a),
+        params=(
+            Param("options",
+                  "{keep_newest?: integer, older_than?: string, keep_coords?: boolean, "
+                  "keep_owner?: boolean, before_find?: \"all\"|integer, codes?: string[], "
+                  "preview?: boolean}",
+                  "The rule (`keep_newest`, or `older_than` as \"YYYY-MM-DD\") and what to "
+                  "keep as well."),
+        ),
+        returns=("{deleted: integer, logs: integer, caches: integer, affected: integer, "
+                 "bytes: integer}",
+                 "Logs deleted (or to delete), logs and caches looked at, caches that lose "
+                 "logs, and roughly how many bytes the deleted logs took."),
+        write=True,
+    ),
     *_child_api(WAYPOINT),
     *_child_api(ATTRIBUTE),
     *_child_api(TRACKABLE),
@@ -8759,6 +8895,34 @@ API: tuple[ApiFunction, ...] = (
         ),
         returns=("string", "The code."),
     ),
+    ApiFunction(
+        name="text.format_number",
+        description="A number as text with a fixed number of decimals, rounded "
+                    "half up (2.5 → 3), and optional separators, like GSAK's "
+                    "FormatNumber. Without `decimals` it shows up to 2 decimals "
+                    "and drops trailing zeros, as opensak.html.table() does. "
+                    "`thousands` goes between groups of three digits (default: "
+                    "none), `decimal` is the decimal mark (default \".\"); each "
+                    f"at most {report_html.MAX_SEPARATOR} characters, no digits. "
+                    "For opensak.html.tiles(), captions and messages; in "
+                    "opensak.html.table() use its options of the same names, "
+                    "so the column stays a right-aligned number column.",
+        example='print(opensak.text.format_number(12345.678, 1, "\'"))     -- 12\'345.7\n'
+                'print(opensak.text.format_number(1234.5, 2, ".", ","))  -- 1.234,50\n'
+                'print(opensak.text.format_number(2.5, 0))               -- 3',
+        since=6,
+        bind=lambda rt, lua: rt._format_number,
+        params=(
+            Param("value", "number", "The number."),
+            Param("decimals", "integer",
+                  f"Digits after the decimal point, 0 to {report_html.MAX_DECIMALS}.",
+                  optional=True),
+            Param("thousands", "string", "Thousands separator, e.g. \"'\" (default: none).",
+                  optional=True),
+            Param("decimal", "string", "Decimal mark (default \".\").", optional=True),
+        ),
+        returns=("string", "The formatted number."),
+    ),
 
     # -- opensak.chart --------------------------------------------------------
     ApiFunction(
@@ -8831,17 +8995,39 @@ API: tuple[ApiFunction, ...] = (
                     "SVG string: one cell per row × column value, the darker "
                     "the larger, e.g. finds per difficulty × terrain. "
                     "`labels = false` leaves the numbers out of the cells; "
-                    "`row_title` and `col_title` name the two fields.",
+                    "`row_title` and `col_title` name the two fields. "
+                    "`colors` (2 or 3 \"#rrggbb\") fills the cells from a "
+                    "colour scale instead of one colour: the scale runs from "
+                    "the smallest value shown (first colour) to the largest "
+                    "(last colour), not from 0; with 3 colours the middle one "
+                    "is exactly halfway between them. If all cells have the "
+                    "same value, they get the last colour. Cells that are 0 "
+                    "stay empty and do not count for the smallest value. "
+                    "Green → red alone turns brown in the middle, so use a "
+                    "yellow middle colour; and since red and green are hard "
+                    "to tell apart for many colour-blind readers, a scale "
+                    "like `{ \"#440154\", \"#21918c\", \"#fde725\" }` "
+                    "(dark purple → teal → yellow) is safer. These fills are "
+                    "fixed, so --chart-color does not change them, and the "
+                    "numbers are white or black, whichever reads better. Not "
+                    "together with `color`.",
         example='local dt = opensak.stats.pivot(finds, "difficulty", "terrain",\n'
                 '  { rows = {1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5}, cols = {1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5} })\n'
-                'local svg = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T" })',
+                'local svg = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T" })\n'
+                'local svg2 = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T",\n'
+                '  colors = { "#2e7d32", "#f9a825", "#c62828" } })\n'
+                '-- Easier to read with colour blindness\n'
+                'local svg3 = opensak.chart.heatmap(dt, { colors = { "#440154", "#21918c", "#fde725" } })',
         since=3,
+        changed=((6, "added `colors`"),),
         bind=lambda rt, lua: functools.partial(rt._chart, "heatmap"),
         params=(
             Param("matrix", "opensak.Matrix", "The result of opensak.stats.pivot()."),
             Param("options", "{title?: string, width?: number, color?: string, "
-                  "labels?: boolean, row_title?: string, col_title?: string}",
-                  "As for opensak.chart.bar, plus the field titles.", optional=True),
+                  "labels?: boolean, row_title?: string, col_title?: string, "
+                  "colors?: string[]}",
+                  "As for opensak.chart.bar, plus the field titles and `colors`.",
+                  optional=True),
         ),
         returns=("string", "The chart as SVG."),
     ),
@@ -9194,18 +9380,31 @@ API: tuple[ApiFunction, ...] = (
                     "{\"count\"}` adds a bar next to each value of those "
                     "number fields, scaled to the largest (in `color`, "
                     "\"#rrggbb\"). The bars use inline styles only, so they "
-                    "also show without the stylesheet of opensak.html.page.",
+                    "also show without the stylesheet of opensak.html.page. "
+                    "`decimals = { km = 0 }` shows the numbers of those fields "
+                    f"with that many decimals (0 to {report_html.MAX_DECIMALS}), "
+                    "rounded half up; other numbers keep up to 2 decimals. "
+                    "`thousands = \"'\"` puts a separator between groups of "
+                    "three digits and `decimal = \",\"` sets the decimal mark, "
+                    "both for every number in the table (a year stored as a "
+                    "number gets the separator too). As with "
+                    "opensak.text.format_number(), only the text changes: the "
+                    "value stays a number, so the column stays right-aligned and "
+                    "the bars use the exact value.",
         example='local rows = opensak.sql(\n'
                 '  "SELECT country, COUNT(*) AS n FROM caches GROUP BY country ORDER BY n DESC")\n'
                 'local html = opensak.html.table(rows, {\n'
-                '  columns = { {"country", "Country"}, {"n", "Caches"} }, bars = { "n" } })',
+                '  columns = { {"country", "Country"}, {"n", "Caches"} }, bars = { "n" },\n'
+                '  thousands = "\'" })',
         since=3,
+        changed=((6, "added `decimals`, `thousands` and `decimal`"),),
         bind=lambda rt, lua: rt._html_table,
         params=(
             Param("rows", "table[]", "The rows."),
             Param("options", "{columns?: (string|string[])[], link?: table<string, string>, "
-                  "caption?: string, bars?: string[], color?: string}", "See above.",
-                  optional=True),
+                  "caption?: string, bars?: string[], color?: string, "
+                  "decimals?: table<string, integer>, thousands?: string, decimal?: string}",
+                  "See above.", optional=True),
         ),
         returns=("string", "HTML."),
     ),
@@ -9217,17 +9416,27 @@ API: tuple[ApiFunction, ...] = (
                     "a share of all, `totals = true` adds a total row and "
                     "column, `shade = false` leaves the colours out; "
                     "`row_title` and `col_title` name the fields, `color` "
-                    "(\"#rrggbb\") the shading. Inline styles only, so the "
-                    "shading also shows without the stylesheet of "
-                    "opensak.html.page.",
+                    "(\"#rrggbb\") the shading. `colors` (2 or 3 "
+                    "\"#rrggbb\") shades from a colour scale instead, as in "
+                    "opensak.chart.heatmap: from the smallest value shown "
+                    "(first colour) to the largest (last colour), not from "
+                    "0, the middle colour halfway; empty cells do not count. "
+                    "Text white or black, whichever reads better; not "
+                    "together with `color`. See opensak.chart.heatmap for "
+                    "scales that colour-blind readers can tell apart. Inline styles "
+                    "only, so the shading also shows without the stylesheet "
+                    "of opensak.html.page.",
         example='local dt = opensak.stats.pivot(finds, "difficulty", "terrain")\n'
-                'local html = opensak.html.matrix(dt, { row_title = "D", col_title = "T", totals = true })',
+                'local html = opensak.html.matrix(dt, { row_title = "D", col_title = "T", totals = true })\n'
+                'local html2 = opensak.html.matrix(dt, { colors = { "#2e7d32", "#c62828" } })',
         since=3,
+        changed=((6, "added `colors`"),),
         bind=lambda rt, lua: rt._html_matrix,
         params=(
             Param("matrix", "opensak.Matrix", "The matrix."),
             Param("options", "{shade?: boolean, percent?: boolean, totals?: boolean, "
-                  "row_title?: string, col_title?: string, color?: string}",
+                  "row_title?: string, col_title?: string, color?: string, "
+                  "colors?: string[]}",
                   "See above.", optional=True),
         ),
         returns=("string", "HTML."),
@@ -9257,15 +9466,76 @@ API: tuple[ApiFunction, ...] = (
         returns=("string", "HTML."),
     ),
     ApiFunction(
+        name="html.tabs",
+        description="HTML parts as tabs, one shown at a time: a list of "
+                    "`{label =, body =}`, `body` a string or a list of "
+                    "strings. The first tab is shown at the start, or the "
+                    "one numbered `open` (`open = 2` for the second). CSS "
+                    "only, no script, so "
+                    f"they work in any browser; at most {report_html.MAX_TABS} "
+                    "tabs. The rules are in the stylesheet of "
+                    "opensak.html.page — without it all panels show one "
+                    "below the other. Labels are escaped, bodies put in as "
+                    "they are. Each call gets its own ids (numbered in the "
+                    "order of the calls, so a macro writes the same page each "
+                    "run), so a page can have several tab groups, also one "
+                    "inside another. Printed, all panels show.",
+        example='local html = opensak.html.page{ title = "My finds",\n'
+                '  opensak.html.tabs{\n'
+                '    { label = "Finds",  body = opensak.chart.bar(per_year, { title = "Finds per year" }) },\n'
+                '    { label = "Placed", body = opensak.html.table(placed) },\n'
+                '    { label = "D/T",    body = opensak.chart.heatmap(dt) },\n'
+                '  } }\n'
+                'local second_open = opensak.html.tabs{ open = 2,\n'
+                '  { label = "Table", body = opensak.html.table(placed) },\n'
+                '  { label = "Chart", body = opensak.chart.bar(per_year) } }',
+        since=6,
+        bind=lambda rt, lua: rt._html_tabs,
+        params=(Param("items", "{open?: number, "
+                      "[integer]: {label: string, body: string|string[]}}",
+                      "The tabs, and `open`: the number of the tab shown at the start "
+                      "(default 1)."),),
+        returns=("string", "HTML."),
+    ),
+    ApiFunction(
         name="html.page",
         description="A complete HTML page for opensak.write_text: `title` "
                     "(also the heading), `subtitle`, the body — the strings "
                     "in the list part of the table, and/or `body` — and "
                     "`footer`. A built-in stylesheet with a light and a dark "
-                    "theme styles headings (`<h2>`), tables, tiles and "
-                    "columns; `css` is added after it. The body is put in as "
+                    "theme styles headings (`<h2>`), tables, tiles, columns "
+                    "and tabs; `css` is added after it. The body is put in as "
                     "it is: build it from the html.* functions, or escape "
-                    "your own text with html.escape.",
+                    "your own text with html.escape.\n\n"
+                    "Styling the page: `css` comes after the built-in sheet, "
+                    "so its rules win. The colours are CSS variables on "
+                    "`:root`, set again for the dark theme inside "
+                    "`@media (prefers-color-scheme: dark)`. A variable you "
+                    "set in `:root` applies to both themes; for a different "
+                    "dark value, set it again in your own `@media "
+                    "(prefers-color-scheme: dark)` block. Change `--bg` and "
+                    "`--fg` together, or one theme becomes hard to read.\n\n"
+                    "- `--bg`, `--fg`: page background and text\n"
+                    "- `--muted`: subtitle, table headings, tile labels, "
+                    "footer, inactive tabs\n"
+                    "- `--line`: table lines, tile and tab borders, the "
+                    "active tab\n"
+                    "- `--accent`: links\n"
+                    "- `--chart-color`: the bars, lines and cells of every "
+                    "opensak.chart.* (series 1); `--chart-color-2` … "
+                    "`--chart-color-8` the further series of stacked bars\n\n"
+                    "Class names: `.tiles` with `.tile` (`.value`, `.label`) "
+                    "from html.tiles; `.columns` from html.columns; `.table` "
+                    "around each table, with `td.num` / `th.num` for "
+                    "numbers; `.tabs` with `.tab` (the label of a tab) and "
+                    "`.tab-panel` from html.tabs; "
+                    "`p.sub` (subtitle) and `footer`. Charts are `<svg>` "
+                    "elements with 12 px text.\n\n"
+                    "The variables and class names listed here are stable "
+                    "from API 6: they are not renamed without a new API "
+                    "version. Everything else in the HTML of the html.* "
+                    "functions (other elements, their order, inline styles) "
+                    "can change, so do not rely on it in `css`.",
         example='local rows = opensak.sql("SELECT code, name, difficulty FROM caches LIMIT 50")\n'
                 'local page = opensak.html.page{\n'
                 '  title = "Caches", subtitle = opensak.database(),\n'
@@ -9273,7 +9543,17 @@ API: tuple[ApiFunction, ...] = (
                 '  "<h2>First 50</h2>",\n'
                 '  opensak.html.table(rows, { columns = { "code", "name", "difficulty" } }),\n'
                 '}\n'
-                'opensak.write_text(opensak.temp_dir() .. "/caches.html", page)',
+                'opensak.write_text(opensak.temp_dir() .. "/caches.html", page)\n'
+                '\n'
+                '-- Smaller tables to match the 12 px chart text, green charts in both themes\n'
+                'local css = [[\n'
+                'table { font-size: 12px; }\n'
+                'th, td { padding: 2px 8px; border-bottom: 1px solid #ccc; }\n'
+                ':root { --chart-color: #2e7d32; }\n'
+                '@media (prefers-color-scheme: dark) { :root { --chart-color: #66bb6a; } }\n'
+                ']]\n'
+                'local styled = opensak.html.page{ title = "Caches", css = css,\n'
+                '  opensak.html.table(rows) }',
         since=3,
         bind=lambda rt, lua: rt._html_page,
         params=(Param("spec", "{title?: string, subtitle?: string, css?: string, "
