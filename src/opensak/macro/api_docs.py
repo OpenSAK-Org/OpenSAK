@@ -63,7 +63,9 @@ from opensak.macro.metadata import (
     PERMISSIONS,
     read_metadata,
 )
-from opensak.macro.runtime import API, API_VERSION, FILTER_KEY_DOCS, ApiFunction, Param
+from opensak.macro.runtime import (
+    API, API_VERSION, FILTER_KEY_DOCS, POI_OVERRIDE_CHOICES, ApiFunction, Param,
+)
 from opensak.utils.flags import BETA_ONLY
 from opensak.macro.sql import INSERT_COLUMNS, PROTECTED_COLUMNS, WRITABLE_TABLES
 
@@ -841,6 +843,11 @@ def _web_section() -> list[str]:
         "Requests are GET only, with the User-Agent `OpenSAK-Macro/<version>` "
         "and without cookies. The system's proxy settings apply.",
     ]
+
+
+def _lua_choices(choices: tuple[str, ...]) -> str:
+    """LuaLS type of a string that is one of *choices*: "a"|"b"."""
+    return "|".join(f'"{c}"' for c in choices)
 
 
 def _lua_fields() -> dict[tuple[str, str], str]:
@@ -1651,6 +1658,78 @@ def render_lua_stub() -> str:
         "---@field remove_chars? string Characters removed from names and descriptions (default none).",
         "---@field first_log? string|fun(c: opensak.Cache): string? Extra information as the first log: special tags, or a function returning the text (nil: no log for that cache) (GPX/GGZ, default none).",
         "---@field device? string The device's folder, when several Garmin devices are connected.",
+        "",
+        "---What `opensak.export_poi()` may use instead of the saved setting's values, for one call.",
+        "---@class opensak.PoiOverrides",
+        '---@field file_name? string File name template without extension, with the same variables as the dialog ({filter}, {database}, ...).',
+        "---@field category? string Category of the file with the caches (the per-waypoint-type files keep their type).",
+        '---@field icon? string Image file for the POI icon; "" for the device\'s default icon.',
+        "---@field proximity? number Proximity alert distance (0 = none).",
+        "---@field proximity_unit? " + _lua_choices(POI_OVERRIDE_CHOICES["proximity_unit"]) + " Unit of `proximity`.",
+        "---@field name? string Template of the POI name.",
+        "---@field description? string Template of the POI description.",
+        "---@field extra? string Template of the extra text.",
+        "---@field extra_field? " + _lua_choices(POI_OVERRIDE_CHOICES["extra_field"]) + " Where the extra text goes.",
+        "---@field if_exists? " + _lua_choices(POI_OVERRIDE_CHOICES["if_exists"]) + " When the file exists.",
+        "",
+        "---An entry of `opensak.zip_files()`: a file (`path`) or a text (`text`), never both.",
+        "---@class opensak.ZipEntry",
+        '---@field name string Name in the ZIP, relative with "/" between folders, e.g. "Found/sqlite.db3".',
+        "---@field path? string The file to add.",
+        "---@field text? string A text to add, written as UTF-8.",
+        "",
+        "---One file in `opensak.maintenance.info()`.",
+        "---@class opensak.MaintenanceFileInfo",
+        "---@field path string The file.",
+        "---@field size integer Size of the file in bytes.",
+        "---@field wal_size integer Size of its -wal file in bytes (0 if there is none).",
+        "---@field free integer Bytes inside the file that `opensak.maintenance.compact()` would give back.",
+        "---@field free_percent number `free` in percent of the file.",
+        "---@field page_size integer SQLite's page size of the file.",
+        "---@field schema_version integer `PRAGMA user_version`.",
+        "---@field compactable boolean True if `opensak.maintenance.compact()` would rewrite it without `force`.",
+        "---@field rows? table<string, integer> Rows of caches, logs and waypoints (the database only).",
+        "---@field sqlite_version? string SQLite version OpenSAK uses (the database only).",
+        "",
+        "---What `opensak.maintenance.info()` returns: one table per file.",
+        "---@class opensak.MaintenanceInfo",
+        "---@field database? opensak.MaintenanceFileInfo The active database (target \"database\").",
+        "---@field companion? opensak.MaintenanceFileInfo Its companion database, if it has one.",
+        "---@field macro? opensak.MaintenanceFileInfo The macro's own database (target \"macro\").",
+        "",
+        "---One file in `opensak.maintenance.check()`.",
+        "---@class opensak.MaintenanceFileCheck",
+        "---@field ok boolean Nothing was found.",
+        "---@field problems string[] Messages of `quick_check` or `integrity_check`.",
+        "---@field foreign_key_problems integer Rows that point to rows that don't exist.",
+        "---@field uuid_mismatch? boolean The companion belongs to another database (companion only).",
+        "---@field orphans? table<string, integer> Table → rows of caches no longer in the database (companion only).",
+        "---@field missing? string[] Registered tables that are gone (companion only).",
+        "---@field unregistered? string[] Tables without an owner; allowed (companion only).",
+        "",
+        "---What `opensak.maintenance.check()` returns.",
+        "---@class opensak.MaintenanceCheck",
+        "---@field ok boolean Every file is ok.",
+        "---@field database? opensak.MaintenanceFileCheck The active database (target \"database\").",
+        "---@field companion? opensak.MaintenanceFileCheck Its companion database, if it has one.",
+        "---@field macro? opensak.MaintenanceFileCheck The macro's own database (target \"macro\").",
+        "",
+        "---One file in `opensak.maintenance.compact()`.",
+        "---@class opensak.MaintenanceFileCompact",
+        '---@field status "done"|"not_worthwhile"|"low_disk_space"|"failed" What happened.',
+        "---@field size_before integer Bytes before, the -wal file included.",
+        "---@field size_after integer Bytes after, the -wal file included.",
+        "---@field freed integer Bytes given back to the disk.",
+        "---@field seconds number How long the VACUUM took.",
+        "---@field error? string Why it failed.",
+        "",
+        "---What `opensak.maintenance.compact()` returns.",
+        "---@class opensak.MaintenanceCompact",
+        "---@field freed integer Bytes given back in all.",
+        "---@field backup? string The backup set written first (option `backup`).",
+        "---@field database? opensak.MaintenanceFileCompact The active database (target \"database\").",
+        "---@field companion? opensak.MaintenanceFileCompact Its companion database, if it has one.",
+        "---@field macro? opensak.MaintenanceFileCompact The macro's own database (target \"macro\").",
         "",
         "---The table passed to `opensak.form{}`.",
         "---@class opensak.FormSpec",
