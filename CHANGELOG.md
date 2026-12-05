@@ -4,6 +4,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.23.0-beta.12] — 2026-12-05
+
+> Headline: **Editing a lab cache keeps it a lab cache.**
+> Adventure Lab caches and other caches without a GC code no longer
+> turn into custom waypoints when you edit them. No new features. This
+> is planned as the last beta before v1.23.0.
+
+### Fixed
+
+- **Editing an Adventure Lab cache no longer turns it into a custom
+  waypoint (#1452)** — lab caches and other non-GC caches now open as
+  geocaches in the Edit cache dialog, so Save keeps their type,
+  container, D/T, found status and code. Before, they opened as custom
+  waypoints with the type "Parking Area", and Save wrote that back.
+  Reported by FriedrGo. Contributed by nagisml.
+
+---
+
 ## [1.23.0-beta.11] — 2026-12-03
 
 > Headline: **One more found-date fix.**
