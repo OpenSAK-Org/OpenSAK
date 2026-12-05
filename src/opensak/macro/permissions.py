@@ -707,6 +707,79 @@ def safe_copy(
     return final
 
 
+def safe_zip(
+    path: str | Path,
+    entries: Iterable[tuple[str, Optional[Path], Optional[bytes]]],
+    permissions: Optional[Iterable[FolderPermission]] = None,
+    chunk_bytes: int = 1024 * 1024,
+    on_chunk: Optional[Callable[[], None]] = None,
+    keep: Optional[Path] = None,
+) -> Path:
+    """Write the ZIP file *path* for a macro through safe_write_stream()
+    (so every check of a write applies, and a failed run leaves no
+    half-written ZIP) and return the resolved target.
+
+    *keep*: the already read-checked, resolved ZIP file whose entries come
+    first, unchanged but recompressed with deflate, e.g. the target itself
+    when entries are appended to it; it is replaced only once the new ZIP
+    is complete. Raises zipfile.BadZipFile if it is not a usable ZIP.
+
+    *entries* are ``(name, source, data)``: under the archive *name*,
+    either the already read-checked, resolved file *source*, or the bytes
+    *data*. The caller checks the names. A file is copied *chunk_bytes* at
+    a time, never read into memory whole, and *on_chunk* is called after
+    each piece (to keep the windows painting, or to stop a cancelled run
+    by raising). Compressed with deflate; ZIP64 where needed, so large
+    files and many entries are fine.
+    """
+    import time
+    import zipfile
+
+    planned = list(entries)
+    now = time.localtime()[:6]
+
+    def copy(src: IO[bytes], out: IO[bytes]) -> None:
+        while chunk := src.read(chunk_bytes):
+            out.write(chunk)
+            if on_chunk is not None:
+                on_chunk()
+
+    def write(f: IO[Any]) -> None:
+        with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+            if keep is not None:
+                with zipfile.ZipFile(keep) as old:
+                    for kept in old.infolist():
+                        info = zipfile.ZipInfo(kept.filename, date_time=kept.date_time)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        info.external_attr = kept.external_attr
+                        info.comment = kept.comment
+                        if kept.is_dir():
+                            zf.writestr(info, b"")
+                            continue
+                        # As for a file: the size lets zipfile pick ZIP64.
+                        info.file_size = kept.file_size
+                        try:
+                            with old.open(kept) as src, zf.open(info, "w") as out:
+                                copy(src, out)
+                        except (RuntimeError, NotImplementedError) as exc:
+                            # Encrypted, or a compression zipfile cannot read
+                            raise zipfile.BadZipFile(f"{kept.filename}: {exc}") from None
+            for name, source, data in planned:
+                if source is None:
+                    info = zipfile.ZipInfo(name, date_time=now)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.external_attr = 0o644 << 16
+                    zf.writestr(info, data or b"")
+                    continue
+                info = zipfile.ZipInfo.from_file(source, name, strict_timestamps=False)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                # The size from_file() set lets zipfile pick ZIP64 up front.
+                with open(source, "rb") as src, zf.open(info, "w") as out:
+                    copy(src, out)
+
+    return safe_write_stream(path, write, permissions, allowed_suffixes=(".zip",))[0]
+
+
 def safe_delete(
     path: str | Path,
     permissions: Optional[Iterable[FolderPermission]] = None,
