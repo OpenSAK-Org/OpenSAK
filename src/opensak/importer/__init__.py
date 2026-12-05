@@ -1344,7 +1344,8 @@ def _upsert_cache(
         session.add(cache)
     else:
         cache = existing
-        # Clear old child records so they are rebuilt fresh.
+        # Clear old child records so they are rebuilt fresh. (Waypoints only
+        # when the source carries waypoints at all, see below.)
         # synchronize_session=False skips the SELECT-then-evaluate the ORM would
         # otherwise run to keep in-memory objects in sync — we never load these
         # collections during import, so there is nothing in the identity map to
@@ -1364,9 +1365,13 @@ def _upsert_cache(
         session.query(Trackable).filter_by(cache_id=cache.id).delete(synchronize_session=False)
         # #1388: only the waypoints that came from a file; user waypoints stay
         # and still count.
-        session.query(Waypoint).filter_by(
-            cache_id=cache.id, created_by_user=False
-        ).delete(synchronize_session=False)
+        # #694: a source without any waypoints (a GGZ written without child
+        # waypoints, e.g. by another tool) sets "carries_waypoints" to False
+        # and keeps the file waypoints an earlier Pocket Query brought in.
+        if data.get("carries_waypoints", True):
+            session.query(Waypoint).filter_by(
+                cache_id=cache.id, created_by_user=False
+            ).delete(synchronize_session=False)
         cache.waypoint_count = session.query(Waypoint).filter_by(cache_id=cache.id).count()
         session.flush()
 
@@ -2383,6 +2388,17 @@ def import_gpx(
 
     return result
 
+_GGZ_INDEX = "index/com/garmin/geocaches/v0/index.xml"
+
+
+def _is_ggz(zip_path: Path, names: list[str]) -> bool:
+    """True for a GGZ (#694): a .ggz file, or a zip with the Garmin GGZ index
+    (a GGZ renamed to .zip)."""
+    return zip_path.suffix.lower() == ".ggz" or any(
+        n.replace("\\", "/").lower().endswith(_GGZ_INDEX) for n in names
+    )
+
+
 def import_zip(
     zip_path: Path,
     session: Session | None = None,
@@ -2390,7 +2406,8 @@ def import_zip(
     should_cancel: Optional[Callable[[], bool]] = None,
 ) -> ImportResult:
     """
-    High-performance parallel ZIP import.
+    High-performance parallel ZIP import: a Pocket Query zip (GPX files at
+    the top level) or a GGZ (GPX files under data/, see _is_ggz()).
 
     Strategy:
     1. Parse all GPX files in parallel threads (CPU-bound, no DB access).
@@ -2412,10 +2429,14 @@ def import_zip(
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         with zipfile.ZipFile(zip_path, "r") as zf:
+            is_ggz = _is_ggz(zip_path, zf.namelist())
             zf.extractall(tmp)
 
+        # Issue #694: a GGZ keeps its GPX file(s) under data/ next to a
+        # Garmin index (index/com/garmin/geocaches/v0/index.xml), which is
+        # not needed here. A PQ zip has its GPX files at the top level.
         # Classify GPX files by content, not by name.
-        all_gpx = sorted(tmp.glob("*.gpx"))
+        all_gpx = sorted(tmp.rglob("*.gpx") if is_ggz else tmp.glob("*.gpx"))
         companions = [f for f in all_gpx if _is_companion_gpx(f)]
         gpx_files  = [f for f in all_gpx if f not in set(companions)]
 
@@ -2447,6 +2468,14 @@ def import_zip(
 
         if _cancelled():
             return overall_result
+
+        # #694: a GGZ doesn't have to carry child waypoints (OpenSAK's export
+        # writes them, other tools may not). One without any must not delete
+        # the waypoints the caches already have from a Pocket Query.
+        if is_ggz and not companions and not any(extra for _, _, extra in parsed_files):
+            for _, caches, _ in parsed_files:
+                for data in caches:
+                    data["carries_waypoints"] = False
 
         # Step 2: Write all parsed cache data sequentially (single session).
         db_session = make_session(_bind_of(session))
