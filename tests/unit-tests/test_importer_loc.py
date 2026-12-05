@@ -158,9 +158,12 @@ class TestImportLocUpsert:
         total = db_session.query(Cache).count()
         assert total == 2
 
-    def test_reimport_updates_name(self, tmp_path, db_session):
+    def test_reimport_keeps_name_and_updates_coords(self, tmp_path, db_session):
+        # #1460: a .loc's label isn't the cache name ("Name by Owner (D/T)"),
+        # so a cache already in the database keeps its name; only the
+        # coordinates come from the file.
         original = make_loc([{"gc_code": "GC55555", "name": "Old Name", "lat": "55.0", "lon": "12.0"}])
-        updated  = make_loc([{"gc_code": "GC55555", "name": "New Name", "lat": "55.0", "lon": "12.0"}])
+        updated  = make_loc([{"gc_code": "GC55555", "name": "New Name", "lat": "55.5", "lon": "12.5"}])
 
         p = tmp_path / "cache.loc"
         p.write_text(original)
@@ -172,7 +175,8 @@ class TestImportLocUpsert:
         db_session.commit()
 
         cache = db_session.query(Cache).filter_by(gc_code="GC55555").first()
-        assert cache.name == "New Name"
+        assert cache.name == "Old Name"
+        assert (cache.latitude, cache.longitude) == (55.5, 12.5)
 
 
 # ── import_gpx — progress_cb ─────────────────────────────────────────────────
