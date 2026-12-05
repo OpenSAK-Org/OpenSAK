@@ -669,13 +669,16 @@ class MacroManagerDialog(QDialog):
                 def done(contents, macro=macro, folder=folder, status=status,
                          path=path) -> None:
                     self._set_busy(False)
+                    skipped: list[Path] = []
                     try:
-                        repo.install(macro, contents, folder, status.record, lua_target=path)
+                        repo.install(macro, contents, folder, status.record, lua_target=path,
+                                     skipped=skipped)
                     except (OSError, repo.RepositoryError) as exc:
-                        self._install_failed(macro.name, str(exc))
+                        self._install_failed(macro.name, exc)
                     else:
                         self._append_output(tr("macro_repo_updated", name=macro.name,
                                                version=macro.version))
+                        self._files_skipped(macro.name, skipped)
                     self.reload()
                     self._reload_browse()
                     next_one()
@@ -691,8 +694,21 @@ class MacroManagerDialog(QDialog):
 
         next_one()
 
-    def _install_failed(self, name: str, message: str) -> None:
-        text = tr("macro_repo_install_failed", name=name, msg=message)
+    def _install_failed(self, name: str, error: str | Exception) -> None:
+        text = tr("macro_repo_install_failed", name=name, msg=str(error))
+        if isinstance(error, PermissionError):
+            # #1457: security software (e.g. ransomware protection) refused it
+            text += "\n\n" + tr("macro_repo_blocked_hint")
+        self._append_output(text)
+        QMessageBox.warning(self, tr("macro_repo_button"), text)
+
+    def _files_skipped(self, name: str, skipped: list[Path]) -> None:
+        """Warn that the macro was installed without *skipped* (#1457)."""
+        if not skipped:
+            return
+        text = (tr("macro_repo_files_skipped", name=name,
+                   files=", ".join(p.name for p in skipped))
+                + "\n\n" + tr("macro_repo_blocked_hint"))
         self._append_output(text)
         QMessageBox.warning(self, tr("macro_repo_button"), text)
 
@@ -720,13 +736,15 @@ class MacroManagerDialog(QDialog):
 
         def done(contents) -> None:
             self._set_busy(False)
+            skipped: list[Path] = []
             try:
-                repo.install(macro, contents, folder, record)
+                repo.install(macro, contents, folder, record, skipped=skipped)
             except (OSError, repo.RepositoryError) as exc:
-                self._install_failed(macro.name, str(exc))
+                self._install_failed(macro.name, exc)
             else:
                 self._append_output(tr("macro_repo_installed_msg", name=macro.name,
                                        version=macro.version, folder=str(folder)))
+                self._files_skipped(macro.name, skipped)
             self.reload()
             self._reload_browse()
 

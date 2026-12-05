@@ -45,6 +45,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -662,16 +663,54 @@ def install_folder(macro_id: str) -> Path:
     return macros_dir() / macro_id
 
 
+# Short pauses between attempts at the final rename (#1457): a scanner that
+# opens a new file for a moment gives way within a fraction of a second.
+_REPLACE_DELAYS = (0.1, 0.2)
+
+
 def _write_atomic(target: Path, data: bytes) -> None:
+    """Write *data* to *target* through a temporary file in the same folder
+    and os.replace(), so a half-written file is never left at *target*.
+
+    Security software can refuse that rename (#1457: Norton's Ransomware
+    Protection refuses an unknown program renaming a file into a ``.png``,
+    with WinError 5). After a few short retries, for a scanner that only
+    holds the file for a moment, *data* is then written to *target*
+    directly; if that is refused too, the error of the rename is raised."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".opensak-", suffix=".tmp", dir=target.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=".opensak-", suffix=".tmp", dir=target.parent)
+    tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        os.replace(tmp, target)
+        refused: Optional[PermissionError] = None
+        for delay in (*_REPLACE_DELAYS, None):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError as exc:
+                refused = exc
+                if delay is not None:
+                    time.sleep(delay)
+        assert refused is not None
+        try:
+            target.write_bytes(data)
+        except OSError:
+            try:
+                target.unlink(missing_ok=True)      # no half-written file
+            except OSError:
+                pass
+            raise refused from None
     except BaseException:
-        Path(tmp).unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _move_to_previous(folder: Path, files: Iterable[Path]) -> None:
@@ -697,13 +736,19 @@ def existing_files(macro: IndexMacro, folder: Path) -> list[Path]:
 
 def install(macro: IndexMacro, contents: dict[str, bytes], folder: Optional[Path] = None,
             record: Optional[InstallRecord] = None,
-            lua_target: Optional[Path] = None) -> InstallRecord:
+            lua_target: Optional[Path] = None,
+            skipped: Optional[list[Path]] = None) -> InstallRecord:
     """Write the downloaded *contents* (download_files()) of *macro* into
     *folder* (``<macros folder>/<id>/`` by default) and store the install
     record. The macro file goes to *lua_target* if given (an update of a
     copy the user renamed). Files it replaces, and files of the old
     *record* that the new version does not have and that are unchanged
-    since installed, go to ``.previous/`` first."""
+    since installed, go to ``.previous/`` first.
+
+    The macro file is written first; if it cannot be written, nothing is
+    recorded and the error is raised. Another file (README, image) that
+    cannot be written does not stop the install (#1457): it is left out of
+    the record and added to *skipped*, if given, for the caller to report."""
     folder = Path(folder) if folder is not None else install_folder(macro.id)
     folder.mkdir(parents=True, exist_ok=True)
     targets = {name: folder / name for name in contents}
@@ -725,12 +770,22 @@ def install(macro: IndexMacro, contents: dict[str, bytes], folder: Optional[Path
             except OSError:
                 pass
     _move_to_previous(folder, [t for t in targets.values() if t.exists()] + stale)
+    _write_atomic(targets[macro.lua], contents[macro.lua])
+    written = [macro.lua]
     for name, data in contents.items():
-        _write_atomic(targets[name], data)
+        if name == macro.lua:
+            continue
+        try:
+            _write_atomic(targets[name], data)
+        except OSError:
+            if skipped is not None:
+                skipped.append(targets[name])
+        else:
+            written.append(name)
     lua = targets[macro.lua]
     new_record = InstallRecord(
         macro.id, macro.version, _key(lua),
-        {_key(t): hashlib.sha256(contents[n]).hexdigest() for n, t in targets.items()}, _now())
+        {_key(targets[n]): hashlib.sha256(contents[n]).hexdigest() for n in written}, _now())
     keys = untracked()
     if _key(lua) in keys:
         set_tracked(lua, True)

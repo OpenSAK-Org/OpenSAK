@@ -190,6 +190,8 @@ STRINGS: dict[str, str] = {
     "macro_repo_updated":            "{name} bijgewerkt naar {version}.",
     "macro_repo_installed_msg":      "{name} {version} geïnstalleerd in {folder}.",
     "macro_repo_install_failed":     "Kan {name} niet installeren: {msg}",
+    "macro_repo_files_skipped":      "{name} is geïnstalleerd, maar deze bestanden konden niet worden geschreven: {files}",
+    "macro_repo_blocked_hint":       "Beveiligingssoftware (bijvoorbeeld antivirus of ransomwarebescherming) heeft OpenSAK mogelijk geblokkeerd. OpenSAK in die software toestaan en opnieuw installeren helpt meestal.",
     "macro_repo_update_one":         "Bijwerken…",
     "macro_repo_remove_one":         "Verwijderen…",
     "macro_repo_stop_tracking":      "Niet meer volgen",
