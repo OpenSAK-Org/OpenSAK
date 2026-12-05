@@ -4,6 +4,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.23.0-beta.13] — 2026-12-05
+
+> Headline: **Installing macros works with security software.**
+> Macros with images, such as RoadSheet and OptimizePQs, could not be
+> installed from OpenSAK-Macros when security software blocked the
+> image. No new features. This is planned as the last beta before
+> v1.23.0.
+>
+> New texts in the user interface are machine-translated for all
+> languages except English and Danish. Corrections are welcome.
+
+### Fixed
+
+- **Installing macros from OpenSAK-Macros works when security software
+  blocks a file (#1457)** — Norton's Ransomware Protection stopped
+  macros with images (RoadSheet, OptimizePQs) from installing: the
+  macro and README were written, but the macro did not show as
+  installed. OpenSAK now writes a blocked file another way, and if an
+  image or README still can't be written, the macro is installed anyway
+  and you are told which files are missing. An install that fails
+  because of a blocked file now says that security software may be the
+  cause. Reported by ianwok.
+
+---
+
 ## [1.23.0-beta.12] — 2026-12-05
 
 > Headline: **Editing a lab cache keeps it a lab cache.**
