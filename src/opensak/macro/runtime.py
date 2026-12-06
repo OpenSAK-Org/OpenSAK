@@ -6154,7 +6154,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 5
+API_VERSION = 6
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
@@ -6391,6 +6391,16 @@ def _rot13(text=None) -> str:
     return rot13(text)
 
 
+@functools.cache
+def _api_reference() -> str:
+    """opensak.api_reference(): the compact reference, rendered once per
+    process from this registry (#1426). Imported here, not at the top:
+    api_docs imports this module."""
+    from opensak.macro.api_docs import render_api_compact
+
+    return render_api_compact()
+
+
 API: tuple[ApiFunction, ...] = (
     ApiFunction(
         name="api_version",
@@ -6401,6 +6411,21 @@ API: tuple[ApiFunction, ...] = (
         since=1,
         bind=lambda rt, lua: lambda: API_VERSION,
         returns=("integer", "The API version."),
+    ),
+    ApiFunction(
+        name="api_reference",
+        description="A compact reference of this build's macro API as "
+                    "Markdown: the signature of every function with its "
+                    "parameters and return value, the filter keys, form "
+                    "keys, cache fields, SQL tables and value lists, without "
+                    "examples. The same text as docs/macros/api-compact.md, "
+                    "but always for the API version the user has, e.g. to "
+                    "give an AI chat with a request for a new macro.",
+        example='local ref = opensak.api_reference()\n'
+                'print(#ref .. " characters for API version " .. opensak.api_version())',
+        since=6,
+        bind=lambda rt, lua: _api_reference,
+        returns=("string", "The reference as Markdown."),
     ),
     ApiFunction(
         name="filter",
