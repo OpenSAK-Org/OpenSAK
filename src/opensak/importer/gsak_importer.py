@@ -361,29 +361,49 @@ _GSAK_NO_DATE = datetime(1970, 1, 1)
 
 
 def _d(value) -> Optional[datetime]:
-    """Parse a GSAK date string ('YYYY-MM-DD[ HH:MM:SS]'). '', a value that
-    does not parse and GSAK's 1970-01-01 "no date" give None."""
+    """Parse a GSAK date string ('YYYY-MM-DD', optionally followed by a time
+    after a space or 'T', with or without fractional seconds). '', a value
+    that does not parse and GSAK's 1970-01-01 "no date" give None."""
     parsed = _parse_gsak_date(value)
     return None if parsed == _GSAK_NO_DATE else parsed
 
 
+# Issue #1464: GSAK stores some dates in ISO form with a 'T' and milliseconds
+# (Adventure Labs: '2026-09-11T06:37:31.847'). Date, then an optional time
+# 'HH:MM[:SS[.fraction]]' after a space or 'T'. No time zone suffix: GSAK
+# dates are local times, and an aware datetime can't be mixed with the naive
+# ones. The pattern also keeps out the other forms fromisoformat() accepts
+# (ISO week dates such as '2020-W01-1', basic format '20200105').
+_GSAK_DATE_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?"
+)
+
+# A value that doesn't parse is logged, but only the first few per import:
+# a whole database in an unknown format would otherwise log every row.
+_UNPARSED_DATE_LOG_LIMIT = 10
+_unparsed_dates_logged = 0
+
+
 def _parse_gsak_date(value) -> Optional[datetime]:
+    global _unparsed_dates_logged
     raw = _s(value)
     if raw is None:
         return None
-    # Issue #1231: fromisoformat() is ~10x faster than strptime() for the two
-    # formats GSAK writes; anything else (or a value it rejects) still goes
-    # through strptime, so the accepted inputs stay exactly the same.
-    if (len(raw) == 10 or (len(raw) == 19 and raw[10] == " ")) and raw[4] == raw[7] == "-":
+    # Issue #1231: fromisoformat() is ~10x faster than strptime().
+    if _GSAK_DATE_RE.fullmatch(raw):
         try:
             return datetime.fromisoformat(raw)
         except ValueError:
             pass
+    # Not zero-padded ('2020-1-5'): strptime still accepts it.
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
             return datetime.strptime(raw, fmt)
         except ValueError:
             continue
+    if _unparsed_dates_logged < _UNPARSED_DATE_LOG_LIMIT:
+        _unparsed_dates_logged += 1
+        logger.warning("GSAK import: date %r not recognised, imported as empty", raw)
     return None
 
 
@@ -1527,6 +1547,8 @@ def import_gsak_db(
         False leaves the custom fields to the caller (gsak_replace.py imports
         them only once the new file is in place).
     """
+    global _unparsed_dates_logged
+    _unparsed_dates_logged = 0
     result = GsakImportResult()
     db_path = Path(db_path)
 
