@@ -5320,7 +5320,9 @@ class MacroRuntime:
         if self._cancelled.is_set():
             return
         show = getattr(self._host, "new_macro", None)
-        for name, source, origin in new if show is not None else ():
+        if show is None:
+            return
+        for name, source, origin in new:
             show(name, source, origin)
 
     def _get_clipboard(self, lua) -> str:
