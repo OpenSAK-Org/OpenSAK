@@ -257,6 +257,10 @@ MAX_CHOOSE_FILE_TEXT = 200
 MAX_UI_TEXT = 100_000
 # opensak.set_clipboard() / get_clipboard(): longest text
 MAX_CLIPBOARD_TEXT = 10_000_000
+# opensak.new_macro() (#1424): longest code it hands to the editor, and how
+# often a run may call it (the editor shows one macro at a time).
+MAX_NEW_MACRO_SOURCE = 1_000_000
+MAX_NEW_MACROS_PER_RUN = 1
 # A form image (file or base64 data)
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 # Where opensak.form{ remember = true } keeps the last values.
@@ -1134,6 +1138,15 @@ class MacroHost(Protocol):
     def get_clipboard(self) -> str:
         """The text on the system clipboard, "" if it holds no text."""
 
+    def new_macro(self, name: str, source: str, origin: Optional[Path]) -> None:
+        """opensak.new_macro() (#1424): show *source* in OpenSAK's macro
+        editor as a new, unsaved macro, *name* (a plain file name without
+        ".lua") its suggested file name, telling the user it came from the
+        macro file *origin* (None: an unsaved macro). Called once the run
+        that asked for it has ended (after end_macro()), never while a
+        macro runs. Writes no file: the user reads the code and decides
+        whether to save it, and it is then unapproved like any new macro."""
+
     def show_form(
         self, form: macro_forms.Form, events: macro_forms.FormEvents
     ) -> Optional[tuple[dict[str, Any], str]]:
@@ -1827,6 +1840,25 @@ def _variable_lines(frame: Any, describe: Any, depth: int, globals_: bool) -> li
     return [header] + body
 
 
+def _new_macro_name(func: str, name: Any) -> str:
+    """The suggested file name of opensak.new_macro() without ".lua": a
+    plain file name, no path, valid on every platform."""
+    if not isinstance(name, str):
+        raise MacroError(f"{func}: name must be a string, got {_lua_kind(name) or repr(name)}")
+    stem = name.strip()
+    if stem.lower().endswith(".lua"):
+        stem = stem[:-4]
+    if not stem:
+        raise MacroError(f"{func}: name must not be empty")
+    if "/" in stem or "\\" in stem or stem in (".", ".."):
+        raise MacroError(f"{func}: name must be a file name, not a path: {name!r}")
+    if (helpers.INVALID_NAME_RE.search(stem) or stem != stem.strip(" .")
+            or len(stem) > helpers.MAX_NAME_LENGTH
+            or stem.split(".", 1)[0].upper() in helpers.RESERVED_NAMES):
+        raise MacroError(f"{func}: {name!r} cannot be a file name")
+    return stem
+
+
 def _ui_text(func: str, name: str, value: Any, optional: bool = False) -> str:
     """A text argument of a UI function; numbers are accepted, nil only
     when *optional* (→ "")."""
@@ -1944,6 +1976,9 @@ class MacroRuntime:
         # Macro files the user let read the clipboard in this run (None: an
         # unsaved macro).
         self._clipboard_readers: set[Optional[Path]] = set()
+        # opensak.new_macro() calls of this run: (name, source, the calling
+        # macro's file), handed to the editor once the run has ended.
+        self._new_macros: list[tuple[str, str, Optional[Path]]] = []
         self._cancelled = threading.Event()
         # When _keep_windows_alive() last ran (time.monotonic()); -inf so
         # the first call always repaints, however near 0 monotonic() starts.
@@ -5806,6 +5841,37 @@ class MacroRuntime:
             raise MacroError(f"{func}: text is longer than {MAX_CLIPBOARD_TEXT:,} characters")
         self._ui("set_clipboard", func)(text)
 
+    def _new_macro(self, name=None, source=None) -> None:
+        """opensak.new_macro(): keep *source* for the editor, which shows it
+        once the run has ended (_hand_over_new_macros). Nothing is written,
+        so the code cannot run in this run (opensak.run_macro), and the
+        user decides whether it becomes a macro file."""
+        func = "opensak.new_macro"
+        self._ui("new_macro", func)
+        name = _new_macro_name(func, name)
+        if isinstance(source, bytes):       # e.g. opensak.get_url{ binary = true }
+            source = source.decode("utf-8", "replace")
+        if not isinstance(source, str):
+            raise MacroError(f"{func}: source must be a string, "
+                             f"got {_lua_kind(source) or repr(source)}")
+        if len(source) > MAX_NEW_MACRO_SOURCE:
+            raise MacroError(f"{func}: source is longer than "
+                             f"{MAX_NEW_MACRO_SOURCE:,} characters")
+        if len(self._new_macros) >= MAX_NEW_MACROS_PER_RUN:
+            raise MacroError(f"{func}: a run may hand at most {MAX_NEW_MACROS_PER_RUN} "
+                             "macro to the editor")
+        self._new_macros.append((name, source, self._macro_path))
+
+    def _hand_over_new_macros(self) -> None:
+        """Give the editor the code of this run's opensak.new_macro() calls,
+        now that the run has ended — not when the user cancelled it."""
+        new, self._new_macros = self._new_macros, []
+        if self._cancelled.is_set():
+            return
+        show = getattr(self._host, "new_macro", None)
+        for name, source, origin in new if show is not None else ():
+            show(name, source, origin)
+
     def _get_clipboard(self, lua) -> str:
         func = "opensak.get_clipboard"
         read = self._ui("get_clipboard", func)
@@ -6189,6 +6255,7 @@ class MacroRuntime:
         self._written = set()
         self._opened = 0
         self._clipboard_readers = set()
+        self._new_macros = []
         self._cancelled.clear()
         self._exit_code = None
         self._slept = 0.0
@@ -6293,6 +6360,7 @@ class MacroRuntime:
             self._load_macro = None
             self._close_progress_windows()
             self._host.end_macro()
+            self._hand_over_new_macros()
 
     def _tick(self) -> Optional[str]:
         """Called by the instruction-count hook while Lua code runs (#1398).
@@ -8592,6 +8660,35 @@ API: tuple[ApiFunction, ...] = (
         since=5,
         bind=lambda rt, lua: functools.partial(rt._get_clipboard, lua),
         returns=("string", 'The text, "" if the clipboard holds no text.'),
+    ),
+    ApiFunction(
+        name="new_macro",
+        description="Hand Lua code to OpenSAK's macro editor as a new, "
+                    "unsaved macro, e.g. code an AI wrote that the macro "
+                    "read from the clipboard. Nothing is written: once the "
+                    "run has ended, the editor shows the code with a note "
+                    "naming the macro it came from, and the user reads it "
+                    "and decides whether to save it. *name* is the "
+                    "suggested file name (`.lua` is added; if the file "
+                    "exists, `name-2.lua`, ... is suggested instead). The "
+                    "user can still pick any name, also an existing file, "
+                    "when saving. The new macro is not approved for "
+                    "anything, has no toolbar button or shortcut, and "
+                    "cannot be run in the run that created it. If the "
+                    "editor has unsaved changes the user is asked first; "
+                    "if they cancel, the code is dropped and the editor's "
+                    "output pane says so. A run may call it once; the "
+                    "code may be at most "
+                    f"{MAX_NEW_MACRO_SOURCE:,} characters. Needs the user "
+                    "interface.",
+        example='local code = opensak.get_clipboard()\n'
+                'opensak.new_macro("from-ai", code)',
+        since=6,
+        bind=lambda rt, lua: rt._new_macro,
+        params=(
+            Param("name", "string", "Suggested file name, without a folder."),
+            Param("source", "string", "The macro's Lua code."),
+        ),
     ),
     ApiFunction(
         name="message",
