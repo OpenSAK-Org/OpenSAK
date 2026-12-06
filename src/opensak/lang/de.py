@@ -306,7 +306,7 @@ STRINGS: dict[str, str] = {
     "macro_goto_label":             "Zeile (1–{n}):",
     "macro_status_pos":             "Z. {line}, Sp. {col}",
     "macro_saved":                  "{path} gespeichert",
-    "macro_new_origin":             "Code von {origin} — vor dem Speichern oder Ausführen prüfen. Gespeichert ist es ein neues Makro, dessen erster Lauf nach seinen Berechtigungen fragt.",
+    "macro_new_origin":             "Code von {origin} – vor dem Speichern oder Ausführen prüfen. Gespeichert ist es ein neues Makro, dessen erster Lauf nach seinen Berechtigungen fragt.",
     "macro_new_shown":              "{origin} hat neuen Makro-Code übergeben ({name}). Er ist noch nicht gespeichert.",
     "macro_new_dropped":            "{origin} hat neuen Makro-Code übergeben ({name}), er wurde aber verworfen: Der Editor hat seine ungespeicherten Änderungen behalten.",
     "macro_disk_title":             "Datei auf dem Datenträger geändert",
