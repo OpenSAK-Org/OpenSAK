@@ -525,6 +525,7 @@
   <a href="#language">Language</a>
   <a href="#theme">Theme</a>
   <a href="#updates">Updates</a>
+  <a href="#offline">Using OpenSAK Offline</a>
 
   <div class="nav-section-heading">Reference</div>
   <a href="#shortcuts">Keyboard Shortcuts</a>
@@ -566,6 +567,7 @@
       <li><a href="#coord-converter">Geocaching Tools</a></li>
       <li><a href="#macros">Macros</a></li>
       <li><a href="#settings">Settings</a></li>
+      <li><a href="#offline">Using OpenSAK Offline</a></li>
       <li><a href="#shortcuts">Keyboard Shortcuts</a></li>
     </ol>
   </div>
@@ -906,7 +908,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
 
     <h3>Tabs</h3>
     <ul>
-      <li><strong>Description</strong> — full HTML cache description as published on geocaching.com</li>
+      <li><strong>Description</strong> — full HTML cache description as published on geocaching.com. Its images are loaded from the web when you view it; with <a href="#offline-mode">Offline mode</a> on, they are loaded only when you click <strong>Load images</strong>.</li>
       <li><strong>Hint</strong> — encrypted hint; click the <strong>Decode hint (ROT13)</strong> button to toggle decoding</li>
       <li><strong>Logs</strong> — recent logs from all finders; includes a search box to find specific entries. Links in log text are clickable.</li>
       <li><strong>Attributes</strong> — all Groundspeak attributes set on the cache (dogs, parking, etc.)</li>
@@ -1475,6 +1477,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <ul>
       <li>Include custom waypoints (parking spots, stages, finals)</li>
       <li>Include caches you have already found</li>
+      <li><strong>Save as KMZ with OpenSAK's icons</strong> — a KMZ file holds the KML together with OpenSAK's own cache and waypoint icons, so viewers such as Google Earth show the icons without an internet connection. A plain KML links Google's icons on the web instead.</li>
     </ul>
 
     <h3>Importing into Google Maps</h3>
@@ -1736,11 +1739,12 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
         <tr><td>Show hints decoded by default</td><td>Skip the decode-click and show hints already readable when you open a cache. Off by default (hints start hidden, as before).</td></tr>
         <tr><td>Theme</td><td>Automatic (follow OS), Light, or Dark</td></tr>
         <tr><td>Language</td><td>Choose UI language (restart required)</td></tr>
+        <tr><td>Offline mode</td><td>No automatic internet requests: no update checks at startup, no boundary data downloads, no map tiles beyond the tile cache, no description images until you click <strong>Load images</strong>. Off by default. See <a href="#offline-mode">Offline mode</a>.</td></tr>
       </tbody>
     </table>
 
     <h3>Map Tab</h3>
-    <p>Turn the map on or off, limit how many caches the map shows (nearest to your active home point first — much faster on large databases), and set the radius and cache limit for the split-screen map around the selected cache. <strong>Map tile cache</strong> sets how much disk space map tiles you have viewed may use (default 200 MB, <em>Off</em> to keep none; <strong>Clear cache</strong> empties it at once): areas you viewed online show again without an internet connection for about a week. Where no tiles are available, the map says <em>Offline – map tiles unavailable</em>, and the cache pins still work. Changes take effect after a restart.</p>
+    <p>Turn the map on or off, limit how many caches the map shows (nearest to your active home point first — much faster on large databases), and set the radius and cache limit for the split-screen map around the selected cache. <strong>Map tile cache</strong> sets how much disk space map tiles you have viewed may use (default 200 MB, <em>Off</em> to keep none; <strong>Clear cache</strong> empties it at once): areas you viewed online show again without an internet connection for about a week. Where no tiles are available, the map says <em>Offline – map tiles unavailable</em>, and the cache pins still work. Changes take effect after a restart. With <a href="#offline-mode">Offline mode</a> on, the map shows only the tiles in this cache. See <a href="#offline">Using OpenSAK Offline</a>.</p>
 
     <h3>Geocaching.com Tab</h3>
     <table>
@@ -1772,7 +1776,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
       <tbody>
         <tr><td>Search min chars</td><td>Minimum characters before the search fires (0 = adaptive)</td></tr>
         <tr><td>Search debounce (ms)</td><td>Delay before search fires while typing (0 = adaptive)</td></tr>
-        <tr><td>Check for updates automatically</td><td>Background update check at startup</td></tr>
+        <tr><td>Check for updates automatically</td><td>Background update check at startup (skipped while <a href="#offline-mode">Offline mode</a> is on)</td></tr>
         <tr><td>Notify me about beta releases too</td><td>Only relevant if you're on a stable release — off by default. When on, you're also checked against the latest beta and offered whichever is newer.</td></tr>
         <tr><td>Distance calculation method</td><td>Haversine (default) or Vincenty (WGS84) — Vincenty is up to ~0.3% more accurate over long ranges, at a small performance cost</td></tr>
       </tbody>
@@ -1866,11 +1870,52 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <p>You can also check manually via <strong>Help → Check for updates…</strong></p>
     <div class="callout note"><div class="callout-icon">ℹ️</div><div>Running a beta version? You're checked against both the latest beta <em>and</em> the latest stable release, and offered whichever is newer — so you'll always hear about a stable release too, not just newer betas.</div></div>
     <div class="callout tip"><div class="callout-icon">💡</div><div>Running a stable release but want to help test upcoming betas? Turn on <strong>Notify me about beta releases too</strong> under <a href="#settings">Settings → Updates</a> — off by default, so this never happens unless you opt in.</div></div>
+    <div class="callout note"><div class="callout-icon">ℹ️</div><div>With <a href="#offline">Offline mode</a> on, the automatic check is skipped, and <strong>Help → Check for updates…</strong> asks before it connects.</div></div>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════ -->
+  <section id="offline">
+    <h2><span class="section-num">35</span>Using OpenSAK Offline</h2>
+    <p>Most of OpenSAK works without an internet connection: your databases, the cache list, filters, the detail panel, waypoints, exports, the geocaching tools and macros all run on your own computer. A few things need the internet, and some of them can be prepared in advance.</p>
+
+    <h3>What works offline</h3>
+    <table>
+      <thead><tr><th>Feature</th><th>Offline</th></tr></thead>
+      <tbody>
+        <tr><td>Import (GPX, Pocket Query ZIP, LOC, GSAK)</td><td>Works. Country, state and county are filled in from the boundary data on your computer. Caches whose county data isn't on your computer yet keep an empty county until you run <strong>Waypoint → Update waypoint locations…</strong> online.</td></tr>
+        <tr><td>Map</td><td>Shows the map tiles you viewed recently, from the <a href="#settings">map tile cache</a>. Elsewhere the map says <em>Offline – map tiles unavailable</em>; the cache pins, drawing and filters still work.</td></tr>
+        <tr><td>Cache descriptions</td><td>The text is in your database and always shows. Images in a description are hosted on the web, so they don't show offline.</td></tr>
+        <tr><td>Export to GPS, GPX, LOC, GGZ</td><td>Works.</td></tr>
+        <tr><td>Export to KML</td><td>Works. Save as <strong>KMZ</strong> to have the icons show in a viewer used offline (see <a href="#kml">Export to Google Maps (KML)</a>).</td></tr>
+        <tr><td>Macros</td><td>Work, except for web requests (<code>opensak.get_url()</code>), which fail.</td></tr>
+        <tr><td>Geocaching.com API, Pocket Query e-mail check, updates, OpenSAK-Macros, boundary pack downloads</td><td>Need the internet.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Preparing before you go offline</h3>
+    <ul>
+      <li><strong>Boundary data:</strong> import your caches while you're online, so OpenSAK can download the county data they need. To have every county in advance, use <strong>Waypoint → Download boundary packs…</strong>.</li>
+      <li><strong>Map tiles:</strong> view the areas you'll need on the map while you're online, at the zoom levels you'll use. OpenSAK keeps the tiles you viewed for about a week, up to the size set in <strong>Settings → Map → Map tile cache</strong>. It never downloads map areas you haven't viewed. Tiles of maps whose provider doesn't allow storing them (Esri) are never kept: those maps are marked <em>not available offline</em> in <strong>Settings → Map → Base maps</strong>.</li>
+      <li><strong>Description images:</strong> OpenSAK doesn't store them for offline use.</li>
+    </ul>
+
+    <h3 id="offline-mode">Offline mode</h3>
+    <p>Without a connection, OpenSAK notices the first failed request and then skips automatic requests for a few minutes, so it doesn't wait for one timeout after another. To keep OpenSAK off the internet altogether, for example on a metered or roaming connection, turn on <strong>Settings → Settings… → General → Offline mode</strong>. It applies at once and stays on until you turn it off. While it's on, the status bar shows <em>Offline mode</em>, and OpenSAK:</p>
+    <ul>
+      <li>doesn't check for OpenSAK updates or macro updates at startup. <strong>Help → Check for updates…</strong> still works, and asks first.</li>
+      <li>downloads no boundary data during an import or <strong>Update waypoint locations</strong>. Caches whose county data is missing get their location when you run <strong>Waypoint → Update waypoint locations…</strong> again once you're online.</li>
+      <li>loads no map tiles from the web: the map shows only the tiles in its tile cache.</li>
+      <li>loads no images in cache descriptions. A bar above the description says the images were not loaded; click <strong>Load images</strong> to load them for that cache.</li>
+      <li>doesn't contact Geocaching.com, not even to show your profile in Settings. Features that use the Geocaching.com API, the Pocket Query e-mail check and <strong>Test connection</strong> stop at once with a message instead of waiting for a timeout.</li>
+      <li>refuses macros' web requests at once, without asking you to allow the site. The macro gets an error it can catch with <code>pcall</code>.</li>
+    </ul>
+    <p>Downloads you start yourself in the <strong>Download boundary packs</strong> dialog or the <a href="#macros">Macro manager</a> still go out.</p>
+    <div class="callout tip"><div class="callout-icon">💡</div><div>To try Offline mode without changing your settings, start OpenSAK with the environment variable <code>OPENSAK_OFFLINE=1</code>. Offline mode is then on for that session, and the setting is shown checked and greyed out.</div></div>
   </section>
 
   <!-- ══════════════════════════════════════════════════════════ -->
   <section id="shortcuts">
-    <h2><span class="section-num">35</span>Keyboard Shortcuts</h2>
+    <h2><span class="section-num">36</span>Keyboard Shortcuts</h2>
     <p>This reference is also available inside the app — go to <strong>Help → Keyboard Shortcuts…</strong> to see and customize every binding in an editable table, with a "Reset all" button to restore the defaults. Overrides are remembered across restarts.</p>
 
     <h3>File &amp; Database</h3>
@@ -1946,7 +1991,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
 
   <!-- ══════════════════════════════════════════════════════════ -->
   <section id="help">
-    <h2><span class="section-num">36</span>Getting Help</h2>
+    <h2><span class="section-num">37</span>Getting Help</h2>
 
     <h3>Debug Log</h3>
     <p>If something isn't working as expected, go to <strong>Help → Open log file</strong> to find the application log. Including it with a bug report makes the problem much easier to track down. If OpenSAK crashed or hung, <strong>Help → Open log from last restart</strong> shows the log from the previous session.</p>
