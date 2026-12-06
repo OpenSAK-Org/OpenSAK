@@ -768,8 +768,9 @@ def _child_code(child_wp, gc_code: Optional[str]) -> str:
     import keeps in wp_code. It is used when it ends with the cache's
     GC-code suffix, since that is how an import attaches the waypoint to
     its cache. Otherwise (GPX-imported and user-created waypoints have no
-    wp_code) the code is rebuilt as prefix + suffix (#753), which is
-    unique and attaches the same way.
+    wp_code, and GSAK's own codes need not end with the suffix) the code is
+    rebuilt as prefix + suffix (#753), which attaches the same way. That
+    code is not unique when children share a prefix: see _child_codes.
     """
     suffix = gc_code[2:] if gc_code and len(gc_code) > 2 else ""
     wp_code = getattr(child_wp, "wp_code", None)
@@ -777,6 +778,38 @@ def _child_code(child_wp, gc_code: Optional[str]) -> str:
             and wp_code.upper().endswith(suffix.upper()):
         return wp_code
     return (child_wp.prefix or "WP") + suffix
+
+
+def _child_codes(children: list, gc_code: Optional[str]) -> list[str]:
+    """The <name> of each of a cache's *children* (see _child_code), unique
+    within the cache.
+
+    #1470: children can share a prefix; GSAK, for one, stores a cache's
+    stages as STAGE1, STAGE2, … all with prefix ST. Each then became
+    ST + suffix, and tools that tell waypoints apart by <name> (GSAK,
+    GPS units) could merge or drop them. A repeated code gets a number
+    after its prefix (ST2 + suffix, ST3 + suffix, …), so it keeps its
+    prefix and still ends with the suffix. Codes the waypoints carry
+    themselves are kept first, so a rebuilt code never takes one of them.
+    """
+    suffix = gc_code[2:] if gc_code and len(gc_code) > 2 else ""
+    codes = [_child_code(child_wp, gc_code) for child_wp in children]
+    own = [code == getattr(child_wp, "wp_code", None)
+           for child_wp, code in zip(children, codes)]
+    used: set[str] = set()
+    result = list(codes)
+    # Own codes first, then the rebuilt ones, each in the children's order.
+    for index in sorted(range(len(codes)), key=lambda i: not own[i]):
+        code = codes[index]
+        if code.upper() in used:
+            prefix = code[:len(code) - len(suffix)]
+            number = 2
+            while f"{prefix}{number}{suffix}".upper() in used:
+                number += 1
+            code = f"{prefix}{number}{suffix}"
+        used.add(code.upper())
+        result[index] = code
+    return result
 
 
 # #1169: caches per query when an export loads the custom field values —
@@ -1370,12 +1403,13 @@ def _gpx_chunks(
         # Each child Waypoint gets its own sibling <wpt> element, mirroring
         # GSAK's plain-waypoint convention (a <wpt> with no
         # groundspeak:cache block, sym/type set from the waypoint's own
-        # type). #700: like GSAK, <name> is the waypoint's own code (see
-        # _child_code), <desc> and <urlname> its name, and <cmt> and <url>
+        # type). #700: like GSAK, <name> is the waypoint's own code, unique
+        # within the cache (#1470, see _child_codes), <desc> and <urlname> its name, and <cmt> and <url>
         # are always written. #775: only the children the content options
         # choose; with children_only the first one carries the cache, so
         # the caller still counts the caches written.
         children = content.child_waypoints(cache) if with_children else []
+        child_codes = _child_codes(children, cache.gc_code)
         for child_index, child_wp in enumerate(children):
             cwpt = Element("wpt")
             cwpt.set("lat", f"{child_wp.latitude:.6f}")
@@ -1385,7 +1419,7 @@ def _gpx_chunks(
                 cwpt_time = SubElement(cwpt, "time")
                 cwpt_time.text = child_wp.wp_date.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-            code = _child_code(child_wp, cache.gc_code)
+            code = child_codes[child_index]
             child_name = child_wp.name or child_wp.description or code
             SubElement(cwpt, "name").text = code
             SubElement(cwpt, "cmt").text = child_wp.comment or ""
