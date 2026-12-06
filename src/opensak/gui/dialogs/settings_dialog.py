@@ -624,8 +624,9 @@ class SettingsDialog(QDialog):
         keys_form = QFormLayout()
         self._map_api_key_edits: dict[str, QLineEdit] = {}
         for provider_id, (provider_name, signup_url) in KEY_PROVIDERS.items():
-            maps = ", ".join(layer.provider for layer in LAYERS
-                             if layer.key_provider == provider_id)
+            # Each map once, also when it comes in a large-labels version
+            maps = ", ".join(dict.fromkeys(layer.provider for layer in LAYERS
+                                           if layer.key_provider == provider_id))
             edit = QLineEdit()
             # Masked like the PQ e-mail password; Qt also blocks copying it out
             edit.setEchoMode(QLineEdit.EchoMode.Password)

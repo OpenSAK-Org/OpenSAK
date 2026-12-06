@@ -1695,6 +1695,7 @@ STRINGS: dict[str, str] = {
     "map_tiles_offline":            "Offline – dlaždice mapy nejsou k dispozici",
     "map_layer_kind_topo":          "Topografická mapa",
     "map_layer_kind_aerial":        "Letecký snímek",
+    "map_layer_large_labels":       "velké popisky",
     "map_clustering_tooltip":       "Shlukování zap./vyp.",
     "map_separation_tooltip":       "Kruhy odstupu zap/vyp (zobrazí se po přiblížení)",
     "map_single_cache_tooltip":     "Jen vybraná keška a její waypointy zap./vyp.",
