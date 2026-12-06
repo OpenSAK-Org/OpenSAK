@@ -1694,6 +1694,7 @@ STRINGS: dict[str, str] = {
     "map_tiles_offline":            "Offline – kortfliser er ikke tilgængelige",
     "map_layer_kind_topo":          "Topografisk kort",
     "map_layer_kind_aerial":        "Luftfoto",
+    "map_layer_large_labels":       "stor skrift",
     "map_clustering_tooltip":       "Klynger til/fra",
     "map_separation_tooltip":       "Afstandscirkler til/fra (vises når der er zoomet ind)",
     "map_single_cache_tooltip":     "Kun den valgte cache og dens waypoints til/fra",
