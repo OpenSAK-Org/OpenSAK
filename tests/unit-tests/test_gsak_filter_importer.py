@@ -157,6 +157,22 @@ class TestNativeConversions:
         assert (f.field, f.op, f.date1.isoformat()) == \
                ("hidden_date", "on_or_after", "2023-01-01")
 
+    def test_my_found_date_on_or_before_is_migrated(self):
+        # #1466: "Mein Funddatum" index 0 is "Am oder vor" (was taken as off).
+        # 44197 = 2021-01-01, 44332 = 2021-05-16 (the "to" box is unused).
+        c = _convert({"cbxUserFound": "0", "edtDateMeF": "     44197",
+                      "edtDateMeT": "     44332"})
+        # SQL, not a DateFilter: GSAK keeps caches without a found date, which
+        # DateFilter never matches (and an OR group would not survive the dialog).
+        assert _statuses(c) == {"My found date": SQL}
+        assert c.filters == []
+        assert c.sql_parts == [("My found date",
+                                "found_date IS NULL OR date(found_date) <= '2021-01-01'")]
+
+    def test_my_found_date_unknown_index_is_commented(self):
+        c = _convert({"cbxUserFound": "3", "edtDateMeF": "44197", "edtDateMeT": "44332"})
+        assert _statuses(c) == {"My found date": COMMENT}
+
     def test_rolling_window_date(self):
         c = _convert({"cbxChange": "4", "edtChangeDuring": "30", "cbxChangeDuring": "0"})
         f = c.filters[0]
@@ -667,3 +683,27 @@ class TestSource:
         db = _make_gsak_db(tmp_path / "gsak.db3",
                            {"zulu": _blob({}), "Alpha": _blob({})})
         assert [name for name, _ in load_gsak_filters(db)] == ["Alpha", "zulu"]
+
+
+class TestMyFoundDateSemantics:
+    """#1466: GSAK's "My found date: on or before X" drops finds after X but
+    keeps caches without a found date (not found, or found with no date)."""
+
+    def test_found_after_date_is_dropped_undated_kept(self, db_session, make_cache):
+        from datetime import datetime
+        from opensak.filters.engine import apply_filters
+        db_session.add_all([
+            make_cache("GCBEFORE", found=True, found_date=datetime(2020, 6, 1)),
+            make_cache("GCONDAY", found=True, found_date=datetime(2021, 1, 1, 18, 30)),
+            make_cache("GCAFTER", found=True, found_date=datetime(2022, 3, 4)),
+            make_cache("GCNODATE", found=True),
+            make_cache("GCOPEN", found=False),
+        ])
+        db_session.commit()
+        # 44197 = 2021-01-01; "Found" and "Not found" both ticked, as GSAK saves it.
+        c = _convert({"cbxUserFound": "0", "edtDateMeF": "44197",
+                      "chkFound": "True", "chkNotFound": "True"})
+
+        result = {cache.gc_code for cache in apply_filters(db_session, c.build_filterset())}
+
+        assert result == {"GCBEFORE", "GCONDAY", "GCNODATE", "GCOPEN"}
