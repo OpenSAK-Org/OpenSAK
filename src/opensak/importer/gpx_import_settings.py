@@ -34,6 +34,11 @@ if TYPE_CHECKING:
 # File types a folder entry imports.
 FOLDER_IMPORT_SUFFIXES = (".gpx", ".zip")
 
+# #1415: the fields the lookup after an import can fill (same order as
+# opensak.geo.reverse_geocode.LOCATION_FIELDS, which is not imported here to
+# keep this module light).
+LOCATION_FIELDS = ("country", "state", "county")
+
 
 @dataclass
 class GpxImportOptions:
@@ -56,6 +61,13 @@ class GpxImportOptions:
     # delete: a file that can't go to the trash is kept. Lua macros don't
     # take it from a saved setting, only from their own options.
     delete_files: bool = False
+    # #1415: which of country / state / county are looked up from the
+    # coordinates of the imported caches afterwards (none = no lookup), and
+    # whether only empty fields are filled ("nil" / "none" count as empty)
+    # or the chosen ones always replace the file's values. The defaults are
+    # what an import did before: all three, only empty ones.
+    location_fields: tuple[str, ...] = LOCATION_FIELDS
+    location_only_empty: bool = True
 
     @property
     def flag_only_matched(self) -> bool:
@@ -78,6 +90,8 @@ class GpxImportOptions:
             "user_flag_only_matched": self.user_flag_only_matched,
             "clear_user_flags": self.clear_user_flags,
             "delete_files": self.delete_files,
+            "location_fields": list(self.location_fields),
+            "location_only_empty": self.location_only_empty,
         }
 
     @classmethod
@@ -95,7 +109,17 @@ class GpxImportOptions:
             user_flag_only_matched=_flag("user_flag_only_matched"),
             clear_user_flags=_flag("clear_user_flags"),
             delete_files=_flag("delete_files"),
+            location_fields=cls._location_fields(data.get("location_fields")),
+            location_only_empty=_flag("location_only_empty"),
         )
+
+    @staticmethod
+    def _location_fields(value) -> tuple[str, ...]:
+        """The saved location fields in their fixed order; the default
+        (all three) when the key is missing or not a list."""
+        if not isinstance(value, list):
+            return LOCATION_FIELDS
+        return tuple(f for f in LOCATION_FIELDS if f in value)
 
 
 @dataclass

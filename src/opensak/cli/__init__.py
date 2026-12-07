@@ -9,6 +9,8 @@ OS's own tools (Task Scheduler, cron, systemd timers, launchd):
                         [--move-imported-to DIR | --delete-imported]
                         [--set-user-flag [--user-flag-only-matched]
                         [--clear-user-flags]]
+                        [--location-fields country,state,county|none]
+                        [--location-always]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -173,6 +175,13 @@ def build_parser() -> argparse.ArgumentParser:
                      help="with --set-user-flag: a cache already in the "
                           "database only gets the user flag, its data is not "
                           "updated; new caches are added")
+    gpx.add_argument("--location-fields", metavar="LIST", default="country,state,county",
+                     help="which of country, state, county to look up from the "
+                          "coordinates of the imported caches, comma-separated, "
+                          "or none (default: all three)")
+    gpx.add_argument("--location-always", action="store_true",
+                     help="replace the chosen fields with the looked-up values "
+                          "(default: only fill fields that are empty, nil or none)")
     gpx.add_argument("--clear-user-flags", action="store_true",
                      help="with --set-user-flag: clear the user flag of every "
                           "cache in the database before the import")
@@ -269,6 +278,18 @@ def _parse_macro_args(pairs: list[str]) -> Optional[dict[str, str]]:
     return result
 
 
+def _parse_location_fields(text: str) -> Optional[tuple[str, ...]]:
+    """#1415: "country,state" → ("country", "state") in the fixed order;
+    "none" → (); None for an unknown name."""
+    from opensak.importer.gpx_import_settings import LOCATION_FIELDS
+    names = {n.strip().lower() for n in text.split(",") if n.strip()}
+    if names == {"none"}:
+        return ()
+    if not names or not names <= set(LOCATION_FIELDS):
+        return None
+    return tuple(f for f in LOCATION_FIELDS if f in names)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """Parse *argv*; raises SystemExit (code 2, or 0 for --help) as argparse
     does."""
@@ -279,6 +300,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if (args.command == "import" and args.kind == "gpx" and not args.set_user_flag
             and (args.user_flag_only_matched or args.clear_user_flags)):
         parser.error("--user-flag-only-matched and --clear-user-flags need --set-user-flag")
+    if args.command == "import" and args.kind == "gpx":
+        fields = _parse_location_fields(args.location_fields)
+        if fields is None:
+            parser.error("--location-fields expects country, state, county "
+                         "(comma-separated) or none")
+        args.location_fields = fields
     if args.command == "run":
         macro_args = _parse_macro_args(args.macro_args)
         if macro_args is None:

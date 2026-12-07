@@ -302,8 +302,21 @@ class TestImportDialog:
         called = []
         monkeypatch.setattr(dlg, "_start_geocoding", lambda: called.append(True))
         dlg._any_success = True
+        dlg._imported_codes = {"GC1"}   # #1415: the lookup works on these
         dlg._on_all_done()
         assert called == [True]
+
+    def test_on_all_done_without_location_fields_skips_geocoding(self, dlg, monkeypatch):
+        # #1415: no field chosen = no lookup.
+        from opensak.importer.gpx_import_settings import GpxImportOptions
+        from opensak.utils import flags
+        monkeypatch.setattr(flags, "reverse_geocoding", True, raising=False)
+        monkeypatch.setattr(dlg, "_start_geocoding", lambda: pytest.fail("no lookup"))
+        dlg._any_success = True
+        dlg._imported_codes = {"GC1"}
+        dlg._run_options = GpxImportOptions(location_fields=())
+        dlg._on_all_done()
+        assert dlg._import_btn.isEnabled() is True
 
     def test_start_geocoding_no_rows_finishes(self, dlg, db_session, monkeypatch):
         # empty DB -> no rows -> _finish_geocoding
@@ -316,10 +329,11 @@ class TestImportDialog:
         c = make_cache(gc_code="GCGEO", country=None, latitude=55.0, longitude=12.0)
         db_session.add(c)
         db_session.commit()
+        dlg._imported_codes = {"GCGEO"}
         started = []
 
         class FakeGeo:
-            def __init__(self, rows, parent=None, db_path=None):
+            def __init__(self, rows, parent=None, db_path=None, fields=None, only_empty=False):
                 self.all_done = MagicMock()
                 self.cancelled = MagicMock()
                 self.finished = MagicMock()
@@ -341,11 +355,11 @@ class TestImportDialog:
         import opensak.geo.reverse_geocode as geo
         target = Path("/other.db")
         seen = []
-        monkeypatch.setattr(geo, "rows_missing_location",
-                            lambda db_path: seen.append(db_path) or ["row"])
+        monkeypatch.setattr(geo, "rows_for_codes",
+                            lambda codes, db_path, **k: seen.append(db_path) or ["row"])
 
         class FakeGeo:
-            def __init__(self, rows, parent=None, db_path=None):
+            def __init__(self, rows, parent=None, db_path=None, fields=None, only_empty=False):
                 seen.append(db_path)
                 self.all_done = self.cancelled = self.finished = MagicMock()
                 self.deleteLater = MagicMock()
@@ -423,10 +437,11 @@ class TestImportDialog:
         c = make_cache(gc_code="GCGEO2", country=None, latitude=55.0, longitude=12.0)
         db_session.add(c)
         db_session.commit()
+        dlg._imported_codes = {"GCGEO2"}
         dlg._close_btn.setEnabled(False)
 
         class FakeGeo:
-            def __init__(self, rows, parent=None, db_path=None):
+            def __init__(self, rows, parent=None, db_path=None, fields=None, only_empty=False):
                 self.all_done = MagicMock()
                 self.cancelled = MagicMock()
                 self.finished = MagicMock()

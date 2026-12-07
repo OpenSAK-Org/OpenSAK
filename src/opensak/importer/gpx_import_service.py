@@ -5,8 +5,9 @@ questions.
 What the GPX import dialog and the main window do for a GPX import, as one
 call that never asks anything: import each .gpx (with its companion
 waypoints file) and PQ .zip into one database, then the steps that follow a
-GUI import — fill in missing country / state / county (when reverse
-geocoding is on) and bring the distances up to date. It returns a report
+GUI import — look up country / state / county of the imported caches (the
+fields and mode of GpxImportOptions, #1415; when reverse geocoding is on)
+and bring the distances up to date. It returns a report
 instead of showing one.
 
 The shared GPX import service of the headless command-line import (#937),
@@ -166,7 +167,8 @@ class GpxImportReport:
                          f"{self.total('waypoints')} waypoints")
         if self.locations is not None:
             loc = self.locations
-            lines.append(f"  Locations: {loc.updated} updated, {loc.errors} errors")
+            lines.append(f"  Locations: {loc.updated} updated, {loc.skipped} unchanged, "
+                         f"{loc.errors} errors")
         elif self.locations_error:
             lines.append(f"  Locations failed: {self.locations_error}")
         if self.trashed:
@@ -234,7 +236,7 @@ def run_gpx_import(
             rep.error = str(exc) or type(exc).__name__
 
     if report.changed:
-        after_import(report, geocode=geocode)
+        after_import(report, geocode=geocode, options=options)
 
     # #520: only after a run that was not cancelled.
     if options is not None and options.delete_files and not report.cancelled:
@@ -257,18 +259,28 @@ def trash_imported(report: GpxImportReport) -> None:
         logger.warning("GPX import: not moved to the trash, kept: %s", e)
 
 
-def after_import(report: GpxImportReport, geocode: Optional[bool] = None) -> None:
+def after_import(report: GpxImportReport, geocode: Optional[bool] = None,
+                 options: Optional[GpxImportOptions] = None) -> None:
     """The steps that follow a GPX import in the GUI, on the database
-    imported into: missing locations, then distances."""
+    imported into: the locations of the imported caches (#1415: the fields
+    and mode of *options*), then distances."""
     if geocode is None:
         from opensak.utils import flags
         geocode = flags.reverse_geocoding
-    if geocode:
-        from opensak.geo.reverse_geocode import reverse_geocode, rows_missing_location
+    options = options or GpxImportOptions()
+    if geocode and options.location_fields:
+        from opensak.geo.reverse_geocode import reverse_geocode, rows_for_codes
         try:
-            rows = rows_missing_location(report.database)
+            codes: set[str] = set()
+            for f in report.files:
+                if f.result is not None:
+                    codes |= f.result.gc_codes
+            rows = rows_for_codes(codes, report.database, fields=options.location_fields,
+                                  only_empty=options.location_only_empty)
             if rows:
-                report.locations = reverse_geocode(rows, report.database)
+                report.locations = reverse_geocode(
+                    rows, report.database, fields=options.location_fields,
+                    only_empty=options.location_only_empty)
         except Exception as exc:
             logger.warning("GPX import: location update failed", exc_info=True)
             report.locations_error = str(exc) or type(exc).__name__

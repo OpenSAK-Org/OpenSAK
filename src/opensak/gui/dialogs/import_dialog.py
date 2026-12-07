@@ -7,7 +7,8 @@ when the import starts. Files are imported sequentially in a background
 thread.
 
 The target database, the file and folder list and the import options
-(#1415: user flag; #520: move the files to the trash) can be saved under a name and loaded again (see
+(#1415: user flag, country / state / county lookup; #520: move the files
+to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
 """
@@ -21,7 +22,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFileDialog, QProgressBar,
     QTextEdit, QListWidget, QListWidgetItem,
-    QAbstractItemView, QComboBox, QCheckBox, QGroupBox,
+    QAbstractItemView, QComboBox, QCheckBox, QGroupBox, QRadioButton,
+    QButtonGroup, QWidget,
 )
 
 from opensak.gui.settings import get_settings
@@ -30,7 +32,7 @@ from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
 from opensak.utils.cancel import CancelFlag
 from opensak.importer.gpx_import_settings import (
-    GpxImportOptions, GpxImportProfile, GpxImportSettings, before_import,
+    LOCATION_FIELDS, GpxImportOptions, GpxImportProfile, GpxImportSettings, before_import,
     files_to_trash, folder_import_files, import_file, move_to_trash,
 )
 
@@ -175,6 +177,10 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._run_rows: list[int] = []
         self._failed_rows: set[int] = set()
         self._any_success = False
+        # #1415: the caches the running import saved, and its options —
+        # the location lookup afterwards works on these.
+        self._imported_codes: set[str] = set()
+        self._run_options = GpxImportOptions()
         self._db_combo: QComboBox | None = None
         self._setup_ui()
         self._populate_db_combo()
@@ -318,6 +324,39 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         hint_row.addWidget(hint, 1)
         box.addLayout(hint_row)
 
+        # #1415: country / state / county from the coordinates of the
+        # imported caches (GSAK's County/State update, without letter codes).
+        self._loc_row = QWidget()
+        loc_box = QVBoxLayout(self._loc_row)
+        loc_box.setContentsMargins(0, 4, 0, 0)
+        loc_box.addWidget(QLabel(tr("import_opt_locations")))
+        fields_row = QHBoxLayout()
+        fields_row.addSpacing(20)
+        self._chk_loc: dict[str, QCheckBox] = {}
+        for name in LOCATION_FIELDS:
+            chk = QCheckBox(tr(f"col_{name}"))
+            chk.toggled.connect(self._update_option_states)
+            self._chk_loc[name] = chk
+            fields_row.addWidget(chk)
+        fields_row.addStretch()
+        loc_box.addLayout(fields_row)
+        mode_row = QHBoxLayout()
+        mode_row.addSpacing(20)
+        self._rb_loc_empty = QRadioButton(tr("import_opt_loc_only_empty"))
+        self._rb_loc_empty.setToolTip(tr("import_opt_loc_only_empty_tip"))
+        self._rb_loc_always = QRadioButton(tr("import_opt_loc_always"))
+        self._rb_loc_always.setToolTip(tr("import_opt_loc_always_tip"))
+        self._loc_mode = QButtonGroup(self)
+        for rb in (self._rb_loc_empty, self._rb_loc_always):
+            self._loc_mode.addButton(rb)
+            mode_row.addWidget(rb)
+        mode_row.addStretch()
+        loc_box.addLayout(mode_row)
+        box.addWidget(self._loc_row)
+        # Without the boundary lookup there is nothing to choose.
+        from opensak.utils import flags
+        self._loc_row.setVisible(flags.reverse_geocoding)
+
         self._update_option_states()
         return group
 
@@ -325,6 +364,11 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         on = self._chk_set_user_flag.isChecked()
         self._chk_flag_only_matched.setEnabled(on)
         self._chk_clear_user_flags.setEnabled(on)
+        # The mode only matters with at least one field to look up.
+        if hasattr(self, "_chk_loc"):
+            any_field = any(c.isChecked() for c in self._chk_loc.values())
+            self._rb_loc_empty.setEnabled(any_field)
+            self._rb_loc_always.setEnabled(any_field)
 
     def _collect_options(self) -> GpxImportOptions:
         return GpxImportOptions(
@@ -332,6 +376,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             user_flag_only_matched=self._chk_flag_only_matched.isChecked(),
             clear_user_flags=self._chk_clear_user_flags.isChecked(),
             delete_files=self._chk_delete_files.isChecked(),
+            location_fields=tuple(n for n in LOCATION_FIELDS if self._chk_loc[n].isChecked()),
+            location_only_empty=not self._rb_loc_always.isChecked(),
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -339,6 +385,10 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_flag_only_matched.setChecked(options.user_flag_only_matched)
         self._chk_clear_user_flags.setChecked(options.clear_user_flags)
         self._chk_delete_files.setChecked(options.delete_files)
+        for name, chk in self._chk_loc.items():
+            chk.setChecked(name in options.location_fields)
+        (self._rb_loc_empty if options.location_only_empty
+         else self._rb_loc_always).setChecked(True)
         self._update_option_states()
 
     # ── Settings ──────────────────────────────────────────────────────────────
@@ -527,6 +577,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._progress.setVisible(True)
         self._any_success = False
         self._failed_rows = set()
+        self._imported_codes = set()
+        self._run_options = self._collect_options()
         self._log.clear()
 
         # Reset all list item icons to waiting
@@ -544,7 +596,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         except OSError:
             pass  # failing to remember the settings must not block the import
         self._worker = ImportWorker(list(self._run_paths), target_db_path=target_db_path,
-                                    options=self._collect_options())
+                                    options=self._run_options)
         self._import_cancel = self._worker.cancel
         self._worker.flags_cleared.connect(self._on_flags_cleared)
         self._worker.start_failed.connect(self._on_start_failed)
@@ -626,6 +678,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
 
         if result.created > 0 or result.updated > 0 or result.flag_only > 0:
             self._any_success = True
+        self._imported_codes |= result.gc_codes
 
     def _on_flags_cleared(self, count: int) -> None:
         self._append_log(tr("import_user_flags_cleared", count=count))
@@ -677,7 +730,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             self.import_completed.emit()
 
         from opensak.utils import flags
-        if flags.reverse_geocoding and self._any_success and not cancelled:
+        if (flags.reverse_geocoding and self._any_success and not cancelled
+                and self._run_options.location_fields and self._imported_codes):
             self._start_geocoding()
         else:
             self._browse_btn.setEnabled(True)
@@ -691,12 +745,16 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
 
     def _start_geocoding(self) -> None:
         from opensak.gui.dialogs.update_location_dialog import ReverseGeocodeWorker
-        from opensak.geo.reverse_geocode import rows_missing_location
+        from opensak.geo.reverse_geocode import rows_for_codes
 
         self._append_log(tr("import_geocode_running"))
 
         # The database imported into — not necessarily the active one.
-        rows = rows_missing_location(self._target_db_path)
+        # #1415: the imported caches only, with the fields and mode chosen.
+        options = self._run_options
+        rows = rows_for_codes(self._imported_codes, self._target_db_path,
+                              fields=options.location_fields,
+                              only_empty=options.location_only_empty)
 
         if not rows:
             self._finish_geocoding()
@@ -718,7 +776,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         # dialog, so Python refcounting can never delete a running thread
         # on its own.
         self._geo_worker = ReverseGeocodeWorker(
-            rows, parent=self, db_path=self._target_db_path
+            rows, parent=self, db_path=self._target_db_path,
+            fields=options.location_fields, only_empty=options.location_only_empty,
         )
         self._geo_worker.all_done.connect(self._on_geocode_done)
         self._geo_worker.cancelled.connect(self._on_geocode_done)

@@ -82,6 +82,8 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
         user_flag_only_matched=args.user_flag_only_matched,
         clear_user_flags=args.clear_user_flags,
         delete_files=args.delete_imported,
+        location_fields=args.location_fields,
+        location_only_empty=not args.location_always,
     )
     progress = _Progress(err, not (args.quiet or args.json))
     report = run_gpx_import(files, db.path, options=options, progress_cb=progress)
@@ -132,6 +134,7 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
         ],
         "locations": None if report.locations is None else {
             "updated": report.locations.updated,
+            "unchanged": report.locations.skipped,
             "errors": report.locations.errors,
         },
         "move_errors": move_errors,

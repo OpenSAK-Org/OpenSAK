@@ -2004,6 +2004,7 @@ def _flush_cache_batch(
         return
 
     for cache, created in pending:
+        result.gc_codes.add(cache.gc_code)
         if created:
             result.created += 1
             existing_ids[cache.gc_code] = cache.id
@@ -2027,6 +2028,7 @@ def _flush_cache_batch_isolated(
             if set_user_flag:
                 cache.user_flag = True
             cell.commit()
+            result.gc_codes.add(cache.gc_code)
             if created:
                 result.created += 1
                 existing_ids[cache.gc_code] = cache.id
@@ -2147,6 +2149,9 @@ class ImportResult:
         # #1415: caches already in the database that only got the user flag
         # ("If matched, only update the user flag"), not in `updated`.
         self.flag_only: int = 0
+        # #1415: the caches the import saved (new and updated), for the
+        # steps after it (country / state / county lookup).
+        self.gc_codes: set[str] = set()
         self.errors:    list[str] = []
         self.warnings:  list[str] = []
         # #1265: stopped early by should_cancel(); what was committed stays.

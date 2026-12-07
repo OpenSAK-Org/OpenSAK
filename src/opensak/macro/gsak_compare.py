@@ -47,7 +47,7 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | GoTo / Seek | ✅ | `select(code)` selects it in the grid; `cache(code)` reads it |
 | Grab | ❌ | planned |
 | IsOwner | ✅ partial | `owned` cache field and `filter{owned=true}` (both follow the account in Settings); no log-owner check |
-| Load | ✅ | `import_gpx()` with a saved import setting, or a .gpx / .zip file or folder; no reverse geocoding |
+| Load | ✅ | `import_gpx()` with a saved import setting, or a .gpx / .zip file or folder; country / state / county with `location_fields` |
 | MacroDelete | ✅ | `delete()`, `delete_waypoint/log/attribute/trackable`, `sql_write("DELETE …")` |
 | MacroFlag | ✅ | `macro_flag("set"/"clear"/"swap", codes or {all=true})`, default the active filter; read `macro_flag`, `update(code, {macro_flag=})`, `filter{macro_flag=true}` |
 | MFilter | ✅ | `filter{…}`, `filter{where=}` |

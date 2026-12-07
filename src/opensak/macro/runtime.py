@@ -296,9 +296,9 @@ GSAK_REPORT_MAX_ERRORS = 20
 GPX_IMPORT_KEYS = ("database", "quiet",
                    # #1415: the options of the import dialog
                    "set_user_flag", "user_flag_only_matched", "clear_user_flags",
-                   "delete_files")
+                   "delete_files", "location_fields", "location_only_empty")
 GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags",
-                    "delete_files")
+                    "delete_files", "location_only_empty")
 GPX_REPORT_MAX_ERRORS = 20
 # Formats a Garmin device reads from its GPX / GGZ folder.
 DEVICE_FORMATS = ("gpx", "ggz")
@@ -3341,11 +3341,15 @@ class MacroRuntime:
         # #520: delete_files never comes from the setting, only from the
         # macro's own options — a setting saved in the dialog must not
         # delete files when a macro runs it.
+        # The location lookup neither (#1415): macros never looked locations
+        # up, so only `location_fields` in the options table asks for it.
         setting_options = settings.options.to_dict() if settings is not None else {}
-        setting_options.pop("delete_files", None)
+        for key in ("delete_files", "location_fields", "location_only_empty"):
+            setting_options.pop(key, None)
         import_options = GpxImportOptions.from_dict({
             **setting_options,
             **{k: opts[k] for k in GPX_IMPORT_FLAGS if k in opts},
+            "location_fields": list(opts.get("location_fields", ())),
         })
         if not import_options.set_user_flag and any(
                 opts.get(k) for k in ("user_flag_only_matched", "clear_user_flags")):
@@ -3420,6 +3424,30 @@ class MacroRuntime:
                 handle.close()
                 self._progress_windows.remove(handle)
 
+        # #1415: country / state / county of the imported caches, only when
+        # the options table asks (location_fields) and the run went through.
+        locations: Optional[dict[str, Any]] = None
+        codes: set[str] = set()
+        for _f, r_ in done:
+            if r_ is not None:
+                codes |= r_.gc_codes
+        if import_options.location_fields and codes and not cancelled \
+                and flags.reverse_geocoding:
+            from opensak.geo.reverse_geocode import reverse_geocode, rows_for_codes
+            try:
+                geo_rows = rows_for_codes(codes, db.path,
+                                          fields=import_options.location_fields,
+                                          only_empty=import_options.location_only_empty)
+                geo = reverse_geocode(geo_rows, db.path,
+                                      fields=import_options.location_fields,
+                                      only_empty=import_options.location_only_empty,
+                                      is_cancelled=self._cancelled.is_set)
+                locations = {"updated": geo.updated, "unchanged": geo.skipped,
+                             "errors": geo.errors}
+            except Exception as exc:
+                logger.exception("%s: location lookup failed", func)
+                locations = {"updated": 0, "unchanged": 0, "errors": 1, "error": str(exc)}
+
         # #520: to the trash, only after a run that was not cancelled, and
         # only files the macro may write (delete) in.
         trashed: list[Path] = []
@@ -3443,8 +3471,11 @@ class MacroRuntime:
             optimize_database(db.path)   # #1048
 
         errors = sum(len(r["errors"]) if "errors" in r else 1 for r in rows)
+        if locations is not None:
+            errors += locations["errors"]
         if not other_db and (total("created") or total("updated")
-                             or total("flag_only") or flags_cleared):
+                             or total("flag_only") or flags_cleared
+                             or (locations or {}).get("updated")):
             self._host.caches_changed([], True)
 
         kind = "saved setting" if settings is not None else "folder" if entries[0][1] else "file"
@@ -3460,6 +3491,9 @@ class MacroRuntime:
                              f"{r['waypoints']} waypoints, {len(r['errors'])} errors")
         if flags_cleared:
             lines.append(f"  user flags cleared first: {flags_cleared}")
+        if locations is not None:
+            lines.append(f"  locations: {locations['updated']} updated, "
+                         f"{locations['unchanged']} unchanged, {locations['errors']} errors")
         if trashed:
             lines.append(f"  moved {len(trashed)} files to the trash")
         lines += [f"  not moved to the trash (kept): {e}" for e in trash_errors]
@@ -3490,6 +3524,7 @@ class MacroRuntime:
             "flag_only": total("flag_only"),
             "user_flags_cleared": flags_cleared,
             "trashed": lua.table_from([str(p) for p in trashed]),
+            **({"locations": lua.table_from(locations)} if locations is not None else {}),
             "trash_errors": lua.table_from(trash_errors),
             "skipped": total("skipped"),
             "waypoints": total("waypoints"),
@@ -3525,6 +3560,17 @@ class MacroRuntime:
         for key in ("quiet", *GPX_IMPORT_FLAGS):
             if key in raw and not isinstance(raw[key], bool):
                 raise MacroError(f"{func}: {key} must be true or false")
+        if "location_fields" in raw:
+            from opensak.importer.gpx_import_settings import LOCATION_FIELDS
+            value = raw["location_fields"]
+            if value == {}:
+                value = []
+            if not isinstance(value, list) or not set(value) <= set(LOCATION_FIELDS):
+                raise MacroError(f'{func}: location_fields must be a list of "country", '
+                                 '"state", "county", e.g. { "county" }')
+            raw["location_fields"] = [f for f in LOCATION_FIELDS if f in value]
+        elif "location_only_empty" in raw:
+            raise MacroError(f"{func}: location_only_empty needs location_fields")
         return raw
 
     @staticmethod
@@ -7216,8 +7262,14 @@ API: tuple[ApiFunction, ...] = (
                     "in `missing`; a file that fails is reported and the "
                     "others are still imported. Cancel stops after the "
                     "current file. Unlike the dialog, country and state "
-                    "are not looked up afterwards (reverse geocoding). The "
-                    "import options of a saved setting (user flag) apply; "
+                    "are not looked up afterwards (reverse geocoding) "
+                    "unless *options* has `location_fields`: then those "
+                    "fields of the imported caches are looked up from their "
+                    "coordinates — only where empty (\"nil\" / \"none\" count "
+                    "as empty), or always with `location_only_empty = false`; "
+                    "a field the lookup finds no value for is never "
+                    "cleared. The import options of a saved setting (user "
+                    "flag) apply; "
                     "the same keys in *options* replace them. "
                     "`delete_files` moves the files imported without "
                     "errors (with their waypoints file) to the trash when "
@@ -7233,15 +7285,17 @@ API: tuple[ApiFunction, ...] = (
                 'if not r.ok then opensak.exit(1) end',
         since=3,
         changed=((6, "added the options `set_user_flag`, `user_flag_only_matched`, "
-                     "`clear_user_flags` and `delete_files`, and `flag_only`, "
-                     "`user_flags_cleared`, `trashed` and `trash_errors` in the report"),),
+                     "`clear_user_flags`, `delete_files`, `location_fields` and "
+                     "`location_only_empty`, and `flag_only`, `user_flags_cleared`, "
+                     "`trashed`, `trash_errors` and `locations` in the report"),),
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
         params=(
             Param("source", "string",
                   "Name of a saved import setting, or a .gpx / .zip file or a folder."),
             Param("options", "opensak.GpxImportOptions",
                   "database, quiet, set_user_flag, user_flag_only_matched, "
-                  "clear_user_flags, delete_files.", optional=True),
+                  "clear_user_flags, delete_files, location_fields, "
+                  "location_only_empty.", optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),
         write=True,
