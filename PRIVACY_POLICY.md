@@ -1,7 +1,7 @@
 # Privacy Policy — OpenSAK
 
 **Open Source Geocache Manager**
-*Effective date: October 25, 2026*
+*Effective date: November 23, 2026*
 
 ---
 
@@ -117,12 +117,16 @@ OpenSAK does not log, cache on any server, or share any data returned from the G
 
 ### 5.1 Map tiles
 
-The in-application map uses OpenStreetMap tiles to display the map background. When you view the map, your device fetches map tile images from OpenStreetMap servers. This is a standard web request and may include your IP address, as with any web browsing. OpenStreetMap's privacy policy is available at:
+The in-application map uses OpenStreetMap tiles to display the map background by default. When you view the map, your device fetches map tile images from OpenStreetMap servers. This is a standard web request and may include your IP address, as with any web browsing. OpenStreetMap's privacy policy is available at:
 https://wiki.osmfoundation.org/wiki/Privacy_Policy
+
+Under **Settings → Map → Base maps** you can switch on other base maps. Tiles of a map you switch on and view are fetched in the same way from that map's provider: OpenTopoMap, OpenStreetMap France (CyclOSM, OSM Humanitarian), national mapping agencies (swisstopo, basemap.at, IGN France, PDOK, basemap.de, USGS), or, only if you enter your own API key for them, Esri, MapTiler or Thunderforest. Requests to a provider that needs a key include your key. Each provider's own privacy policy applies. API keys you enter are stored only on your computer, in your operating system's secure credential store (the macOS Keychain, Windows Credential Manager, or the Secret Service keyring on Linux) — not in the OpenSAK settings file, so they are not part of a settings backup. Only where no such store is available is a key kept in a file in the OpenSAK data folder that only your user account can read.
+
+Map tiles you have viewed are kept in a cache on your own computer (in the OpenSAK data folder, up to the size set in **Settings → Map → Map tile cache**), so areas you viewed recently still show without an internet connection. Only tiles you actually viewed are stored, and only for as long as each provider allows; tiles of providers that do not allow storing them (Esri) are never written to disk. OpenSAK never downloads map areas in advance. The cache stays on your computer and is not sent anywhere.
 
 You can optionally configure OpenSAK to open cache locations in Google Maps or OpenStreetMap in your browser. This is triggered only by your explicit action and is subject to those services' own privacy policies.
 
-The map component itself (Leaflet and its marker-clustering plugin) is loaded from the unpkg.com content delivery network when the map is shown — again a standard web request.
+The map component itself (Leaflet and its marker-clustering and drawing plugins) is bundled with OpenSAK and loaded from your own computer; no content delivery network is contacted.
 
 ### 5.2 Garmin GPS devices
 
@@ -139,9 +143,14 @@ https://docs.github.com/site-policy/privacy-policies/github-general-privacy-stat
 
 Country, state and county lookup works offline. Only when you choose to download boundary packs or check for boundary data updates does OpenSAK fetch files from the OpenSAK-Data release page on GitHub.
 
-### 5.5 Lua macros contacting web sites (beta)
+### 5.5 Lua macros contacting web sites
 
-In beta builds, a Lua macro can download web pages or files (`opensak.get_url()`). A macro only contacts a web site after you allowed that site for that macro, when OpenSAK asks. Such a request goes from your device directly to that site and includes what any web request does, such as your IP address, plus whatever the macro puts in the address — which could include data from your databases. OpenSAK sends no cookies and no login data of its own. Only allow sites you trust; the site's own privacy policy applies. Sites you allowed always are listed in **Settings → Folder permissions**, where you can remove them. Macros can never contact geocaching.com or Groundspeak's other sites (coord.info, waymarking.com, wherigo.com).
+A Lua macro can download web pages or files (`opensak.get_url()`). A macro only contacts a web site after you allowed that site for that macro, when OpenSAK asks. Such a request goes from your device directly to that site and includes what any web request does, such as your IP address, plus whatever the macro puts in the address — which could include data from your databases. OpenSAK sends no cookies and no login data of its own. Only allow sites you trust; the site's own privacy policy applies. Sites you allowed always are listed in **Settings → Folder permissions**, where you can remove them. Macros can never contact geocaching.com or Groundspeak's other sites (coord.info, waymarking.com, wherigo.com).
+
+### 5.6 Macros from OpenSAK-Macros
+
+OpenSAK checks the shared macro repository, OpenSAK-Macros on GitHub, for new versions of the macros you installed from it. It downloads the repository's macro list, `index.json` (from `raw.githubusercontent.com/OpenSAK-Org/OpenSAK-Macros`), at most once a day at startup, and whenever you click **Check for updates** or open **Browse** in the Macro manager. This is a plain download: nothing about your local macros is sent; OpenSAK compares the list with your macros on your own device. The request includes what any web request does, such as your IP address. Nothing is installed without asking: only when you click **Install** or **Update** does OpenSAK download that macro's files from the same repository, and checks each against the size and checksum in the list before saving it. To turn the startup check off, clear **Settings → Advanced → Check for macro updates at startup (once a day)**; the Macro manager then only checks when you click **Check for updates**. GitHub's privacy statement applies:
+https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 
 ---
 
@@ -179,7 +188,7 @@ OpenSAK is developed and maintained by Allan, Denmark.
 If you have questions about this Privacy Policy or how OpenSAK handles data, please reach out via:
 
 - **GitHub Issues:** https://github.com/OpenSAK-Org/opensak/issues
-- **Facebook community:** [OpenSAK — Open Source Geocache Manager](https://www.facebook.com/groups/opensak)
+- **Facebook community:** [OpenSAK — Open Source Geocache Manager](https://www.facebook.com/groups/2062154441232996)
 - **Website:** https://opensak.com
 
 ---

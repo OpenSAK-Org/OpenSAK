@@ -27,6 +27,7 @@ from opensak.gui.cache_table import (
     get_column_defs,
 )
 from opensak.db.models import Cache, UserNote
+from opensak.lang import AVAILABLE_LANGUAGES
 from opensak.utils.types import CoordFormat, DateFormat, TextSize, TEXT_SIZE_MAP
 
 ALL_COLUMNS = [
@@ -62,6 +63,8 @@ def fake_settings(monkeypatch, qapp):
         home_lat=55.0, home_lon=12.0, use_miles=False,
         coord_format=CoordFormat.DMM, date_format=DateFormat.DMY,
         gc_username="", gc_finder_id="", map_provider="google", text_size=TextSize.MEDIUM,
+        # #1307: saving corrected coordinates recalculates the distance.
+        distance_method="haversine",
     )
     s.get_maps_url = lambda lat, lon: f"https://maps?{lat},{lon}"
     monkeypatch.setattr(ct, "get_settings", lambda: s)
@@ -375,17 +378,44 @@ class TestDataRoles:
         idx = model.index(0, 0)
         assert model.data(idx, Qt.ItemDataRole.DisplayRole) == "GCABC"
 
-    def test_alignment_role(self, model):
-        model.load([_cache()])
+    # Issue #733: names, codes and long free text are left-aligned; every
+    # other column — numbers, dates, icons and short values — is centered
+    # (#431, #603).
+    _LEFT = {"name", "gc_code", "hints", "notes", "gc_note", "url", "guid",
+             "user_data_1", "user_data_2", "user_data_3", "user_data_4"}
+
+    @pytest.fixture
+    def every_column(self, monkeypatch):
+        from opensak.gui.dialogs.column_dialog import _ALL_COLUMNS_DEF
+        cols = [c[0] for c in _ALL_COLUMNS_DEF]
+        monkeypatch.setattr(ct, "_get_active_columns", lambda: list(cols))
+        m = CacheTableModel()
+        m.load([_cache()])
+        return m, cols
+
+    @staticmethod
+    def _align(m, cols, col):
+        return m.data(m.index(0, cols.index(col)), Qt.ItemDataRole.TextAlignmentRole)
+
+    def test_alignment_role(self, every_column):
+        m, cols = every_column
         for col in ("cache_type", "difficulty", "terrain", "distance", "found",
                     "container", "hidden_date", "last_log",
                     "found_date", "dnf_date", "placed_by",
-                    "country", "state", "county"):
-            idx = model.index(0, ALL_COLUMNS.index(col))
-            assert model.data(idx, Qt.ItemDataRole.TextAlignmentRole) == Qt.AlignmentFlag.AlignCenter, col
-        for col in ("name", "gc_code"):
-            idx = model.index(0, ALL_COLUMNS.index(col))
-            assert model.data(idx, Qt.ItemDataRole.TextAlignmentRole) != Qt.AlignmentFlag.AlignCenter, col
+                    "country", "state", "county",
+                    # Issue #733: short values that were left-aligned.
+                    "owner_name", "source", "symbol"):
+            assert self._align(m, cols, col) == Qt.AlignmentFlag.AlignCenter, col
+        for col in self._LEFT:
+            assert self._align(m, cols, col) == (
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), col
+
+    def test_every_column_is_centered_unless_free_text(self, every_column):
+        m, cols = every_column
+        assert self._LEFT <= set(cols)
+        for col in cols:
+            centered = self._align(m, cols, col) == Qt.AlignmentFlag.AlignCenter
+            assert centered == (col not in self._LEFT), col
 
     def test_font_role_italic_when_found(self, model):
         model.load([_cache(found=True)])
@@ -505,8 +535,17 @@ class TestDataRoles:
 
 class TestIconKeys:
     def test_type_icon_archived_disabled(self):
-        assert CacheTableModel._type_icon_key(_cache(archived=True)) == "archived"
-        assert CacheTableModel._type_icon_key(_cache(archived=False, available=False)) == "disabled"
+        # #594: the type is kept; the status only greys the icon.
+        archived = _cache(cache_type="Multi-cache", archived=True)
+        disabled = _cache(cache_type="Multi-cache", archived=False, available=False)
+        assert CacheTableModel._type_icon_key(archived) == "multi"
+        assert CacheTableModel._type_icon_key(disabled) == "multi"
+        assert CacheTableModel._type_icon_status(archived) == "archived"
+        assert CacheTableModel._type_icon_status(disabled) == "disabled"
+        assert CacheTableModel._type_icon_status(_cache()) is None
+        # Archived and disabled at once shows as archived.
+        both = _cache(archived=True, available=False)
+        assert CacheTableModel._type_icon_status(both) == "archived"
 
     def test_type_icon_mapping(self):
         assert CacheTableModel._type_icon_key(_cache(cache_type="Multi-cache")) == "multi"
@@ -1448,6 +1487,96 @@ class TestView:
             assert len(logs) == 1
             assert logs[0].log_date.date() == date_cls(2026, 7, 20)
 
+    def test_toggle_found_mark_refreshes_log_summaries(
+        self, view, db_session, make_cache, monkeypatch, fake_settings,
+    ):
+        # Issue #1421 (3): Mark as Found added the log but left the cached
+        # summaries (Last 4 Logs, log count, last log date) as they were.
+        from datetime import date as date_cls
+        from opensak.db.models import Log
+        fake_settings.gc_username = "TestFinder"
+
+        c0 = make_cache(gc_code="GCLAB1", found=False)
+        db_session.add(c0)
+        db_session.flush()
+        db_session.add(Log(cache_id=c0.id, log_type="Found it",
+                           log_date=datetime(2026, 5, 1, 19, 0), finder="Other",
+                           text="", logged_by_owner=False))
+        c0.log_count = 1
+        c0.last_log_date = datetime(2026, 5, 1, 19, 0)
+        c0.last_four_logs = "2026-05-01T19:00:00\tFound it\tOther"
+        db_session.commit()
+        cache = _cache(gc_code="GCLAB1", found=False)
+        view.load_caches([cache])
+
+        class _FakeDialog:
+            def __init__(self, *a, **k):
+                pass
+            def exec(self):
+                return True
+            def get_date(self):
+                return date_cls(2026, 6, 15)
+
+        monkeypatch.setattr(
+            "opensak.gui.dialogs.mark_found_dialog.MarkFoundDialog", _FakeDialog,
+        )
+        view._toggle_found(cache, True)
+
+        from opensak.db.database import get_session
+        from opensak.db.models import Cache as CacheModel
+        with get_session() as s:
+            c = s.query(CacheModel).filter_by(gc_code="GCLAB1").first()
+            assert c.log_count == 2
+            assert c.last_log_date.date() == date_cls(2026, 6, 15)
+            assert c.last_found_date.date() == date_cls(2026, 6, 15)
+            assert c.found_log_count == 1
+            assert c.last_four_logs.splitlines() == [
+                "2026-06-15T00:00:00\tFound it\tTestFinder",
+                "2026-05-01T19:00:00\tFound it\tOther",
+            ]
+        # The table row shows the new summary at once.
+        assert view._model.cache_at(0).last_four_logs.startswith(
+            "2026-06-15T00:00:00\tFound it\tTestFinder")
+
+    def test_toggle_found_edit_to_earlier_date_lowers_last_found_date(
+        self, view, db_session, make_cache, monkeypatch, fake_settings,
+    ):
+        # Issue #1421: last_found_date used to only ever move forward, so
+        # moving a find to an earlier day left the old date behind.
+        from datetime import date as date_cls
+        fake_settings.gc_username = "TestFinder"
+
+        db_session.add(make_cache(gc_code="GCLAB2", found=False))
+        db_session.commit()
+        cache = _cache(gc_code="GCLAB2", found=False)
+        view.load_caches([cache])
+
+        picks = [date_cls(2026, 7, 20), date_cls(2026, 7, 19)]
+
+        class _FakeDialog:
+            def __init__(self, *a, **k):
+                pass
+            def exec(self):
+                return True
+            def get_date(self):
+                return picks.pop(0)
+
+        monkeypatch.setattr(
+            "opensak.gui.dialogs.mark_found_dialog.MarkFoundDialog", _FakeDialog,
+        )
+        view._toggle_found(cache, True)
+        view._toggle_found(view._model.cache_at(0), True)
+
+        from opensak.db.database import get_session
+        from opensak.db.models import Cache as CacheModel
+        with get_session() as s:
+            c = s.query(CacheModel).filter_by(gc_code="GCLAB2").first()
+            assert c.found_date.date() == date_cls(2026, 7, 19)
+            assert c.last_found_date.date() == date_cls(2026, 7, 19)
+            assert c.log_count == 1
+            assert c.found_log_count == 1
+            assert c.last_four_logs == "2026-07-19T00:00:00\tFound it\tTestFinder"
+
     def test_toggle_found_mark_with_lightweight_cache_does_not_crash(
         self, view, db_session, make_cache, monkeypatch, fake_settings,
     ):
@@ -1866,6 +1995,44 @@ class TestView:
         view.load_caches([])
         from PySide6.QtCore import QPoint
         view._show_context_menu(QPoint(0, 0))  # indexAt -> invalid -> early return
+
+    @pytest.mark.parametrize("corrected", [False, True])
+    def test_context_menu_has_no_icon_gutter(
+        self, view, qtbot, monkeypatch, corrected,
+    ):
+        # Issue #1410: the menu entries carry their emoji in the label text.
+        # A single QIcon makes Qt reserve an icon gutter for the whole menu,
+        # which indented every other entry — so no action may have an icon.
+        built_menus = []
+
+        class _Menu(ct.QMenu):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                built_menus.append(self)
+            def exec(self, *a, **k):
+                return None
+        monkeypatch.setattr(ct, "QMenu", _Menu)
+
+        c = _cache(gc_code="GCICON", latitude=55.0, longitude=12.0)
+        c.user_note = _note() if corrected else None
+        view.load_caches([c])
+        view.show()
+        qtbot.addWidget(view)
+        pos = view.visualRect(view._model.index(0, 0)).center()
+        view._show_context_menu(pos)
+
+        with_icon = [a.text() for a in built_menus[-1].actions()
+                     if not a.icon().isNull()]
+        assert with_icon == []
+
+    @pytest.mark.parametrize("lang_code", sorted(AVAILABLE_LANGUAGES))
+    @pytest.mark.parametrize("key", ["ctx_add_corrected", "ctx_edit_corrected"])
+    def test_corrected_menu_labels_carry_warning_emoji(self, lang_code, key):
+        # Issue #1410: with the QIcon gone, the warning triangle lives in the
+        # label like the other entries' emoji — in every language.
+        import importlib
+        strings = importlib.import_module(f"opensak.lang.{lang_code}").STRINGS
+        assert strings[key].startswith("⚠️  ")
 
     def test_refresh_visuals_updates_row_height(self, view, fake_settings):
         # refresh_visuals must sync row height with the current text_size setting.

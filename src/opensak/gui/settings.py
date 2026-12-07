@@ -13,6 +13,13 @@ from typing import Any
 from opensak.utils.types import CoordFormat, DateFormat, TextSize
 from opensak.settings_store import get_store
 
+# Issue #1087: map clustering radius choices (pixels) and cache label
+# modes, offered on Settings → Map. Clustering itself is switched on/off
+# with the button on the map (map_clustering).
+MAP_CLUSTER_RADII: tuple[int, ...] = (10, 20, 40, 50, 80, 100)
+MAP_CLUSTER_RADIUS_DEFAULT = 40
+MAP_LABEL_MODES: tuple[str, ...] = ("off", "name", "gc_code")
+
 
 # ── Hjemmepunkt dataklasse ────────────────────────────────────────────────────
 
@@ -412,6 +419,151 @@ class AppSettings:
     @map_max_caches.setter
     def map_max_caches(self, value: int) -> None:
         get_store().set("display.map_max_caches", max(0, int(value)))
+
+    @property
+    def map_tile_cache_mb(self) -> int:
+        """#1111: size cap (MB) of the map's on-disk tile cache, so viewed
+        map areas still show offline (see gui/map_profile.py). 0 turns the
+        disk cache off (memory only, as before #1111). Read when the map
+        profile is created, so a change takes effect after a restart.
+        Global (not per-database), matching map_enabled above.
+        """
+        val = get_store().get("display.map_tile_cache_mb", 200)
+        try:
+            return max(0, int(val))
+        except (TypeError, ValueError):
+            return 200
+
+    @map_tile_cache_mb.setter
+    def map_tile_cache_mb(self, value: int) -> None:
+        get_store().set("display.map_tile_cache_mb", max(0, int(value)))
+
+    @property
+    def map_base_layers(self) -> list[str]:
+        """#747: ids of the base maps switched on in Settings → Map (see
+        gui/map_layers.py). Unknown ids (a layer removed in a later
+        version) are dropped. Global, like map_enabled."""
+        from opensak.gui.map_layers import DEFAULT_ENABLED, get_layer
+        val = get_store().get("display.map_base_layers", None)
+        if not isinstance(val, list):
+            return list(DEFAULT_ENABLED)
+        return [v for v in val if isinstance(v, str) and get_layer(v) is not None]
+
+    @map_base_layers.setter
+    def map_base_layers(self, value: list[str]) -> None:
+        get_store().set("display.map_base_layers", [str(v) for v in value])
+
+    @property
+    def map_base_layer(self) -> str:
+        """#747: id of the base map last chosen in the map's layer switcher."""
+        from opensak.gui.map_layers import DEFAULT_LAYER
+        val = get_store().get("display.map_base_layer", DEFAULT_LAYER)
+        return val if isinstance(val, str) else DEFAULT_LAYER
+
+    @map_base_layer.setter
+    def map_base_layer(self, value: str) -> None:
+        get_store().set("display.map_base_layer", str(value))
+
+    @property
+    def map_api_keys(self) -> dict[str, str]:
+        """#747: the user's own API keys for keyed tile providers, by
+        provider id (map_layers.KEY_PROVIDERS). Empty keys are left out.
+
+        Not in opensak.json: kept in the OS keyring, or a private file where
+        there is none (see opensak/map_keys.py)."""
+        from opensak import map_keys
+        return map_keys.load_keys()
+
+    @map_api_keys.setter
+    def map_api_keys(self, value: dict[str, str]) -> None:
+        from opensak import map_keys
+        map_keys.save_keys(value)
+
+    @property
+    def map_cluster_radius(self) -> int:
+        """Issue #1087: Leaflet.markercluster's maxClusterRadius in pixels,
+        one of MAP_CLUSTER_RADII, used while map_clustering is on. Default
+        40, the value hardcoded before #1087. Global, like map_max_caches."""
+        val = get_store().get("display.map_cluster_radius", MAP_CLUSTER_RADIUS_DEFAULT)
+        try:
+            val = int(val)
+        except (TypeError, ValueError):
+            return MAP_CLUSTER_RADIUS_DEFAULT
+        return val if val in MAP_CLUSTER_RADII else MAP_CLUSTER_RADIUS_DEFAULT
+
+    @map_cluster_radius.setter
+    def map_cluster_radius(self, value: int) -> None:
+        get_store().set("display.map_cluster_radius", int(value))
+
+    @property
+    def map_clustering(self) -> bool:
+        """Issue #1087: whether pins are grouped into clusters — the on/off
+        button on the map. On by default, so the map looks as before."""
+        val = get_store().get("display.map_clustering", True)
+        if isinstance(val, bool):
+            return val
+        return str(val).lower() in ("true", "1", "yes")
+
+    @map_clustering.setter
+    def map_clustering(self, value: bool) -> None:
+        get_store().set("display.map_clustering", bool(value))
+
+    @property
+    def map_single_cache(self) -> bool:
+        """Issue #1328: whether the main map shows only the selected cache
+        and its own waypoints instead of the caches around it
+        (map_nearby_radius_km / map_nearby_max_caches). Switched with the
+        button on the map; off by default, so the map behaves as before."""
+        val = get_store().get("display.map_single_cache", False)
+        if isinstance(val, bool):
+            return val
+        return str(val).lower() in ("true", "1", "yes")
+
+    @map_single_cache.setter
+    def map_single_cache(self, value: bool) -> None:
+        get_store().set("display.map_single_cache", bool(value))
+
+    @property
+    def map_labels(self) -> str:
+        """Issue #1087: permanent label under each cache pin on the map —
+        one of MAP_LABEL_MODES ("off", "name", "gc_code"). Default "off",
+        so the map looks as before. Global, like map_max_caches."""
+        val = get_store().get("display.map_labels", "off")
+        return val if val in MAP_LABEL_MODES else "off"
+
+    @map_labels.setter
+    def map_labels(self, value: str) -> None:
+        get_store().set("display.map_labels", value if value in MAP_LABEL_MODES else "off")
+
+    @property
+    def map_separation_radius_km(self) -> float:
+        """Issue #1087: radius (km) of the separation circles drawn around
+        physical caches and their physical stages/finals. 0 hides the
+        circles and their on-map toggle. Default 0.161 km (0.1 mile), the
+        geocaching.com saturation distance. Global, like map_max_caches."""
+        from opensak.utils.constants import SATURATION_DISTANCE_KM
+        val = get_store().get("display.map_separation_radius_km", SATURATION_DISTANCE_KM)
+        try:
+            return max(0.0, float(val))
+        except (TypeError, ValueError):
+            return SATURATION_DISTANCE_KM
+
+    @map_separation_radius_km.setter
+    def map_separation_radius_km(self, value: float) -> None:
+        get_store().set("display.map_separation_radius_km", max(0.0, float(value)))
+
+    @property
+    def map_separation_circles(self) -> bool:
+        """Issue #1087: whether the separation circles are switched on — the
+        on/off button on the map. Off by default, so the map looks as before."""
+        val = get_store().get("display.map_separation_circles", False)
+        if isinstance(val, bool):
+            return val
+        return str(val).lower() in ("true", "1", "yes")
+
+    @map_separation_circles.setter
+    def map_separation_circles(self, value: bool) -> None:
+        get_store().set("display.map_separation_circles", bool(value))
 
     # ── Split-screen kort: nærliggende caches (issue #718) ──────────────────────
     #

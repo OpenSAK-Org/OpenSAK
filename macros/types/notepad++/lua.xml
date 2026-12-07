@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!-- Generated from src/opensak/macro/runtime.py by scripts/generate_macro_api_docs.py — do not edit by hand. -->
-<!-- OpenSAK Lua macro API, version 4. Reference: docs/macros/api.md -->
+<!-- OpenSAK Lua macro API, version 5. Reference: docs/macros/api.md -->
 <NotepadPlus>
 	<AutoComplete language="Lua">
 		<Environment ignoreCase="no" startFunc="(" stopFunc=")" paramSeparator="," terminal=";" additionalWordChar="." />
@@ -225,6 +225,7 @@
 			<Overload retVal="integer" descr="The API version of this OpenSAK build. Each function lists the version it was&#x0a;added in.&#x0a;Returns integer — The API version.">
 			</Overload>
 		</KeyWord>
+		<KeyWord name="opensak.args" />
 		<KeyWord name="opensak.attach" func="yes">
 			<Overload retVal="string" descr="Attach another OpenSAK database read-only to the SQL functions, under a schema&#x0a;name, so one opensak.sql() or sql_write() statement can read it together with&#x0a;the active database and opensak.macro_db(): `SELECT … FROM caches c JOIN&#x0a;found.caches f ON f.gc_code = c.gc_code`. Like GSAK's SQL `ATTACH`, which stays&#x0a;refused. Nothing can write to an attached database: the file is opened read-&#x0a;only, and SQL that would change it is refused. Without `schema`, the name is&#x0a;made from the database name: lower case, `_` for anything but letters and digits&#x0a;(&quot;Found 2020&quot; → `found_2020`). The schema name must be letters, digits and `_`;&#x0a;`main`, `temp`, `macro`, `companion` and names starting with `opensak_` are&#x0a;reserved. The active database cannot be attached, and neither can a database&#x0a;twice. Attaching the same database under the same name again does nothing.&#x0a;SQLite allows 10 attached databases at once, opensak.macro_db() included. The&#x0a;database is not updated to the current schema, so one last opened by an older&#x0a;OpenSAK version may lack columns; `opensak.columns(&quot;&lt;schema&gt;.caches&quot;)` shows&#x0a;what is there. Each attach prints a line in the macro output. Cannot be called&#x0a;inside opensak.transaction(). Stays attached after opensak.switch_database(),&#x0a;unless the database becomes the active one. Everything is detached when the&#x0a;macro ends. A macro started with opensak.run_macro() sees its caller's attached&#x0a;databases; what it attaches or detaches is undone when it returns. The&#x0a;database's companion database (opensak.companion()) is attached with it, read-&#x0a;only, as `&lt;schema&gt;_companion`, if it has one, and detached with it. See Several&#x0a;databases in one query.&#x0a;Returns string — The schema name.">
 				<Param name="name: string" />
@@ -365,22 +366,26 @@
 				<Param name="lon1: number" />
 				<Param name="lat2: number" />
 				<Param name="lon2: number" />
+				<Param name="[method: string]" />
 			</Overload>
 			<Overload retVal="number" descr="Initial bearing from the first point to the second.&#x0a;Returns number — Degrees, 0 = North, clockwise.">
 				<Param name="a: string" />
 				<Param name="b: string" />
+				<Param name="[method: string]" />
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.coords.distance" func="yes">
-			<Overload retVal="number" descr="Great-circle distance between two points.&#x0a;Returns number — Distance in km.">
+			<Overload retVal="number" descr="Distance between two points: along the great circle, or on the WGS-84 ellipsoid&#x0a;with `&quot;vincenty&quot;`.&#x0a;Returns number — Distance in km.">
 				<Param name="lat1: number" />
 				<Param name="lon1: number" />
 				<Param name="lat2: number" />
 				<Param name="lon2: number" />
+				<Param name="[method: string]" />
 			</Overload>
-			<Overload retVal="number" descr="Great-circle distance between two points.&#x0a;Returns number — Distance in km.">
+			<Overload retVal="number" descr="Distance between two points: along the great circle, or on the WGS-84 ellipsoid&#x0a;with `&quot;vincenty&quot;`.&#x0a;Returns number — Distance in km.">
 				<Param name="a: string" />
 				<Param name="b: string" />
+				<Param name="[method: string]" />
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.coords.format" func="yes">
@@ -438,11 +443,13 @@
 				<Param name="lon: number" />
 				<Param name="bearing: number" />
 				<Param name="km: number" />
+				<Param name="[method: string]" />
 			</Overload>
 			<Overload retVal="number, number" descr="Waypoint projection: the point a given distance away in a given direction.&#x0a;Returns number, number — Latitude and longitude of the projected point.">
 				<Param name="coords: string" />
 				<Param name="bearing: number" />
 				<Param name="km: number" />
+				<Param name="[method: string]" />
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.copy_caches" func="yes">
@@ -590,7 +597,7 @@
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.export_gpx" func="yes">
-			<Overload retVal="string?, integer?" descr="Export the caches of the active filter without a saved export setting. `path` is&#x0a;the file to write; its name may use the variables of the export dialog&#x0a;({database}, {filter}, {center}, {date}, {count}, ...), and a relative path is&#x0a;resolved against the macro file's folder. Its folder needs write permission,&#x0a;like opensak.export_file(). `rename(c)` and `description(c)` are called with&#x0a;each cache table (see Cache fields) and return the name and the waypoint&#x0a;description to write (nil keeps the default). With `target = &quot;device&quot;`, the file&#x0a;goes into the GPX or GGZ folder of the connected Garmin device instead (`path`&#x0a;is then only the file name; MTP devices are not supported yet). Nothing is&#x0a;written when no cache with coordinates is shown, or when the file exists and&#x0a;`if_exists` says skip (or ask, and the user answers No).&#x0a;Returns string?, integer? — The file written and the number of caches in it; nil&#x0a;if nothing was written.">
+			<Overload retVal="string?, integer?" descr="Export the caches of the active filter without a saved export setting. `path` is&#x0a;the file to write; its name may use the variables of the export dialog&#x0a;({database}, {filter}, {center}, {date}, {count}, ...), and a relative path is&#x0a;resolved against the macro file's folder. Its folder needs write permission,&#x0a;like opensak.export_file(). `rename(c)` and `description(c)` are called with&#x0a;each cache table (see Cache fields) and return the name and the waypoint&#x0a;description to write (nil keeps the default). With `target = &quot;device&quot;`, the file&#x0a;goes into the GPX or GGZ folder of the connected Garmin device instead (`path`&#x0a;is then only the file name; MTP devices are not supported yet). Nothing is&#x0a;written when no cache with coordinates is shown, or when the file exists and&#x0a;`if_exists` says skip (or ask, and the user answers No). The content keys&#x0a;`children`, `children_only`, `max_logs`, `my_logs_always`, `user_note_log`,&#x0a;`version`, `gsak_fields` and `max_counts` are the options of the export dialog&#x0a;(GPX/GGZ), as are its special-tag templates `name_template`, `name_max_chars`,&#x0a;`desc_template`, `desc_for_cache_name`, `remove_chars` and `first_log` (GSAK's&#x0a;tags, e.g. &quot;%drop2%con1&quot;). `first_log` may also be a function(c) returning the&#x0a;text of the extra-info first log (nil: none). `rename` and `description` win&#x0a;over the templates. `gsak_fields` is off by default with `target = &quot;device&quot;`, as&#x0a;in Send to GPS. `corrected_final_wp = true` adds a Final Location waypoint at&#x0a;the corrected coordinates of each corrected cache, whatever `children` says (not&#x0a;with `pois.child_waypoints = false`), so an app that refreshes the cache online&#x0a;keeps the solution.&#x0a;Returns string?, integer? — The file written and the number of caches in it; nil&#x0a;if nothing was written.">
 				<Param name="spec: opensak.ExportSpec" />
 			</Overload>
 		</KeyWord>
@@ -645,6 +652,10 @@
 			<Overload retVal="{name: string, country?: string}[]?, string[]?" descr="The regions of a layer (&quot;country&quot;, &quot;state&quot; or &quot;county&quot;) in the boundary data&#x0a;used by Update location and opensak.chart.map, one row per name: `{name =}`, for&#x0a;states and counties also `country`. `within` limits them to one country or a&#x0a;list. With `rows` (e.g. finds per state from opensak.stats.group) the rows are&#x0a;matched to the regions like opensak.chart.map does — the field `key` (default&#x0a;&quot;key&quot;) names the region, ignoring case, accents and punctuation — and a region&#x0a;named by rows gets the sum of their field `value` (default &quot;count&quot;); the second&#x0a;value then lists the names that match no region. With it a macro can say &quot;18 of&#x0a;26 cantons&quot;. nil if the boundary data is not installed.&#x0a;Returns {name: string, country?: string}[]?, string[]? — The regions, sorted&#x0a;(with `rows`: and the names that match none).">
 				<Param name="[layer: string]" />
 				<Param name="[options: {within?: string|string[], rows?: table[], key?: string, value?: string}]" />
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.get_clipboard" func="yes">
+			<Overload retVal="string" descr="The text on the system clipboard (GSAK's GetClipText), e.g. to try a macro on&#x0a;different texts by copying them. The clipboard may hold private text, so the&#x0a;user is asked first, once per run; if they say no, the macro stops with an&#x0a;error. A macro that reads it should declare `read-clipboard` in its&#x0a;`Permissions` header. Needs the user interface.&#x0a;Returns string — The text, &quot;&quot; if the clipboard holds no text.">
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.get_url" func="yes">
@@ -738,6 +749,29 @@
 				<Param name="fields: opensak.WaypointInsert" />
 			</Overload>
 		</KeyWord>
+		<KeyWord name="opensak.inspect" func="yes">
+			<Overload retVal="string" descr="Any value as readable text, e.g. to see what a table holds while writing a&#x0a;macro: print() only shows a table's address. The list part comes first, then the&#x0a;other keys sorted, so the same table always gives the same text. Strings are&#x0a;quoted. A table nested deeper than `depth` shows as `{...}`, a table inside&#x0a;itself as `&lt;cycle&gt;`, a function as `&lt;function&gt;`; metatables are ignored. Short&#x0a;tables stay on one line. Text longer than 1,000,000 characters is cut off and&#x0a;ends with `... (truncated)`.&#x0a;Returns string — The text.">
+				<Param name="value: any" />
+				<Param name="[options: { depth?: integer, indent?: integer }]" />
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.is_headless" func="yes">
+			<Overload retVal="boolean" descr="Whether the macro runs without a window, under `opensak run`, so it can skip its&#x0a;dialogs. False in OpenSAK and with `opensak --run-macro`.&#x0a;Returns boolean — True under `opensak run`.">
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.json" />
+		<KeyWord name="opensak.json.decode" func="yes">
+			<Overload retVal="any" descr="Turn JSON text into Lua values, e.g. what `opensak.get_url()` downloaded: an&#x0a;object becomes a table with string keys, an array a list starting at 1. Invalid&#x0a;JSON is an error. A Lua table cannot hold nil, so by default a null member is&#x0a;simply absent (it reads as nil) and a null array item leaves a gap, where `#`&#x0a;and `ipairs` are unreliable. With the option `null`, a string, number or boolean&#x0a;of your choice stands in for every null. At most 20,000,000 characters.&#x0a;Returns any — The value; nil if the text is just null.">
+				<Param name="text: string" />
+				<Param name="[options: { null?: string|number|boolean }]" />
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.json.encode" func="yes">
+			<Overload retVal="string" descr="Turn a Lua value into JSON text. Strings, numbers, booleans and nested tables&#x0a;can be encoded, following the same rules as `opensak.settings.save()`: a table&#x0a;needs string keys, or 1, 2, 3, … for an array. Functions, cyclic tables and&#x0a;infinite numbers are refused. Object keys are sorted, so the same table always&#x0a;gives the same text. An empty table becomes `[]`, or `{}` with the option `empty&#x0a;= &quot;object&quot;`. Since a table cannot hold nil, write null with the option `null`:&#x0a;every value equal to it becomes null, also the one `opensak.json.decode()` put&#x0a;in. `indent`: spaces per level for readable text.&#x0a;Returns string — The JSON text.">
+				<Param name="value: any" />
+				<Param name="[options: { null?: string|number|boolean, empty?: &quot;array&quot;|&quot;object&quot;, indent?: integer }]" />
+			</Overload>
+		</KeyWord>
 		<KeyWord name="opensak.list_dir" func="yes">
 			<Overload retVal="{name: string, path: string, dir: boolean, size: integer, modified: integer}[]" descr="The files and folders in a folder (not in its subfolders), sorted by name. A&#x0a;relative path is resolved against the macro file's folder. The folder needs read&#x0a;permission; for an unapproved one the user is asked first. `pattern` keeps the&#x0a;names that match it, ignoring case: `*` stands for any text, `?` for one&#x0a;character. At most 10,000 entries. Each entry has `name`, `path` (full path),&#x0a;`dir` (true for a folder), `size` (bytes, 0 for a folder) and `modified`&#x0a;(seconds since the epoch, like `os.time()`).&#x0a;Returns {name: string, path: string, dir: boolean, size: integer, modified:&#x0a;integer}[] — One table per entry.">
 				<Param name="folder: string" />
@@ -745,8 +779,13 @@
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.log" func="yes">
-			<Overload descr="Write a message to OpenSAK's log file and the macro output. Run with `opensak&#x0a;--run-macro`, it goes to stderr while print() goes to stdout.">
+			<Overload descr="Write a message to OpenSAK's log file and the macro output. Run with `opensak&#x0a;--run-macro`, it goes to stderr while print() goes to stdout. A table is written&#x0a;out with its contents, as `opensak.inspect()` does.">
 				<Param name="...: any" />
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.log_vars" func="yes">
+			<Overload descr="For debugging: write the variables in scope at this line to the log, one `name =&#x0a;value` line each, as `opensak.log()` does. The locals come first, in the order&#x0a;they were declared, then the arguments passed as `...`, then the upvalues&#x0a;(locals of an enclosing function that the code uses). With `globals = true` the&#x0a;globals the macro added or changed follow, sorted. Values are written as&#x0a;`opensak.inspect()` does, a table on one line. Call it from the macro's code:&#x0a;passed to `pcall()`, `coroutine.wrap()` or another library function, it raises&#x0a;an error.">
+				<Param name="[options: { depth?: integer, globals?: boolean }]" />
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.logs" func="yes">
@@ -763,6 +802,10 @@
 			<Overload retVal="integer" descr="Set, clear or swap the macro flag (field `macro_flag`) of many caches at once,&#x0a;like GSAK's MACROFLAG: the caches of the active filter, the given GC code(s), or&#x0a;`{ all = true }` for every cache of the active database. The macro flag is the&#x0a;macros' own, separate from the user flag; filter with `filter{ macro_flag = true&#x0a;}`. Needs the user's permission like opensak.update().&#x0a;Returns integer — The number of caches whose flag changed.">
 				<Param name="action: &quot;set&quot;|&quot;clear&quot;|&quot;swap&quot;" />
 				<Param name="[caches: string|string[]|{all: true}]" />
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.macro_info" func="yes">
+			<Overload retVal="opensak.MacroInfo" descr="The header of the running macro (see Macro header), so a macro can show its own&#x0a;name or version without repeating it in the code. The values are the text as&#x0a;written, e.g. version &quot;1.10&quot; stays &quot;1.10&quot;; a key the header does not set gives&#x0a;&quot;&quot;, and `name` falls back to the file name. In a macro started with&#x0a;opensak.run_macro() it is that macro's header. From the editor it is the header&#x0a;of the code as it runs, saved or not.&#x0a;Returns opensak.MacroInfo — The header values.">
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.macros_dir" func="yes">
@@ -886,17 +929,22 @@
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.set_center" func="yes">
-			<Overload retVal="{name: string, lat: number, lon: number, saved: boolean}" descr="Change the active centre point, like the centre drop-down in the toolbar (GSAK's&#x0a;Centre): a saved centre point by name, or coordinates with an optional name to&#x0a;show. Coordinates are not saved as a user location. Distance and bearing of&#x0a;every cache in the active database are recalculated and stored, so the macro&#x0a;needs permission to change the database, and it cannot be used inside&#x0a;opensak.transaction(). The centre stays when the macro ends.&#x0a;Returns {name: string, lat: number, lon: number, saved: boolean} — The new&#x0a;centre point, as opensak.center() returns it.">
+			<Overload retVal="{name: string, lat: number, lon: number, saved: boolean}" descr="Change the active centre point, like the centre drop-down in the toolbar (GSAK's&#x0a;Centre): a saved centre point by name, or coordinates with an optional name to&#x0a;show. Coordinates are not saved as a user location. Distance and bearing of&#x0a;every cache in the active database are recalculated and stored, so the macro&#x0a;needs permission to change the database, and it cannot be used inside&#x0a;opensak.transaction(). The centre stays when the macro ends; in `opensak run` it&#x0a;lasts for that run only (see Macros without a window).&#x0a;Returns {name: string, lat: number, lon: number, saved: boolean} — The new&#x0a;centre point, as opensak.center() returns it.">
 				<Param name="name: string" />
 			</Overload>
-			<Overload retVal="{name: string, lat: number, lon: number, saved: boolean}" descr="Change the active centre point, like the centre drop-down in the toolbar (GSAK's&#x0a;Centre): a saved centre point by name, or coordinates with an optional name to&#x0a;show. Coordinates are not saved as a user location. Distance and bearing of&#x0a;every cache in the active database are recalculated and stored, so the macro&#x0a;needs permission to change the database, and it cannot be used inside&#x0a;opensak.transaction(). The centre stays when the macro ends.&#x0a;Returns {name: string, lat: number, lon: number, saved: boolean} — The new&#x0a;centre point, as opensak.center() returns it.">
+			<Overload retVal="{name: string, lat: number, lon: number, saved: boolean}" descr="Change the active centre point, like the centre drop-down in the toolbar (GSAK's&#x0a;Centre): a saved centre point by name, or coordinates with an optional name to&#x0a;show. Coordinates are not saved as a user location. Distance and bearing of&#x0a;every cache in the active database are recalculated and stored, so the macro&#x0a;needs permission to change the database, and it cannot be used inside&#x0a;opensak.transaction(). The centre stays when the macro ends; in `opensak run` it&#x0a;lasts for that run only (see Macros without a window).&#x0a;Returns {name: string, lat: number, lon: number, saved: boolean} — The new&#x0a;centre point, as opensak.center() returns it.">
 				<Param name="lat: number" />
 				<Param name="lon: number" />
 				<Param name="[name: string]" />
 			</Overload>
-			<Overload retVal="{name: string, lat: number, lon: number, saved: boolean}" descr="Change the active centre point, like the centre drop-down in the toolbar (GSAK's&#x0a;Centre): a saved centre point by name, or coordinates with an optional name to&#x0a;show. Coordinates are not saved as a user location. Distance and bearing of&#x0a;every cache in the active database are recalculated and stored, so the macro&#x0a;needs permission to change the database, and it cannot be used inside&#x0a;opensak.transaction(). The centre stays when the macro ends.&#x0a;Returns {name: string, lat: number, lon: number, saved: boolean} — The new&#x0a;centre point, as opensak.center() returns it.">
+			<Overload retVal="{name: string, lat: number, lon: number, saved: boolean}" descr="Change the active centre point, like the centre drop-down in the toolbar (GSAK's&#x0a;Centre): a saved centre point by name, or coordinates with an optional name to&#x0a;show. Coordinates are not saved as a user location. Distance and bearing of&#x0a;every cache in the active database are recalculated and stored, so the macro&#x0a;needs permission to change the database, and it cannot be used inside&#x0a;opensak.transaction(). The centre stays when the macro ends; in `opensak run` it&#x0a;lasts for that run only (see Macros without a window).&#x0a;Returns {name: string, lat: number, lon: number, saved: boolean} — The new&#x0a;centre point, as opensak.center() returns it.">
 				<Param name="coords: string" />
 				<Param name="[name: string]" />
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.set_clipboard" func="yes">
+			<Overload descr="Put text on the system clipboard, replacing what is there (GSAK's Clip), e.g. to&#x0a;paste a downloaded page into a regex tester. At most 10,000,000 characters.&#x0a;Needs the user interface.">
+				<Param name="text: string" />
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.set_companion_table" func="yes">
@@ -927,6 +975,10 @@
 		<KeyWord name="opensak.settings.save" func="yes">
 			<Overload descr="Save settings for the next run of this macro, replacing the saved ones. Strings,&#x0a;numbers, booleans and nested tables can be saved; a table needs string keys, or&#x0a;1, 2, 3, … for a list. Functions and cyclic tables are refused, and the settings&#x0a;may take up at most 1 MB.">
 				<Param name="settings: table" />
+			</Overload>
+		</KeyWord>
+		<KeyWord name="opensak.shift_key" func="yes">
+			<Overload retVal="boolean" descr="Whether Shift was held when the user started the macro (GSAK's `$_ShiftKey`),&#x0a;e.g. to show the macro's options only then and otherwise run unattended with the&#x0a;saved ones (`opensak.settings`). Read when the macro is started — with Run in&#x0a;the Macro manager, the macro's shortcut, or Run (F5 or Shift+F5) in the editor —&#x0a;so Shift can be let go at once. Always false in a macro started with&#x0a;`opensak.run_macro()`, `opensak --run-macro` or `opensak run`, and for a macro&#x0a;whose own shortcut includes Shift. See the example `quick_filter.lua`.&#x0a;Returns boolean — true if Shift was held.">
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.sleep" func="yes">
@@ -1130,7 +1182,7 @@
 			</Overload>
 		</KeyWord>
 		<KeyWord name="opensak.update" func="yes">
-			<Overload retVal="boolean" descr="Change fields of a cache in the active database. The keys are cache field names&#x0a;(see Changing caches); only the given fields change. `false` clears a field that&#x0a;is not a boolean. Fields OpenSAK maintains itself, such as `code`, `distance` or&#x0a;`log_count`, cannot be written. Locked caches can be changed too: the lock only&#x0a;protects from imports. `custom` changes custom fields: a table of field name →&#x0a;value (see Custom fields). Before a macro's first change, OpenSAK asks the user&#x0a;to allow that macro (see Changing caches). To change many caches, run the loop&#x0a;inside opensak.transaction(): much faster, and undone completely on an error.&#x0a;Returns boolean — false if the cache is not in the database.">
+			<Overload retVal="boolean" descr="Change fields of a cache in the active database. The keys are cache field names&#x0a;(see Changing caches); only the given fields change. `false` clears a field that&#x0a;is not a boolean. Fields OpenSAK maintains itself, such as `code`, `distance` or&#x0a;`log_count`, cannot be written. Locked caches can be changed too: the lock only&#x0a;protects from imports. `custom` changes custom fields: a table of field name →&#x0a;value (see Custom fields). `description` changes the listing description: a&#x0a;table like the one `opensak.description()` returns, where keys left out stay,&#x0a;`html` applies to both texts and `false` clears it all. An import replaces the&#x0a;description and `changed_date` unless the cache is locked. Before a macro's&#x0a;first change, OpenSAK asks the user to allow that macro (see Changing caches).&#x0a;To change many caches, run the loop inside opensak.transaction(): much faster,&#x0a;and undone completely on an error.&#x0a;Returns boolean — false if the cache is not in the database.">
 				<Param name="code: string" />
 				<Param name="fields: opensak.CacheUpdate" />
 			</Overload>

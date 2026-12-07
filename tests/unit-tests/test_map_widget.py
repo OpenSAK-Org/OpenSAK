@@ -8,7 +8,9 @@ import pytest
 pytest.importorskip("pytestqt")
 
 from opensak.gui import map_widget as mw_mod
-from opensak.gui.map_widget import MapBridge, MapWidget, TileInterceptor, _cache_pin_html
+from opensak.gui import map_profile
+from opensak.gui.map_profile import TileInterceptor
+from opensak.gui.map_widget import MapBridge, MapWidget, _cache_pin_html
 
 
 # ── fakes / helpers ───────────────────────────────────────────────────────────
@@ -43,7 +45,14 @@ def _cache(**kw):
 
 @pytest.fixture
 def fake_settings(monkeypatch):
-    s = SimpleNamespace(home_lat=55.0, home_lon=12.0, active_home_name="Home")
+    s = SimpleNamespace(home_lat=55.0, home_lon=12.0, active_home_name="Home",
+                        map_tile_cache_mb=200,
+                        map_clustering=True, map_cluster_radius=40,
+                        map_single_cache=False,
+                        map_labels="off",
+                        map_separation_radius_km=0.161, map_separation_circles=False,
+                        map_base_layers=["osm"], map_base_layer="osm",
+                        map_api_keys={})
     monkeypatch.setattr("opensak.gui.settings.get_settings", lambda: s)
     return s
 
@@ -260,8 +269,10 @@ class TestLoadCachesJsBulkLoading:
     def test_marker_cluster_groups_use_chunked_loading(self):
         # Both the module-level initial group and the one recreated inside
         # loadCaches() need chunkedLoading, since loadCaches() always
-        # replaces the group before the bulk addLayers() call.
-        assert mw_mod.MAP_HTML.count("chunkedLoading: true") == 2
+        # replaces the group before the bulk addLayers() call. Every group
+        # is built by makeClusterGroup() (#1087), which sets it.
+        assert mw_mod.MAP_HTML.count("chunkedLoading: true") == 1
+        assert mw_mod.MAP_HTML.count("clusterGroup = makeClusterGroup(") == 3
 
     def test_pan_fit_bounds_deferred_to_chunk_completion(self):
         # The post-load pan/fitBounds step must run from chunkProgress once
@@ -440,6 +451,16 @@ class TestLifecycle:
         assert w._ready is False
         assert w._page.html is not None
 
+    def test_reload_map_applies_display_settings(self, w, fake_settings):
+        # #1087: Settings → OK reloads the map, which must pick up the
+        # clustering/label settings changed in the dialog.
+        w._page = FakePage()
+        fake_settings.map_cluster_radius = 80
+        fake_settings.map_labels = "gc_code"
+        w.reload_map()
+        assert "options.maxClusterRadius = 80;" in w._page.html
+        assert "if (\"gc_code\" === 'off') return;" in w._page.html
+
     def test_set_pending_refresh(self, w):
         cb = lambda: None
         w.set_pending_refresh(cb)
@@ -457,8 +478,16 @@ class TestProductionSetup:
                 self._p = p
 
         class FakeProfile:
-            def setUrlRequestInterceptor(self, i):
-                self.i = i
+            # Records every setter map_profile calls on it.
+            def __init__(self, name=""):
+                self.name = name
+                self.calls: dict = {}
+
+            def __getattr__(self, attr):
+                return lambda *a: self.calls.__setitem__(attr, a)
+
+            def installUrlSchemeHandler(self, scheme, handler):
+                self.handlers = {scheme: handler}
 
         class FakeProdPage:
             def __init__(self, profile=None):
@@ -483,12 +512,22 @@ class TestProductionSetup:
         monkeypatch.setattr(mw_mod, "QWebEnginePage", FakeProdPage)
         monkeypatch.setattr(mw_mod, "QWebEngineView", FakeView)
         monkeypatch.setattr(mw_mod, "QWebChannel", FakeChannel)
+        monkeypatch.setattr(map_profile, "_profile", None)
+        monkeypatch.setattr(map_profile, "_users", 0)
 
         w = MapWidget()
         qtbot.addWidget(w)
         assert w._page is not None
         assert isinstance(w._view, FakeView)
         assert w._page.html is not None  # setHtml was called
+        # #1111: the shared, persistent map profile
+        assert isinstance(w._profile, FakeProfile)
+        assert w._profile.name == map_profile.STORAGE_NAME
+        assert map_profile._users == 1
+        # Bundled Leaflet assets are served via opensak:// (#1111)
+        # ... installed once, on the shared map profile
+        assert map_profile._asset_handler is not None
+        assert w._profile.handlers == {b"opensak": map_profile._asset_handler}
 
 
 class TestCleanup:
@@ -498,16 +537,17 @@ class TestCleanup:
         w._cleanup_webengine()  # page None → early return
         assert w._cleaned is False
 
-    def test_cleanup_deletes_page_then_profile(self, qtbot):
+    def test_cleanup_deletes_page_then_releases_profile(self, qtbot, monkeypatch):
         w = MapWidget()
         qtbot.addWidget(w)
         order = []
         w._page = SimpleNamespace(deleteLater=lambda: order.append("page"))
-        w._profile = SimpleNamespace(deleteLater=lambda: order.append("profile"))
+        w._profile = SimpleNamespace()
         w._view = SimpleNamespace(setPage=lambda p: order.append(("setPage", p)))
+        monkeypatch.setattr(map_profile, "release", lambda: order.append("release"))
         w._cleanup_webengine()
         assert w._cleaned is True
-        assert order == [("setPage", None), "page", "profile"]
+        assert order == [("setPage", None), "page", "release"]
 
     def test_cleanup_idempotent(self, qtbot):
         w = MapWidget()
@@ -771,3 +811,368 @@ class TestTooltipEscaping:
     def test_token_names_inside_translation_are_not_rewritten(self, monkeypatch):
         html = self._render(monkeypatch, "HINT_TEXT_COLOR INIT_LAT")
         assert '"HINT_TEXT_COLOR INIT_LAT"' in html
+
+
+# ── Clustering and labels (issue #1087) ───────────────────────────────────────
+
+class TestDisplayOptions:
+    def _fn_body(self, fn_name: str) -> str:
+        start = mw_mod.MAP_HTML.index(f"function {fn_name}")
+        end = mw_mod.MAP_HTML.index("\n}", start)
+        return mw_mod.MAP_HTML[start:end]
+
+    def test_one_cluster_group_builder(self):
+        # Every construction goes through makeClusterGroup(), so they can't
+        # drift apart — and nothing hardcodes the radius any more.
+        assert mw_mod.MAP_HTML.count("L.markerClusterGroup(") == 1
+        assert mw_mod.MAP_HTML.count("clusterGroup = makeClusterGroup(") == 3
+        assert "maxClusterRadius: 40" not in mw_mod.MAP_HTML
+
+    def test_default_render_keeps_radius_40_and_no_labels(self):
+        html = MapWidget._render_map_html(55.0, 12.0)
+        assert "var clusteringOn = true;" in html
+        assert "options.maxClusterRadius = 40;" in html
+        assert "if (\"off\" === 'off') return;" in html
+        assert "MAP_CLUSTER" not in html
+        assert "MAP_TIP_CLUSTERING" not in html
+        assert "MAP_LABEL_MODE" not in html
+
+    def test_cluster_off_disables_clustering(self):
+        html = MapWidget._render_map_html(55.0, 12.0, clustering=False)
+        assert "var clusteringOn = false;" in html
+        assert "options.disableClusteringAtZoom = 0;" in self._fn_body("makeClusterGroup")
+
+    def test_set_clustering_regroups_loaded_markers(self):
+        # The map button regroups in place: same markers, new group, no
+        # reload and no refit (no chunkProgress → no afterCachesLoaded).
+        body = self._fn_body("setClustering")
+        assert "clusteringOn = !!on;" in body
+        assert "clusterGroup = makeClusterGroup();" in body
+        assert "clusterGroup.addLayers(layers)" in body
+        assert body.index("clusteringOn = !!on;") < body.index("makeClusterGroup()")
+
+    def test_clustering_button_on_every_map(self):
+        # Not behind MAP_ACTIONS_ENABLED: the trip/draw dialogs get it too.
+        assert "\nnew L.Control.Clustering().addTo(map);" in mw_mod.MAP_HTML
+        assert "bridge.on_clustering_toggled(clusteringOn)" in mw_mod.MAP_HTML
+
+    def test_clustering_tooltip_is_a_js_literal(self, monkeypatch):
+        monkeypatch.setattr(mw_mod, "tr", lambda key, *a, **kw: 'It\'s "on"')
+        html = MapWidget._render_map_html(55.0, 12.0)
+        line = next(l for l in html.splitlines() if " btn.title = " in l)
+        assert json.loads(line.split("btn.title = ", 1)[1].rstrip().rstrip(";")) == 'It\'s "on"'
+
+    def test_label_mode_is_a_js_literal(self):
+        html = MapWidget._render_map_html(55.0, 12.0, label_mode="name")
+        assert "var text = \"name\" === 'gc_code' ? c.gc_code : c.name;" in html
+
+    def test_label_text_is_escaped(self):
+        # Names come from cache owners — never raw HTML in a tooltip.
+        assert "bindTooltip(escapeHtml(text)" in self._fn_body("bindCacheLabel")
+
+    def test_labels_bound_on_both_marker_paths(self):
+        for fn in ("loadCaches", "updateCacheMarker"):
+            assert "bindCacheLabel(marker, c);" in self._fn_body(fn)
+
+    def test_html_options_read_settings(self, qtbot, fake_settings):
+        fake_settings.map_clustering = False
+        fake_settings.map_cluster_radius = 80
+        fake_settings.map_labels = "name"
+        w = MapWidget()
+        qtbot.addWidget(w)
+        opts = w._html_options()
+        assert opts["clustering"] is False
+        assert opts["cluster_radius"] == 80
+        assert opts["label_mode"] == "name"
+
+    def test_clustering_toggle_is_remembered(self, qtbot, fake_settings):
+        w = MapWidget()
+        qtbot.addWidget(w)
+        w._bridge.on_clustering_toggled(False)
+        assert fake_settings.map_clustering is False
+        w._bridge.on_clustering_toggled(True)
+        assert fake_settings.map_clustering is True
+
+
+# ── Selected cache only (issue #1328) ─────────────────────────────────────────
+#
+# The main map's button switches between the caches around the selected
+# cache (#718, the default) and only the selected cache with its own
+# waypoints. The page only keeps the button state; Python saves it and the
+# main window redraws the selection.
+
+def _wp(prefix, lat, lon, wp_type="Parking Area", name="P"):
+    return SimpleNamespace(prefix=prefix, latitude=lat, longitude=lon,
+                           wp_type=wp_type, name=name)
+
+
+class TestSingleCacheButton:
+    def _fn_body(self, fn_name: str) -> str:
+        start = mw_mod.MAP_HTML.index(f"function {fn_name}")
+        end = mw_mod.MAP_HTML.index("\n}", start)
+        return mw_mod.MAP_HTML[start:end]
+
+    @pytest.fixture
+    def w(self, qtbot, fake_settings):
+        widget = MapWidget(single_cache_button=True)
+        qtbot.addWidget(widget)
+        widget._ready = True
+        widget._page = FakePage()
+        return widget
+
+    def test_no_button_by_default(self):
+        # Trip and draw dialogs never show a selection.
+        html = MapWidget._render_map_html(55.0, 12.0)
+        assert "if (false) {\n    new L.Control.SingleCache().addTo(map);" in html
+        assert "var singleCacheOn = false;" in html
+        assert "MAP_SINGLE_CACHE" not in html
+        assert "MAP_TIP_SINGLE_CACHE" not in html
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_button_state_rendered(self, on):
+        html = MapWidget._render_map_html(55.0, 12.0, single_cache_button=True,
+                                          single_cache=on)
+        assert "if (true) {\n    new L.Control.SingleCache().addTo(map);" in html
+        assert f"var singleCacheOn = {'true' if on else 'false'};" in html
+
+    def test_tooltip_is_a_js_literal(self, monkeypatch):
+        monkeypatch.setattr(mw_mod, "tr", lambda key, *a, **kw: 'It\'s "on"')
+        html = MapWidget._render_map_html(55.0, 12.0, single_cache_button=True)
+        control = html[html.index("L.Control.SingleCache = "):]
+        line = next(l for l in control.splitlines() if " btn.title = " in l)
+        assert json.loads(line.split("btn.title = ", 1)[1].rstrip().rstrip(";")) == 'It\'s "on"'
+
+    def test_main_window_options(self, qtbot, fake_settings):
+        fake_settings.map_single_cache = True
+        w = MapWidget(single_cache_button=True)
+        qtbot.addWidget(w)
+        opts = w._html_options()
+        assert opts["single_cache_button"] is True
+        assert opts["single_cache"] is True
+
+    def test_other_maps_have_no_button(self, qtbot, fake_settings):
+        fake_settings.map_single_cache = True
+        w = MapWidget()
+        qtbot.addWidget(w)
+        opts = w._html_options()
+        assert opts["single_cache_button"] is False
+        assert opts["single_cache"] is False
+
+    def test_toggle_is_remembered_and_signalled(self, qtbot, fake_settings):
+        w = MapWidget(single_cache_button=True)
+        qtbot.addWidget(w)
+        with qtbot.waitSignal(w.single_cache_toggled) as blocker:
+            w._bridge.on_single_cache_toggled(True)
+        assert blocker.args == [True]
+        assert fake_settings.map_single_cache is True
+        w._bridge.on_single_cache_toggled(False)
+        assert fake_settings.map_single_cache is False
+
+    def test_shows_only_the_cache_and_its_waypoints(self, w):
+        cache = _cache(gc_code="GCSEL", waypoints=[
+            _wp("PK", 55.01, 12.01), _wp("FN", None, None)])
+        w.show_single_cache(cache)
+        js = next(j for j in w._page.js if j.startswith("showSingleCache("))
+        args = json.loads("[" + js[len("showSingleCache("):-1] + "]")
+        markers, gc_code, wps = args
+        assert [m["gc_code"] for m in markers] == ["GCSEL"]
+        assert gc_code == "GCSEL"
+        # Waypoints without coordinates never reach the map.
+        assert [wp["prefix"] for wp in wps] == ["PK"]
+        assert w._shown_caches == [cache]
+        assert not any("loadNearbyCaches" in j for j in w._page.js)
+
+    def test_cache_without_waypoints(self, w):
+        w.show_single_cache(_cache(gc_code="GCSEL"))
+        js = next(j for j in w._page.js if j.startswith("showSingleCache("))
+        assert js.endswith(", [])")
+
+    def test_not_ready_does_nothing(self, qtbot, fake_settings):
+        w = MapWidget(single_cache_button=True)
+        qtbot.addWidget(w)
+        w._page = FakePage()
+        w.show_single_cache(_cache())
+        assert w._page.js == []
+
+    def test_waypoints_stay_when_waypoints_tab_is_left(self, w):
+        w.show_single_cache(_cache(waypoints=[_wp("PK", 55.01, 12.01)]))
+        w._page.js.clear()
+        w.clear_waypoint_markers()
+        assert w._page.js == []
+
+    def test_other_caches_take_the_waypoints_away(self, w):
+        w.show_single_cache(_cache(waypoints=[_wp("PK", 55.01, 12.01)]))
+        w._page.js.clear()
+        w.show_nearby_for_selection(_cache(gc_code="GCN"), [_cache(gc_code="GCN")], 2.0, "")
+        assert w._page.js[0] == "clearWaypointMarkers()"
+        w._page.js.clear()
+        w.load_caches([_cache()])
+        assert "clearWaypointMarkers()" not in w._page.js   # already gone
+
+    def test_waypoints_tab_keeps_its_markers(self, w):
+        # The Waypoints tab is open: leaving the single cache view must not
+        # remove the waypoint markers the tab shows.
+        w.show_waypoint_markers("[]")
+        w.show_single_cache(_cache(waypoints=[_wp("PK", 55.01, 12.01)]))
+        w._page.js.clear()
+        w.load_caches([_cache()])
+        assert "clearWaypointMarkers()" not in w._page.js
+        w.clear_waypoint_markers()
+        assert "clearWaypointMarkers()" in w._page.js
+
+    def test_js_waypoints_before_the_cache(self):
+        # The cache marker may be added (and the view fitted) synchronously,
+        # so the waypoints must already be on the map by then.
+        body = self._fn_body("showSingleCache")
+        assert body.index("showWaypointMarkers(wps, true)") < body.index("loadCaches(caches, gcCode)")
+        assert "!noFit" in self._fn_body("showWaypointMarkers")
+
+    def test_js_fits_cache_and_waypoints(self):
+        body = self._fn_body("afterCachesLoaded")
+        assert "showFocusedCache(focus)" in body
+        assert body.index("showFocusedCache(focus)") < body.index("fitBounds")
+        # Consumed once, so the next plain loadCaches() fits all again.
+        assert "focusAfterLoad = null;" in body
+        assert "focusAfterLoad = focusGcCode || null;" in self._fn_body("loadCaches")
+        focused = self._fn_body("showFocusedCache")
+        assert "waypointMarkers.concat([marker])" in focused
+        assert "panToCache(gcCode)" in focused
+
+
+# ── Separation circles (issue #1087) ──────────────────────────────────────────
+
+class _NullSession:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fail_query(*args, **kwargs):
+    raise AssertionError("physical_waypoint_coords() should not run here")
+
+
+class TestSeparationCircles:
+    @pytest.fixture
+    def w(self, qtbot, fake_settings):
+        widget = MapWidget()
+        qtbot.addWidget(widget)
+        widget._ready = True
+        widget._page = FakePage()
+        return widget
+
+    def _sent_points(self, w):
+        prefix = "setSeparationWaypoints("
+        return [json.loads(j[len(prefix):-1]) for j in w._page.js if j.startswith(prefix)]
+
+    def test_marker_data_flags_physical_types(self, w):
+        data = w._build_marker_data([
+            _cache(gc_code="GCTRAD", cache_type="Traditional Cache"),
+            _cache(gc_code="GCMYST", cache_type="Unknown Cache"),
+            _cache(gc_code="GCVIRT", cache_type="Virtual Cache"),
+            _cache(gc_code="GCEVNT", cache_type="Event Cache"),
+            _cache(gc_code="GCEART", cache_type="Earthcache"),
+        ])
+        assert {d["gc_code"]: d["physical"] for d in data} == {
+            "GCTRAD": True, "GCMYST": True,
+            "GCVIRT": False, "GCEVNT": False, "GCEART": False,
+        }
+
+    def test_update_cache_flags_physical(self, w):
+        w.update_cache(_cache(cache_type="Multi-cache"))
+        prefix = "updateCacheMarker("
+        js = next(j for j in w._page.js if j.startswith(prefix))
+        assert json.loads(js[len(prefix):-1])["physical"] is True
+
+    def test_config_sent_when_map_is_ready(self, qtbot, fake_settings):
+        fake_settings.map_separation_circles = True
+        widget = MapWidget()
+        qtbot.addWidget(widget)
+        widget._page = FakePage()
+        widget._on_leaflet_ready(True)
+        assert "setSeparationConfig(0.161, true)" in widget._page.js
+
+    def test_no_waypoint_query_while_circles_off(self, w, monkeypatch):
+        monkeypatch.setattr("opensak.filters.engine.physical_waypoint_coords", _fail_query)
+        w._do_load_caches([_cache(id=1)])
+        assert self._sent_points(w) == []
+
+    def test_no_waypoint_query_at_radius_zero(self, w, fake_settings, monkeypatch):
+        fake_settings.map_separation_circles = True
+        fake_settings.map_separation_radius_km = 0.0
+        monkeypatch.setattr("opensak.filters.engine.physical_waypoint_coords", _fail_query)
+        w._do_load_caches([_cache(id=1)])
+        assert self._sent_points(w) == []
+
+    def test_toggle_saves_setting_and_sends_waypoints(self, w, fake_settings, tmp_db):
+        from opensak.db.database import get_session
+        from opensak.db.models import Cache, Waypoint
+        with get_session() as s:
+            phys = Cache(gc_code="GCSEP1", name="Multi", cache_type="Multi-cache",
+                         latitude=55.0, longitude=12.0)
+            virt = Cache(gc_code="GCSEP2", name="Virtual", cache_type="Virtual Cache",
+                         latitude=55.1, longitude=12.1)
+            s.add_all([phys, virt])
+            s.flush()
+            s.add_all([
+                Waypoint(cache_id=phys.id, prefix="S1", wp_type="Physical Stage",
+                         latitude=55.01, longitude=12.01),
+                Waypoint(cache_id=phys.id, prefix="FN", wp_type="Final Location",
+                         latitude=55.02, longitude=12.02),
+                Waypoint(cache_id=phys.id, prefix="PK", wp_type="Parking Area",
+                         latitude=55.03, longitude=12.03),
+                Waypoint(cache_id=phys.id, prefix="S2", wp_type="Physical Stage",
+                         latitude=None, longitude=None),
+                Waypoint(cache_id=virt.id, prefix="FN", wp_type="Final Location",
+                         latitude=55.11, longitude=12.11),
+            ])
+            phys_id, virt_id = phys.id, virt.id
+        w._do_load_caches([
+            _cache(id=phys_id, gc_code="GCSEP1", cache_type="Multi-cache"),
+            _cache(id=virt_id, gc_code="GCSEP2", cache_type="Virtual Cache"),
+        ])
+        assert self._sent_points(w) == []   # circles still off
+
+        w._bridge.on_separation_toggled(True)
+        assert fake_settings.map_separation_circles is True
+        points = sorted(tuple(p) for p in self._sent_points(w)[-1])
+        assert points == [(55.01, 12.01), (55.02, 12.02)]
+
+    def test_toggle_off_saves_setting_without_query(self, w, fake_settings, monkeypatch):
+        fake_settings.map_separation_circles = True
+        monkeypatch.setattr("opensak.filters.engine.physical_waypoint_coords", _fail_query)
+        w._bridge.on_separation_toggled(False)
+        assert fake_settings.map_separation_circles is False
+
+    def test_nearby_view_sends_its_own_waypoints(self, w, fake_settings, monkeypatch):
+        fake_settings.map_separation_circles = True
+        seen = []
+
+        def coords(session, ids):
+            seen.append(ids)
+            return [(51.0, 0.0)]
+        monkeypatch.setattr("opensak.filters.engine.physical_waypoint_coords", coords)
+        monkeypatch.setattr("opensak.db.database.get_session", _NullSession)
+        selected = _cache(id=7, gc_code="GCSEL")
+        w.show_nearby_for_selection(selected, [selected, _cache(id=8, gc_code="GCN")], 2.0, "")
+        assert seen == [[7, 8]]
+        assert self._sent_points(w) == [[[51.0, 0.0]]]
+
+    def test_js_draws_only_physical_markers_from_min_zoom(self):
+        html = mw_mod.MAP_HTML
+        assert "marker._physical = c.physical;" in html
+        assert "var SEPARATION_MIN_ZOOM = 13;" in html
+        assert "map.getZoom() < SEPARATION_MIN_ZOOM" in html
+        assert "map.on('moveend', drawSeparationCircles);" in html
+
+    def test_js_load_caches_resets_waypoints(self):
+        start = mw_mod.MAP_HTML.index("function loadCaches")
+        end = mw_mod.MAP_HTML.index("\nfunction afterCachesLoaded", start)
+        body = mw_mod.MAP_HTML[start:end]
+        assert "separationWaypoints = [];" in body
+        assert "drawSeparationCircles();" in body
+
+    def test_tooltip_token_is_replaced(self):
+        html = MapWidget._render_map_html(55.0, 12.0)
+        assert "MAP_TIP_SEPARATION" not in html

@@ -24,12 +24,20 @@ _DEFAULTS: dict[str, str] = {
     "delete_cache":      "Delete",
     "refresh":           "F5",
     "filter":            "Ctrl+F",
+    "clear_filter":      "Escape",
     "settings":          "Ctrl+,",
     "gps_export":        "Ctrl+G",
     "trip_planner":      "Ctrl+T",
     "coord_converter":   "Ctrl+K",
     "projection":        "Ctrl+P",
+    "maximize_map":      "F11",
+    "popout_map":        "Ctrl+Shift+M",
     "autofit_columns":   "Ctrl+Alt+W",
+    # Issue #1314: GSAK's keys for the user flags.
+    "show_flagged":      "F8",
+    "flag_filtered":     "Shift+F6",
+    "unflag_filtered":   "Shift+F7",
+    "clear_flags":       "F7",
 }
 
 

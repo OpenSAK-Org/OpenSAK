@@ -1,6 +1,6 @@
 # OpenSAK Roadmap
 
-*Last updated: 29 October 2026 (1.22.0: Macro & Scripting Support and Full GSAK Field Compatibility done)*
+*Last updated: 7 December 2026 (1.23.0)*
 
 *This reflects the current priority order for planned work. It's a living
 document and will be updated as things progress — not a fixed release schedule
@@ -33,8 +33,10 @@ The plan, in steps:
   same format as contributions, filling in regions the shared data doesn't
   cover (#777).
 
-*Status: planned (#968). The first fix (#781) is targeted for an upcoming
-release; contributions from the community are very welcome.*
+*Status: planned (#968). Since 1.23.0 a cache near a border no longer gets a
+state or county from the neighbouring country (#1379). The first fix (#781)
+is targeted for an upcoming release; contributions from the community are
+very welcome.*
 
 ### 2. Welcome Wizard Enhancements
 Expand the first-run Welcome Wizard. Candidates to evaluate: language selection,
@@ -60,6 +62,9 @@ translation or the saved original.
 Give users control over toolbar/menu layout: icons-only mode, add/remove items,
 additional pulldown menus, and automatic adaptation of the number of visible menu
 items to the window size.
+
+*Status: a first step is in 1.23.0 — a Macros toolbar with a button for
+each macro you choose (#1271).*
 
 ### 6. User Preferences & Theming
 Add a user-facing settings/configuration system covering things like font size,

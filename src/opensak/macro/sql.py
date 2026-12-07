@@ -90,6 +90,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from opensak.db import companion as companion_db
 from opensak.db.companion import COMPANION_SCHEMA
+from opensak.db.sql_functions import register_geo_functions
 
 # Per statement (and per fetched chunk of opensak.sql_each()).
 QUERY_TIMEOUT_S = 60.0
@@ -99,6 +100,12 @@ MAX_ROWS = 100_000
 FETCH_SIZE = 500
 # SQLite VM instructions between two timeout checks.
 _PROGRESS_STEPS = 10_000
+
+# Called by the progress handler as well, every _PROGRESS_STEPS VM
+# instructions while a statement runs (#1398): the macro runs on the GUI
+# thread, so this is where a long statement can keep the windows alive.
+# True stops the statement (the macro was cancelled).
+Tick = Callable[[], bool]
 
 # PRAGMAs that only read, whatever their argument (a table or index name).
 _READ_PRAGMAS = frozenset({
@@ -386,6 +393,7 @@ def connect_read_only(db_path: Path) -> sqlite3.Connection:
     except sqlite3.Error:
         conn.close()
         raise
+    register_geo_functions(conn)
     return conn
 
 
@@ -453,6 +461,7 @@ class ReadOnlyDatabase:
         self, db_path: Path, timeout_s: float = QUERY_TIMEOUT_S,
         connection: Optional[sqlite3.Connection] = None,
         companion: Optional[CompanionAccess] = None,
+        tick: Optional[Tick] = None,
     ):
         self._db_path = Path(db_path)
         self._timeout_s = timeout_s
@@ -461,6 +470,8 @@ class ReadOnlyDatabase:
         self._companion = companion
         self._authorizer: Any = None
         self._deadline = 0.0
+        self._tick = tick
+        self._stopped = False       # the last statement was stopped by tick
 
     def _connection(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -485,10 +496,14 @@ class ReadOnlyDatabase:
         return self._conn
 
     def _check_deadline(self) -> int:
+        if self._tick is not None and self._tick():
+            self._stopped = True
+            return 1
         return 1 if time.monotonic() > self._deadline else 0
 
     def _start_clock(self) -> None:
         self._deadline = time.monotonic() + self._timeout_s
+        self._stopped = False
         if self._borrowed is not None:
             self._borrowed.set_progress_handler(self._check_deadline, _PROGRESS_STEPS)
 
@@ -500,6 +515,8 @@ class ReadOnlyDatabase:
 
     def _error(self, exc: sqlite3.Error) -> SqlError:
         if isinstance(exc, sqlite3.OperationalError) and "interrupted" in str(exc):
+            if self._stopped:
+                return SqlError("SQL query stopped: the macro was cancelled")
             return SqlError(f"SQL query aborted: took longer than {self._timeout_s:g} s")
         read_only = _read_only_macro_db(self._conn, exc)
         if read_only is not None:
@@ -765,6 +782,7 @@ class WritableDatabase:
         self, db_path: Path, timeout_s: float = QUERY_TIMEOUT_S,
         companion_owner: Callable[[], Optional[str]] = lambda: None,
         companion_owner_name: Callable[[], str] = lambda: "",
+        tick: Optional[Tick] = None,
     ):
         self._db_path = Path(db_path)
         self._timeout_s = timeout_s
@@ -772,6 +790,8 @@ class WritableDatabase:
         self._conn: Optional[sqlite3.Connection] = None
         self._authorizer: Any = None
         self._deadline = 0.0
+        self._tick = tick
+        self._stopped = False       # the last statement was stopped by tick
         # opensak.transaction(): SQLAlchemy's view of this connection and
         # its transaction, and the nesting depth (> 1: SAVEPOINTs).
         self._sa_engine: Any = None
@@ -993,6 +1013,7 @@ class WritableDatabase:
                 )
                 conn.execute("PRAGMA foreign_keys = ON")
                 conn.execute("PRAGMA recursive_triggers = ON")
+                register_geo_functions(conn)
                 self._authorizer = _write_authorizer(_main_names(conn), self._companion)
                 self._create_triggers(conn)
             except sqlite3.Error as exc:
@@ -1041,6 +1062,18 @@ class WritableDatabase:
             "AFTER UPDATE OF latitude, longitude ON main.caches "
             f"BEGIN INSERT OR IGNORE INTO {_TOUCHED} VALUES (NEW.id, 'coords'); END"
         )
+        # #1307: distance is measured to the corrected coordinates when set,
+        # so writing (or removing) them moves it as well.
+        for name, when, row in (
+            ("notes_coords_update",
+             "AFTER UPDATE OF corrected_lat, corrected_lon, is_corrected", "NEW"),
+            ("notes_coords_insert", "AFTER INSERT", "NEW"),
+            ("notes_coords_delete", "AFTER DELETE", "OLD"),
+        ):
+            conn.execute(
+                f"CREATE TEMP TRIGGER {_RESERVED_PREFIX}{name} {when} ON main.user_notes "
+                f"BEGIN INSERT OR IGNORE INTO {_TOUCHED} VALUES ({row}.cache_id, 'coords'); END"
+            )
         conn.execute(
             f"CREATE TEMP TRIGGER {_RESERVED_PREFIX}caches_owner "
             "AFTER UPDATE OF owner_id, owner_name ON main.caches "
@@ -1048,10 +1081,15 @@ class WritableDatabase:
         )
 
     def _check_deadline(self) -> int:
+        if self._tick is not None and self._tick():
+            self._stopped = True
+            return 1
         return 1 if time.monotonic() > self._deadline else 0
 
     def _error(self, exc: sqlite3.Error) -> SqlError:
         if isinstance(exc, sqlite3.OperationalError) and "interrupted" in str(exc):
+            if self._stopped:
+                return SqlError("SQL statement stopped: the macro was cancelled")
             return SqlError(f"SQL statement aborted: took longer than {self._timeout_s:g} s")
         read_only = _read_only_macro_db(self._conn, exc)
         if read_only is not None:
@@ -1217,7 +1255,7 @@ class WritableDatabase:
         if self._reader is None:
             self._reader = ReadOnlyDatabase(
                 self._db_path, self._timeout_s, connection=self._connection(),
-                companion=self._companion,
+                companion=self._companion, tick=self._tick,
             )
         return self._reader
 
@@ -1258,6 +1296,7 @@ class WritableDatabase:
             if self._companion.attached:
                 self._companion.load(conn)
             self._deadline = time.monotonic() + self._timeout_s
+            self._stopped = False
             conn.set_progress_handler(self._check_deadline, _PROGRESS_STEPS)
             conn.set_authorizer(self._authorizer)
             try:

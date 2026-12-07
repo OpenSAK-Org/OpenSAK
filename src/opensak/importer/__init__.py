@@ -11,20 +11,27 @@ Supports:
 
 from __future__ import annotations
 
+import logging
 import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from lxml import etree
 from sqlalchemy.orm import Session
 import tempfile
 
 from opensak.db.models import Attribute, Cache, Log, Trackable, UserNote, Waypoint
+from opensak.utils.log_dates import is_own_log, log_calendar_midnight
+from opensak.export.gpx_content import (
+    is_corrected_final_wp, is_extra_info_log, is_user_note_log, normalize_note,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
+
+logger = logging.getLogger(__name__)
 
 
 # ── XML namespace map used by Groundspeak Pocket Queries ─────────────────────
@@ -330,12 +337,70 @@ def _parse_extra_waypoints(tree) -> dict[str, list[dict]]:
     return result
 
 
+# ── GSAK fields (#1169) ───────────────────────────────────────────────────────
+
+def _gpx_creator(path: Path) -> Optional[str]:
+    """The creator attribute of a GPX file's root element, or None (#1169:
+    tells GSAK's files from OpenSAK's own, see _parse_wpt())."""
+    events = _iterparse(path, events=("start",))
+    try:
+        for _event, elem in events:
+            return elem.get("creator")
+    except Exception:
+        return None
+    finally:
+        events.close()   # closes the file now, not when collected
+    return None
+
+
+def _creator_rules(creator: Optional[str]) -> Optional[bool]:
+    """Whether a file by *creator* gets GSAK's rules (#766): True for
+    GSAK, False for OpenSAK's own export, None when the creator doesn't
+    say (no creator, or another program) and the GSAK fields decide."""
+    name = (creator or "").strip().lower()
+    if name.startswith("gsak"):
+        return True
+    if name.startswith("opensak"):
+        return False
+    return None
+
+
+# One line of gsak:CustomData: Custom_Start:<name>:Custom_Data:<value>:Custom_End.
+# The value may hold ":" (a time like 12:30) and line breaks; it ends at the
+# ":Custom_End" closing its line.
+_CUSTOM_LINE = re.compile(
+    r"Custom_Start:([^:\r\n]*):Custom_Data:(.*?):Custom_End[ \t]*(?=\r?\n|$)", re.S,
+)
+# GSAK's first CustomData line is its cCode column, the cache's GC code.
+_CUSTOM_CODE_NAME = "ccode"
+
+
+def parse_custom_data(text: Optional[str]) -> dict[str, str]:
+    """The fields of a gsak:CustomData text as {name: value} (#1169), in
+    the file's order, values as written. GSAK's cCode line is left out."""
+    result: dict[str, str] = {}
+    for match in _CUSTOM_LINE.finditer(text or ""):
+        name = match.group(1).strip()
+        if name and name.lower() != _CUSTOM_CODE_NAME:
+            result[name] = match.group(2).replace("\r\n", "\n")
+    return result
+
+
+def _gsak_flag(ext, tag: str) -> Optional[bool]:
+    """A true/false GSAK field, None when the file doesn't have it."""
+    el = ext.find(tag)
+    if el is None or not el.text or not el.text.strip():
+        return None
+    return el.text.strip().lower() == "true"
+
+
 # ── Main cache parser ─────────────────────────────────────────────────────────
 
-def _parse_wpt(wpt_el) -> Optional[dict]:
+def _parse_wpt(wpt_el, creator: Optional[str] = None) -> Optional[dict]:
     """
     Parse a single <wpt> element from a Pocket Query GPX file.
     Returns a dict of fields ready to construct/update a Cache, or None on error.
+    *creator* is the file's <gpx creator> (see _creator_rules()).
     """
     try:
         lat = float(wpt_el.get("lat"))
@@ -379,6 +444,17 @@ def _parse_wpt(wpt_el) -> Optional[dict]:
     # <groundspeak:cache> block, so previously they slipped past this check,
     # were treated as caches, and crashed downstream when gs_cache was None.
     # They should fall through to _parse_extra_wpt() as ordinary waypoints.
+    # #454: with a waypoint name template an export writes its own <name>
+    # (e.g. "%drop2%con1"); gsak:Code still holds the cache's code, so a
+    # geocache is identified by it when the file has one.
+    if type_raw.startswith("Geocache"):
+        for gsak_uri in _GSAK_NAMESPACES:
+            gsak_code = (wpt_el.findtext(f".//{{{gsak_uri}}}wptExtension/{{{gsak_uri}}}Code")
+                         or "").strip()
+            if gsak_code:
+                gc_code = gsak_code
+                break
+
     if not gc_code.startswith("GC"):
         if not type_raw.startswith("Geocache"):
             return None
@@ -488,7 +564,9 @@ def _parse_wpt(wpt_el) -> Optional[dict]:
             log_text = text_el.text.strip() if text_el is not None and text_el.text else None
             encoded  = (text_el.get("encoded", "False").lower() == "true") if text_el is not None else False
 
-            if log_type:
+            # #454: the extra-info log of an OpenSAK export is not a log —
+            # left out here, so it never counts for found or log dates.
+            if log_type and not is_extra_info_log(log_id, finder):
                 logs.append({
                     "log_id":       log_id,
                     "log_type":     log_type,
@@ -510,29 +588,37 @@ def _parse_wpt(wpt_el) -> Optional[dict]:
     # sym-is-absent guard below (which exists to protect OpenSAK's own
     # re-exports) wrongly blocks the log-based fallback.
     #
-    # OpenSAK's own export (garmin.py) only ever writes <gsak:UserNote> and
-    # <gsak:UserFound> (#1145) inside <gsak:wptExtension> — never any of
-    # GSAK's other per-cache fields. Keep both OUT of _GSAK_ONLY_TAGS, or
-    # OpenSAK's own re-exports would be taken for GSAK files. So the
-    # presence of any of those OTHER fields (already parsed
-    # a little further down for issue #269/#521/#129/#73) is a reliable
-    # fingerprint that this wpt genuinely came from GSAK itself, as opposed
-    # to OpenSAK's own re-export or a raw geocaching.com Pocket Query
-    # (neither of which ever populate them).
+    # #1169: the file's <gpx creator> says it first: "GSAK" gets GSAK's
+    # rules, "OpenSAK" OpenSAK's — OpenSAK's own export writes GSAK's full
+    # field set too now (UserFlag and the rest), so the fields alone can't
+    # tell the two apart any more.
+    #
+    # For a file whose creator doesn't say (none, or another program), the
+    # fields decide, as before: the presence of any of GSAK's per-cache
+    # fields (parsed a little further down for issue #269/#521/#129/#73)
+    # marks a wpt from GSAK, as opposed to a raw geocaching.com Pocket
+    # Query, which never has them. <gsak:UserNote> and <gsak:UserFound>
+    # (#1145) stay out of _GSAK_ONLY_TAGS: older OpenSAK exports write them.
     _GSAK_ONLY_TAGS = (
         "UserFlag", "FirstToFind", "UserSort", "IsPremium",
         "UserData", "User2", "User3", "User4", "FavPoints", "County",
         "LatN", "LongE", "LatBeforeCorrect", "LonBeforeCorrect",
     )
-    is_gsak_source = False
-    for gsak_uri in _GSAK_NAMESPACES:
-        _gsak_ext_probe = wpt_el.find(f".//{{{gsak_uri}}}wptExtension")
-        if _gsak_ext_probe is not None and any(
-            _gsak_ext_probe.find(f"{{{gsak_uri}}}{tag}") is not None
-            for tag in _GSAK_ONLY_TAGS
-        ):
-            is_gsak_source = True
-            break
+    by_creator = _creator_rules(creator)
+    is_gsak_source = bool(by_creator)
+    # Issue #1416: in a file straight from geocaching.com (a Pocket Query,
+    # creator "Groundspeak Pocket Query" / "Groundspeak, Inc.") a log stamped
+    # 00:00:00 UTC is a real time, not a bare date — see log_dates.py.
+    from_groundspeak = (creator or "").strip().lower().startswith("groundspeak")
+    if by_creator is None:
+        for gsak_uri in _GSAK_NAMESPACES:
+            _gsak_ext_probe = wpt_el.find(f".//{{{gsak_uri}}}wptExtension")
+            if _gsak_ext_probe is not None and any(
+                _gsak_ext_probe.find(f"{{{gsak_uri}}}{tag}") is not None
+                for tag in _GSAK_ONLY_TAGS
+            ):
+                is_gsak_source = True
+                break
 
     # ── Issue #766: found-by-me fallback via log list ───────────────────────
     # sym="Geocache Found" is the Groundspeak/GC.com Pocket Query convention,
@@ -576,6 +662,9 @@ def _parse_wpt(wpt_el) -> Optional[dict]:
             trackables.append({
                 "ref":  tb_el.get("ref"),
                 "name": _text(tb_el, "gs:name", NS),
+                # #700: the numeric trackable id, kept in tracking_code
+                # like the GSAK database import does.
+                "tracking_code": tb_el.get("id") or None,
             })
 
     # ── GSAK extensions (issue #58, #129, #73) ────────────────────────────────
@@ -626,11 +715,33 @@ def _parse_wpt(wpt_el) -> Optional[dict]:
     # FROM GSAK with "Include GSAK fields" checked.
     gsak_county: Optional[str] = None
 
+    # #1169: the rest of GSAK's fields, written by GSAK and by OpenSAK's own
+    # export (option "Include GSAK fields"). None = not in the file.
+    gsak_lock: Optional[bool] = None
+    gsak_dnf: Optional[bool] = None
+    gsak_dnf_date: Optional[datetime] = None
+    gsak_watch: Optional[bool] = None
+    gsak_gc_note: Optional[str] = None
+    gsak_guid: Optional[str] = None
+    gsak_custom: Optional[dict[str, str]] = None
+
     for gsak_uri in _GSAK_NAMESPACES:
         # Search descendants: gsak:wptExtension may be a direct <wpt> child (GSAK
         # format) or nested inside <extensions> (OpenSAK GPX 1.1 export).
         gsak_ext = wpt_el.find(f".//{{{gsak_uri}}}wptExtension")
         if gsak_ext is not None:
+            gsak_lock = _gsak_flag(gsak_ext, f"{{{gsak_uri}}}Lock")
+            gsak_dnf = _gsak_flag(gsak_ext, f"{{{gsak_uri}}}DNF")
+            gsak_watch = _gsak_flag(gsak_ext, f"{{{gsak_uri}}}Watch")
+            gsak_dnf_date = _parse_gsak_date(gsak_ext.findtext(f"{{{gsak_uri}}}DNFDate"))
+            gc_note_text = (gsak_ext.findtext(f"{{{gsak_uri}}}GcNote") or "").strip()
+            gsak_gc_note = gc_note_text or None
+            guid_text = (gsak_ext.findtext(f"{{{gsak_uri}}}Guid") or "").strip()
+            gsak_guid = guid_text or None
+            custom_el = gsak_ext.find(f"{{{gsak_uri}}}CustomData")
+            if custom_el is not None:
+                gsak_custom = parse_custom_data(custom_el.text)
+
             ftf_el = gsak_ext.find(f"{{{gsak_uri}}}FirstToFind")
             if ftf_el is not None and ftf_el.text:
                 gsak_ftf = ftf_el.text.strip().lower() == "true"
@@ -774,7 +885,15 @@ def _parse_wpt(wpt_el) -> Optional[dict]:
         "gsak_fav_points":   gsak_fav_points,
         "gsak_user_note":    gsak_user_note,
         "gsak_user_found":   gsak_user_found,
+        "gsak_lock":         gsak_lock,
+        "gsak_dnf":          gsak_dnf,
+        "gsak_dnf_date":     gsak_dnf_date,
+        "gsak_watch":        gsak_watch,
+        "gsak_gc_note":      gsak_gc_note,
+        "gsak_guid":         gsak_guid,
+        "gsak_custom":       gsak_custom,
         "found_by_me":       found_by_me,
+        "midnight_is_date":  not from_groundspeak,
         # Issue #1140: the waypoint symbol as given (GSAK's Symbol column).
         "symbol":            sym_raw.strip() if sym_raw and sym_raw.strip() else None,
     }
@@ -806,8 +925,32 @@ def _parse_extra_wpt(wpt_el) -> Optional[dict]:
     if len(raw_name) < 2:
         return None
 
+    # #1169: GSAK's child fields (written by GSAK and OpenSAK's export):
+    # the parent's GC code, made by the user (Child_ByGSAK) and the
+    # waypoint's flag. None = not in the file.
+    parent: Optional[str] = None
+    created_by_user: Optional[bool] = None
+    wp_flag: Optional[bool] = None
+    for gsak_uri in _GSAK_NAMESPACES:
+        gsak_ext = wpt_el.find(f".//{{{gsak_uri}}}wptExtension")
+        if gsak_ext is not None:
+            parent = (gsak_ext.findtext(f"{{{gsak_uri}}}Parent") or "").strip() or None
+            created_by_user = _gsak_flag(gsak_ext, f"{{{gsak_uri}}}Child_ByGSAK")
+            wp_flag = _gsak_flag(gsak_ext, f"{{{gsak_uri}}}Child_Flag")
+            break
+    parent_suffix = parent[2:] if parent and len(parent) > 2 else ""
+
     # Forsøg 2-bogstavs prefix først, derefter 1-bogstavs med tal (P0, P1, 01, 02 osv.)
-    if len(raw_name) >= 3 and raw_name[:2].upper() in _KNOWN_PREFIXES:
+    if parent_suffix and len(raw_name) > len(parent_suffix) \
+            and raw_name.upper().endswith(parent_suffix.upper()):
+        # #1169: the file names the parent, so the code splits there, also
+        # for codes the prefix rules below cut in the wrong place (GSAK's
+        # "FLBQT2B" would become F + LBQT2B and miss its cache GCBQT2B).
+        prefix = raw_name[:len(raw_name) - len(parent_suffix)]
+        suffix = parent_suffix
+        wp_type_fallback = _KNOWN_PREFIXES.get(
+            prefix.upper(), _KNOWN_SINGLE_PREFIXES.get(prefix[:1].upper(), "Waypoint"))
+    elif len(raw_name) >= 3 and raw_name[:2].upper() in _KNOWN_PREFIXES:
         # Kendt 2-bogstavs prefix: PK, FN, TH osv.
         prefix = raw_name[:2].upper()
         suffix = raw_name[2:]
@@ -856,6 +999,11 @@ def _parse_extra_wpt(wpt_el) -> Optional[dict]:
     comment = _text(wpt_el, "gpx:cmt",     gpx_ns)
     name    = _text(wpt_el, "gpx:urlname", gpx_ns) or desc or raw_name
 
+    # #1303: the Final Location an OpenSAK export adds at the corrected
+    # coordinates isn't a real waypoint: skipped, like the extra-info log.
+    if is_corrected_final_wp(wp_type, comment):
+        return None
+
     return {
         "prefix":      prefix,
         "suffix":      suffix,
@@ -865,11 +1013,104 @@ def _parse_extra_wpt(wpt_el) -> Optional[dict]:
         "comment":     comment,
         "latitude":    lat,
         "longitude":   lon,
+        "created_by_user": created_by_user,
+        "wp_flag":     wp_flag,
     }
 
 
-def _insert_extra_wpts(session: Session, extra_wpts: list, commit_every: int = 500) -> int:
+def _note_unmatched(unmatched: Optional[list[str]], suffix: str, wps: list) -> None:
+    """Issue #648: add the codes of waypoints with no cache (prefix + suffix,
+    e.g. "PK2345") to *unmatched*, when the caller collects them."""
+    if unmatched is not None:
+        unmatched.extend(f"{wp.get('prefix') or ''}{suffix}" for wp in wps)
+
+
+# Issue #648: how many waypoint codes the warning names as examples.
+_UNMATCHED_EXAMPLES = 5
+
+
+def _report_unmatched_wpts(result: "ImportResult", codes: list[str]) -> None:
+    """Issue #648: warn when waypoints were skipped because their caches are
+    not in the database, e.g. a -wpts.gpx imported without its cache GPX.
+    Before, such an import ended as a silent success with all counts at 0."""
+    if not codes:
+        return
+    unique = sorted(set(codes))
+    examples = ", ".join(unique[:_UNMATCHED_EXAMPLES])
+    if len(unique) > _UNMATCHED_EXAMPLES:
+        examples += ", …"
+    result.warnings.append(tr("import_wpts_without_cache", count=len(codes), codes=examples))
+
+
+# #1388: a user waypoint kept by an import, by its cache and prefix.
+_UserWaypoints = dict[tuple[int, str], int]
+
+
+def _delete_file_waypoints(session: Session, cache_ids: list[int]) -> _UserWaypoints:
+    """#1388: delete the waypoints of *cache_ids* that came from a file and keep
+    the user-created ones (waypoint dialog, macros, GSAK's Child_ByGSAK), as
+    GSAK does. Before, an import deleted all of them.
+
+    Returns the kept waypoints as ``{(cache_id, PREFIX): waypoint id}``, so a
+    file that carries one of them back updates it (see
+    :func:`_add_file_waypoint`) instead of adding a duplicate.
+    """
+    kept: _UserWaypoints = {}
+    for i in range(0, len(cache_ids), 500):
+        chunk = cache_ids[i:i + 500]
+        session.query(Waypoint).filter(
+            Waypoint.cache_id.in_(chunk),
+            Waypoint.created_by_user.is_(False),
+        ).delete(synchronize_session=False)
+        for wid, cid, prefix in session.query(
+            Waypoint.id, Waypoint.cache_id, Waypoint.prefix
+        ).filter(Waypoint.cache_id.in_(chunk)).order_by(Waypoint.id):
+            kept.setdefault((cid, (prefix or "").upper()), wid)
+    session.flush()
+    return kept
+
+
+def _add_file_waypoint(session: Session, cache_id: int, parent_gc: Optional[str],
+                       wp: dict, kept: _UserWaypoints) -> None:
+    """Add a waypoint parsed from a file to *cache_id*.
+
+    #1388: a user waypoint the file carries back (``gsak:Child_ByGSAK``, as
+    OpenSAK's and GSAK's exports write it) updates the kept user waypoint with
+    the same prefix on that cache instead of adding a duplicate.
+    """
+    created_by_user = bool(wp.get("created_by_user"))
+    fields = dict(
+        prefix=wp["prefix"],
+        wp_type=wp["wp_type"],
+        name=wp["name"],
+        description=wp["description"],
+        comment=wp["comment"],
+        latitude=wp["latitude"],
+        longitude=wp["longitude"],
+        # #1169: GSAK's Child_ByGSAK / Child_Flag when the file has them.
+        wp_flag=bool(wp.get("wp_flag")),
+    )
+    if created_by_user:
+        wid = kept.get((cache_id, (wp["prefix"] or "").upper()))
+        existing = session.get(Waypoint, wid) if wid is not None else None
+        if existing is not None:
+            for key, value in fields.items():
+                setattr(existing, key, value)
+            return
+    session.add(Waypoint(
+        cache_id=cache_id,
+        parent_gc_code=parent_gc,
+        created_by_user=created_by_user,
+        **fields,
+    ))
+
+
+def _insert_extra_wpts(session: Session, extra_wpts: list, commit_every: int = 500,
+                       unmatched: Optional[list[str]] = None) -> int:
     """Insert/update extra (inline) waypoints.
+
+    Issue #648: waypoints whose cache isn't in the database are skipped; their
+    codes are added to *unmatched* so the import can say so.
 
     Builds one suffix→cache_id lookup in RAM to avoid a LIKE query per waypoint,
     and deletes all stale waypoints for the affected caches in a single batched
@@ -890,37 +1131,23 @@ def _insert_extra_wpts(session: Session, extra_wpts: list, commit_every: int = 5
         wpts_by_suffix.setdefault(wp["suffix"], []).append(wp)
 
     # One batched delete of every affected cache's stale waypoints, chunked to
-    # stay under SQLite's bound-parameter limit.
+    # stay under SQLite's bound-parameter limit. #1388: user waypoints stay.
     target_ids = list({
         suffix_to_cache_id[s] for s in wpts_by_suffix if s in suffix_to_cache_id
     })
-    for i in range(0, len(target_ids), 500):
-        chunk = target_ids[i:i + 500]
-        session.query(Waypoint).filter(
-            Waypoint.cache_id.in_(chunk)
-        ).delete(synchronize_session=False)
-    session.flush()
+    kept = _delete_file_waypoints(session, target_ids)
 
     count = 0
     batch = 0
     for suffix, wps in wpts_by_suffix.items():
         cache_id = suffix_to_cache_id.get(suffix)
         if cache_id is None:
+            _note_unmatched(unmatched, suffix, wps)
             continue
 
         parent_gc = suffix_to_gc_code.get(suffix)
         for wp in wps:
-            session.add(Waypoint(
-                cache_id=cache_id,
-                parent_gc_code=parent_gc,
-                prefix=wp["prefix"],
-                wp_type=wp["wp_type"],
-                name=wp["name"],
-                description=wp["description"],
-                comment=wp["comment"],
-                latitude=wp["latitude"],
-                longitude=wp["longitude"],
-            ))
+            _add_file_waypoint(session, cache_id, parent_gc, wp, kept)
             count += 1
 
         batch += 1
@@ -1036,11 +1263,19 @@ def _enter_bulk_import_pragmas(session: Session) -> None:
     never corrupt the file) and removes those fsyncs. A larger page cache cuts
     B-tree page churn while thousands of rows are inserted.
 
+    Issue #1231: no automatic WAL checkpoints either. By default SQLite copies
+    the WAL back into the database whenever it passes 1000 pages, with an
+    fsync each time — hundreds of times in a large import (58 s of a 119 s
+    re-import of 150k caches). :func:`_exit_bulk_import_pragmas` checkpoints
+    once instead (9 s). Meanwhile the WAL grows to roughly the size of what
+    was written.
+
     These are connection-level settings and the connection is pooled and reused,
     so :func:`_exit_bulk_import_pragmas` MUST restore them once the import ends.
     """
     session.execute(_sa_text("PRAGMA synchronous=NORMAL"))
     session.execute(_sa_text("PRAGMA cache_size=-65536"))  # ~64 MB page cache
+    session.execute(_sa_text("PRAGMA wal_autocheckpoint=0"))
     session.commit()
 
 
@@ -1050,15 +1285,32 @@ def _exit_bulk_import_pragmas(session: Session) -> None:
     Called from the importer's ``finally`` block, so the session may have just
     committed or been rolled back. We roll back first to guarantee a clean state,
     then re-apply the defaults; any failure here is swallowed so it never masks a
-    real import error.
+    real import error. The WAL is checkpointed and truncated here, so it
+    doesn't stay at the size of the whole import on the still-open
+    connection of the active database.
     """
     try:
         session.rollback()
         session.execute(_sa_text("PRAGMA synchronous=FULL"))
         session.execute(_sa_text("PRAGMA cache_size=-2000"))  # SQLite default
+        session.execute(_sa_text("PRAGMA wal_autocheckpoint=1000"))  # SQLite default
+        session.commit()
+        session.execute(_sa_text("PRAGMA wal_checkpoint(TRUNCATE)"))
         session.commit()
     except Exception:
         pass
+
+
+def _log_content_key(
+    log_date: Optional[datetime], log_type: Optional[str],
+    finder: Optional[str], text: Optional[str],
+) -> tuple:
+    """What identifies a log that has no gc.com id (#1373): its date (as
+    naive UTC, the way SQLite returns it), type, finder and text (with the
+    line ends and whitespace an export and re-import may change)."""
+    if log_date is not None and log_date.tzinfo is not None:
+        log_date = log_date.astimezone(timezone.utc).replace(tzinfo=None)
+    return (log_date, (log_type or "").strip(), (finder or "").strip(), normalize_note(text))
 
 
 def _upsert_cache(
@@ -1110,8 +1362,12 @@ def _upsert_cache(
         # that isn't in this file is left untouched.
         session.query(Attribute).filter_by(cache_id=cache.id).delete(synchronize_session=False)
         session.query(Trackable).filter_by(cache_id=cache.id).delete(synchronize_session=False)
-        session.query(Waypoint).filter_by(cache_id=cache.id).delete(synchronize_session=False)
-        cache.waypoint_count = 0
+        # #1388: only the waypoints that came from a file; user waypoints stay
+        # and still count.
+        session.query(Waypoint).filter_by(
+            cache_id=cache.id, created_by_user=False
+        ).delete(synchronize_session=False)
+        cache.waypoint_count = session.query(Waypoint).filter_by(cache_id=cache.id).count()
         session.flush()
 
     # Scalar fields
@@ -1189,6 +1445,12 @@ def _upsert_cache(
     # it could hit the UNIQUE constraint on logs.log_id, and the next import
     # finds it through this map again either way.
     gsak_logs_by_plain_id: dict[str, Log] = {}
+    # #1373: an export writes a log without a gc.com id (stored as
+    # gen_<GC code>_<n>, or <GC code>_<dummy> by the GSAK importer) with a
+    # dummy id, which gives it a new gen_ id on import. dummy_logs_by_content
+    # finds such a row again by its date, type, finder and text, so a
+    # re-import of the export updates it instead of adding a second copy.
+    dummy_logs_by_content: dict[tuple, Log] = {}
     if existing is not None:
         existing_logs_by_id = {
             lg.log_id: lg
@@ -1215,19 +1477,65 @@ def _upsert_cache(
             )
             session.delete(lg)
             del existing_logs_by_id[prefixed_id]
+        for stored_id, lg in existing_logs_by_id.items():
+            if not stored_id:
+                continue
+            rest = stored_id[len(gsak_prefix):] if stored_id.startswith(gsak_prefix) else None
+            if stored_id.startswith("gen_") or (rest is not None and not rest.isdigit()):
+                dummy_logs_by_content.setdefault(_log_content_key(
+                    lg.log_date, lg.log_type, lg.finder, lg.text), lg)
 
     DUMMY_LOG_IDS = {"0", None, ""}
-    seen_log_ids_this_file: set[str] = set()
-    for idx, lg in enumerate(data.get("logs", [])):
+    seen_log_ids_this_file: set[Optional[str]] = set()
+    # #775: an export with "user note as first log" writes the user note as
+    # a synthetic log (id -2 by "GSAK", as GSAK does). It is the user note,
+    # not a log: skipped when its text is the note in this file or the one
+    # the cache already has. GSAK's other notes of that form stay logs.
+    existing_note = (
+        cache.user_note.note
+        if existing is not None and cache.user_note is not None else None
+    )
+    user_notes = {
+        normalize_note(t) for t in (data.get("gsak_user_note"), existing_note) if t
+    }
+
+    def _is_dummy_id(raw_id: Optional[str]) -> bool:
+        if raw_id in DUMMY_LOG_IDS:
+            return True
+        try:
+            return int(raw_id) < 0  # type: ignore[arg-type]
+        except (ValueError, TypeError):
+            return False
+
+    # (index in the file, log): the index makes the gen_ id, as before.
+    file_logs = [
+        (idx, lg) for idx, lg in enumerate(data.get("logs", []))
+        if not (user_notes and is_user_note_log(
+            lg["log_id"], lg.get("finder"), lg.get("finder_id"),
+            lg.get("log_type"), lg.get("text"), user_notes,
+        ))
+    ]
+    # #1373: dummy-id logs matched to a stored row first, so a gen_ id made
+    # for another log below can't take over a row that is matched later on.
+    matched_dummies: dict[int, Log] = {}
+    for idx, lg in file_logs:
+        if _is_dummy_id(lg["log_id"]):
+            match = dummy_logs_by_content.pop(_log_content_key(
+                lg["log_date"], lg["log_type"], lg["finder"], lg["text"]), None)
+            if match is not None:
+                matched_dummies[idx] = match
+    claimed_ids = {lg.log_id for lg in matched_dummies.values()}
+
+    for idx, lg in file_logs:
         raw_id = lg["log_id"]
-        is_dummy = raw_id in DUMMY_LOG_IDS
-        if not is_dummy and raw_id is not None:
-            try:
-                is_dummy = int(raw_id) < 0
-            except (ValueError, TypeError):
-                pass
-        if is_dummy:
+        if idx in matched_dummies:
+            log_id = matched_dummies[idx].log_id
+        elif _is_dummy_id(raw_id):
             log_id = f"gen_{data['gc_code']}_{idx}"
+            n = 0
+            while log_id in claimed_ids:
+                n += 1
+                log_id = f"gen_{data['gc_code']}_{idx}_{n}"
         else:
             log_id = raw_id
         if log_id in seen_log_ids_this_file:
@@ -1307,7 +1615,8 @@ def _upsert_cache(
 
     # Trackables
     for tb in data.get("trackables", []):
-        session.add(Trackable(cache=cache, ref=tb["ref"], name=tb["name"]))
+        session.add(Trackable(cache=cache, ref=tb["ref"], name=tb["name"],
+                              tracking_code=tb.get("tracking_code")))
 
     # ── Issue #489/#491: Cache trackable count for fast UI display ──────────
     # Mirrors log_count above: old trackables were deleted at the start of
@@ -1392,16 +1701,22 @@ def _upsert_cache(
             if found_logs:
                 found_log = min(found_logs, key=lambda lg: lg["log_date"])
 
+        # Issue #875: the log carries a UTC timestamp, not the date the
+        # user picked; log_calendar_midnight() works that date back out
+        # (fixed website times, real app times in local time) and stores it
+        # as a calendar date, as GSAK does. The log row keeps the original.
         # Issue #1145: GSAK's <gsak:UserFound> (also written by OpenSAK's own
         # export) is the found date as the user set it, so it wins over the
-        # log-based guess. The user's own found log is still used when it
-        # is from the same day, since it also carries the time.
+        # log-based guess.
+        # Issue #1416: midnight UTC in a Pocket Query is a real time.
         user_found = data.get("gsak_user_found")
-        log_date = found_log.get("log_date") if found_log else None
-        if user_found and not (log_date and log_date.date() == user_found.date()):
+        log_day = log_calendar_midnight(
+            found_log.get("log_date") if found_log else None, own=True,
+            midnight_is_date=data.get("midnight_is_date", True))
+        if user_found and not (log_day and log_day.date() == user_found.date()):
             cache.found_date = user_found
-        elif log_date:
-            cache.found_date = log_date
+        elif log_day:
+            cache.found_date = log_day
 
     # ── Derive dnf_date, first_to_find from logs (issue #33, #58, #114) ────────
     # These are only set/updated when a fresh import brings logs in.
@@ -1413,12 +1728,24 @@ def _upsert_cache(
         # not just this file's logs_data — otherwise a re-import that simply
         # doesn't happen to include a DNF log would reset dnf_date to None
         # even though the DNF log itself is still sitting in the database.
-        dnf_dates = [
-            _as_aware_utc(lg.log_date)
-            for lg in existing_logs_by_id.values()
+        # Issue #875: stored as the calendar date the latest DNF was most
+        # likely written for — read in local time when it is the user's own.
+        dnf_logs = [
+            lg for lg in existing_logs_by_id.values()
             if lg.log_type == "Didn't find it" and lg.log_date
         ]
-        cache.dnf_date = max(dnf_dates) if dnf_dates else None
+        if dnf_logs:
+            from opensak.gui.settings import get_settings
+            _dnf_sett = get_settings()
+            latest_dnf = max(dnf_logs, key=lambda lg: _as_aware_utc(lg.log_date))
+            cache.dnf_date = log_calendar_midnight(
+                latest_dnf.log_date,
+                own=is_own_log(latest_dnf.finder_id, latest_dnf.finder,
+                               _dnf_sett.gc_finder_id, _dnf_sett.gc_username),
+                midnight_is_date=data.get("midnight_is_date", True),
+            )
+        else:
+            cache.dnf_date = None
 
         # ── FTF detection (fixes #114, implements #58) ────────────────────────
         # Priority order:
@@ -1477,6 +1804,15 @@ def _upsert_cache(
         else:
             # Brugeren har IKKE fundet denne cache — FTF ikke relevant
             cache.first_to_find = False
+    elif data.get("gsak_ftf") is not None:
+        # #1169: GSAK's FirstToFind flag also without logs in the file (a
+        # file with the logs cut, or a cache without any).
+        cache.first_to_find = data["gsak_ftf"]
+    # #1169: GSAK's DNFDate, when the file has it, is the date GSAK (or
+    # OpenSAK) had — it wins over the guess from the logs in this file,
+    # which may have been cut (max logs per cache).
+    if data.get("gsak_dnf_date") is not None:
+        cache.dnf_date = data["gsak_dnf_date"]
 
     # ── GSAK personal/user fields (issue #269) ────────────────────────────────
     # UserFlag, IsPremium, UserSort, UserData1-4 and FavPoints are only ever
@@ -1500,6 +1836,21 @@ def _upsert_cache(
         cache.user_data_4 = data["gsak_user_data_4"]
     if data.get("gsak_fav_points") is not None:
         cache.favorite_points = data["gsak_fav_points"]
+    # #1169: the rest of GSAK's fields, by the same rule.
+    if data.get("gsak_dnf") is not None:
+        cache.dnf = data["gsak_dnf"]
+    if data.get("gsak_watch") is not None:
+        cache.watch = data["gsak_watch"]
+    if data.get("gsak_gc_note"):
+        cache.gc_note = data["gsak_gc_note"]
+    if data.get("gsak_guid"):
+        cache.guid = data["gsak_guid"]
+    # Lock (#202) only ever locks: the file's data was applied above (an
+    # existing locked cache kept its own), and from now on imports leave
+    # the cache alone. A file saying "not locked" doesn't unlock a cache
+    # the user locked here; unlocking stays the user's choice.
+    if data.get("gsak_lock"):
+        cache.locked = True
 
     # ── GSAK personal note (issue #389) ──────────────────────────────────────
     # Write only when GSAK supplied a non-empty note, and never overwrite an
@@ -1546,6 +1897,32 @@ def _upsert_cache(
         cache.user_note.is_corrected  = True
 
     return cache, created
+
+
+def _wpt_code(wpt_el) -> Optional[str]:
+    """The code of a <wpt> for an error message, read as _parse_wpt does."""
+    gpx_ns = {"gpx": etree.QName(wpt_el).namespace or NS["gpx"]}
+    return _text(wpt_el, "gpx:name", gpx_ns) or _text(wpt_el, "gpx:n", gpx_ns)
+
+
+def _parse_error(file: str, code: Optional[str], line: Optional[int], exc: Exception) -> str:
+    """Log a record that could not be read (with traceback) and return the
+    summary line naming it, so it can be looked up in the source file (#465)."""
+    logger.warning("Could not read %s, line %s, %s", file, line, code, exc_info=exc)
+    return tr("import_err_parse", file=file, code=code or "?", line=line or "?", error=exc)
+
+
+def _db_error(data: dict, source: str, exc: Exception) -> str:
+    """Log a cache that could not be saved and return its summary line.
+
+    A SQLAlchemy error's text carries the whole statement and its parameters
+    (the cache description included): those go to the log, the summary only
+    gets the database's own message (#465).
+    """
+    gc_code = data.get("gc_code", "?")
+    logger.warning("Could not save %s from %s", gc_code, source, exc_info=exc)
+    return tr("import_err_db", gc_code=gc_code, source=source,
+              error=getattr(exc, "orig", None) or exc)
 
 
 def _flush_cache_batch(
@@ -1613,14 +1990,14 @@ def _flush_cache_batch_isolated(
                 result.updated += 1
         except Exception as e:
             cell.rollback()
-            result.errors.append(tr("import_err_db", gc_code=data.get("gc_code", "?"),
-                                     source=source, error=e))
+            result.errors.append(_db_error(data, source, e))
             result.skipped += 1
 
 
 def _link_extra_waypoints(
     session: Session,
     extra: dict[str, list[dict]],
+    unmatched: Optional[list[str]] = None,
 ) -> int:
     """
     Match parsed companion (-wpts.gpx) waypoints to caches already in the DB and
@@ -1654,18 +2031,17 @@ def _link_extra_waypoints(
         if pair is not None:
             resolved[suffix] = pair[0]
             resolved_gc[suffix] = pair[1]
+        else:
+            # Issue #648: no cache for these waypoints in the database.
+            _note_unmatched(unmatched, suffix, extra[suffix])
 
     if not resolved:
         return 0
 
     # Batched delete of stale waypoints for every matched cache.
+    # #1388: user waypoints stay.
     target_ids = list(set(resolved.values()))
-    for i in range(0, len(target_ids), 500):
-        chunk = target_ids[i:i + 500]
-        session.query(Waypoint).filter(
-            Waypoint.cache_id.in_(chunk)
-        ).delete(synchronize_session=False)
-    session.flush()
+    kept = _delete_file_waypoints(session, target_ids)
 
     count = 0
     for suffix, wpts in extra.items():
@@ -1674,17 +2050,7 @@ def _link_extra_waypoints(
             continue
         parent_gc = resolved_gc.get(suffix)
         for wp in wpts:
-            session.add(Waypoint(
-                cache_id=cache_id,
-                parent_gc_code=parent_gc,
-                prefix=wp["prefix"],
-                wp_type=wp["wp_type"],
-                name=wp["name"],
-                description=wp["description"],
-                comment=wp["comment"],
-                latitude=wp["latitude"],
-                longitude=wp["longitude"],
-            ))
+            _add_file_waypoint(session, cache_id, parent_gc, wp, kept)
             count += 1
 
     # Refresh waypoint_count for every matched cache in one SQL pass.
@@ -1709,6 +2075,9 @@ def _link_extra_waypoints(
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
+MAX_ERRORS_SHOWN = 5
+
+
 class ImportResult:
     """Summary of a GPX/LOC import operation."""
 
@@ -1719,10 +2088,20 @@ class ImportResult:
         self.waypoints: int = 0
         self.errors:    list[str] = []
         self.warnings:  list[str] = []
+        # #1265: stopped early by should_cancel(); what was committed stays.
+        self.cancelled: bool = False
 
     @property
     def total(self) -> int:
         return self.created + self.updated
+
+    def errors_shown(self) -> list[str]:
+        """The errors for a summary: the first few, then how many more there are."""
+        shown = self.errors[:MAX_ERRORS_SHOWN]
+        hidden = len(self.errors) - len(shown)
+        if hidden:
+            shown.append(tr("import_errors_more", count=hidden))
+        return shown
 
     def __str__(self) -> str:
         lines = [
@@ -1736,9 +2115,76 @@ class ImportResult:
                 lines.append(f"  ⚠ {w}")
         if self.errors:
             lines.append(f"  Errors         : {len(self.errors)}")
-            for e in self.errors[:5]:
+            for e in self.errors_shown():
                 lines.append(f"    - {e}")
         return "\n".join(lines)
+
+
+class _CustomValueImport:
+    """#1169: the gsak:CustomData values of the imported caches, written
+    to the target database's custom fields (db/custom_fields.py).
+
+    Values are matched to the fields by name and converted to the field's
+    type (a value that doesn't fit is stored as it is, as the GSAK
+    database import does). Fields the database doesn't have are skipped
+    and named in the import summary: they aren't created, since their
+    type can't be known from the file. Written per batch, after the
+    caches are committed (main database first, then the companion), and
+    only for caches that were saved.
+    """
+
+    def __init__(self, session: Session):
+        bind = session.get_bind()
+        database = getattr(getattr(bind, "url", None), "database", None)
+        self.db_path = Path(database) if database and database != ":memory:" else None
+        self._fields: Optional[dict] = None
+        self._pending: list[tuple[str, dict[str, str]]] = []
+        self.unknown: set[str] = set()
+        self.error: Optional[Exception] = None
+
+    def collect(self, batch: list[dict]) -> None:
+        for data in batch:
+            custom = data.get("gsak_custom")
+            if custom:
+                self._pending.append((data["gc_code"], custom))
+
+    def flush(self, saved: dict[str, int]) -> None:
+        """Write the collected values of the caches in *saved* (GC code →
+        id of the caches the import saved so far)."""
+        pending, self._pending = self._pending, []
+        if not pending or self.db_path is None or self.error is not None:
+            return
+        from opensak.db import custom_fields
+
+        try:
+            if self._fields is None:
+                self._fields = {f.name.lower(): f for f in custom_fields.fields(self.db_path)}
+            rows: list[tuple[str, dict]] = []
+            for code, values in pending:
+                if code not in saved:
+                    continue
+                parsed: dict = {}
+                for name, raw in values.items():
+                    field_ = self._fields.get(name.lower())
+                    if field_ is None:
+                        self.unknown.add(name)
+                        continue
+                    parsed[field_.name], _ok = custom_fields.convert(field_.type, raw)
+                if parsed:
+                    rows.append((code, parsed))
+            if rows:
+                custom_fields.write_values(self.db_path, rows)
+        except Exception as exc:
+            logger.warning("Could not save the custom field values", exc_info=exc)
+            self.error = exc
+
+    def report(self, result: "ImportResult") -> None:
+        if self.unknown:
+            names = sorted(self.unknown, key=str.lower)
+            result.warnings.append(tr(
+                "import_custom_fields_unknown", count=len(names), names=", ".join(names)))
+        if self.error is not None:
+            result.errors.append(tr("import_custom_fields_error", error=self.error))
 
 
 def _parse_gpx_to_data(
@@ -1756,6 +2202,7 @@ def _parse_gpx_to_data(
     errors: list[str] = []
 
     try:
+        creator = _gpx_creator(gpx_path)
         context = _iterparse(gpx_path, events=("end",), tag=None)
 
         for event, elem in context:
@@ -1763,7 +2210,7 @@ def _parse_gpx_to_data(
 
             if local_tag == "wpt":
                 try:
-                    data = _parse_wpt(elem)
+                    data = _parse_wpt(elem, creator)
                     if data is not None:
                         caches.append(data)
                     else:
@@ -1771,7 +2218,7 @@ def _parse_gpx_to_data(
                         if extra is not None:
                             extra_wpts.append(extra)
                 except Exception as e:
-                    errors.append(tr("import_err_parse", file=gpx_path.name, error=e))
+                    errors.append(_parse_error(gpx_path.name, _wpt_code(elem), elem.sourceline, e))
                 finally:
                     elem.clear()
                     while elem.getprevious() is not None:
@@ -1805,7 +2252,8 @@ def import_gpx(
     session: Session | None = None,
     wpts_path: Optional[Path] = None,
     progress_cb=None,
-    batch_size: int = 200
+    batch_size: int = 200,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> ImportResult:
     """
     Import a single GPX file into the database using streaming for high performance.
@@ -1813,6 +2261,10 @@ def import_gpx(
     Uses etree.iterparse to handle files of any size without RAM exhaustion.
     A new session is managed internally; when *session* is given it is opened
     on the same database (its bind), otherwise on the active database.
+
+    *should_cancel* (#1265) is asked after each committed batch; once it
+    returns True the import stops there and result.cancelled is set — the
+    caches committed so far stay, the extra waypoints are not linked.
     """
     from opensak.db.database import make_session
 
@@ -1825,9 +2277,12 @@ def import_gpx(
 
     # Preload existing gc_codes once so new caches skip the per-cache SELECT.
     existing_ids = _load_existing_gc_map(db_session)
+    custom_values = _CustomValueImport(db_session)
     _enter_bulk_import_pragmas(db_session)
 
     try:
+        # #1169: GSAK's file or OpenSAK's own (see _parse_wpt()).
+        creator = _gpx_creator(gpx_path)
         # Stream the XML using iterparse to avoid loading the entire file into RAM
         context = _iterparse(gpx_path, events=("end",), tag=None)
 
@@ -1843,7 +2298,7 @@ def import_gpx(
 
             if local_tag == "wpt":
                 try:
-                    data = _parse_wpt(elem)
+                    data = _parse_wpt(elem, creator)
 
                     if data is not None:
                         batch.append(data)
@@ -1858,7 +2313,7 @@ def import_gpx(
                         else:
                             result.skipped += 1
                 except Exception as e:
-                    result.errors.append(tr("import_err_parse", file=source, error=e))
+                    result.errors.append(_parse_error(source, _wpt_code(elem), elem.sourceline, e))
                     result.skipped += 1
                 finally:
                     # CRITICAL: Clear the element and its preceding siblings from memory
@@ -1869,14 +2324,27 @@ def import_gpx(
                 # Flush a full batch to disk and clear the session to save RAM.
                 if len(batch) >= batch_size:
                     _flush_cache_batch(db_session, batch, source, existing_ids, result)
+                    custom_values.collect(batch)
                     batch.clear()
                     db_session.commit()
                     db_session.expunge_all()
+                    custom_values.flush(existing_ids)
+                    if should_cancel is not None and should_cancel():
+                        result.cancelled = True
+                        break
+
+        if result.cancelled:
+            custom_values.report(result)
+            context.close()   # closes the file now, not when collected
+            return result
 
         # Flush the trailing partial batch and commit the remainder.
         _flush_cache_batch(db_session, batch, source, existing_ids, result)
+        custom_values.collect(batch)
         batch.clear()
         db_session.commit()
+        custom_values.flush(existing_ids)
+        custom_values.report(result)
 
         # Handle Extra Waypoints (Deduplication and Linking)
         if extra_wpts:
@@ -1888,16 +2356,21 @@ def import_gpx(
                     seen.add(key)
                     unique_wpts.append(wp)
             
-            result.waypoints += _insert_extra_wpts(db_session, unique_wpts)
+            unmatched: list[str] = []
+            result.waypoints += _insert_extra_wpts(db_session, unique_wpts, unmatched=unmatched)
             db_session.commit()
+            _report_unmatched_wpts(result, unmatched)
 
         # Process companion waypoint files (_wpts.gpx) if present
         if wpts_path and wpts_path.exists():
             try:
                 wpts_tree = _parse_xml(wpts_path)
                 extra_data = _parse_extra_waypoints(wpts_tree)
-                result.waypoints += _link_extra_waypoints(db_session, extra_data)
+                companion_unmatched: list[str] = []
+                result.waypoints += _link_extra_waypoints(
+                    db_session, extra_data, unmatched=companion_unmatched)
                 db_session.commit()
+                _report_unmatched_wpts(result, companion_unmatched)
             except Exception as e:
                 result.errors.append(tr("import_err_waypoints", file=wpts_path.name, error=e))
 
@@ -1910,13 +2383,21 @@ def import_gpx(
 
     return result
 
-def import_zip(zip_path: Path, session: Session | None = None, progress_cb=None) -> ImportResult:
+def import_zip(
+    zip_path: Path,
+    session: Session | None = None,
+    progress_cb=None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+) -> ImportResult:
     """
     High-performance parallel ZIP import.
 
     Strategy:
     1. Parse all GPX files in parallel threads (CPU-bound, no DB access).
     2. Write all parsed data to the database sequentially (IO-bound, single session).
+
+    *should_cancel* is as for import_gpx(): asked after parsing and after
+    each committed batch.
     """
     from concurrent.futures import ThreadPoolExecutor
     from opensak.db.database import make_session
@@ -1959,9 +2440,18 @@ def import_zip(zip_path: Path, session: Session | None = None, progress_cb=None)
                 except Exception as e:
                     overall_result.errors.append(f"Parse error: {str(e)}")
 
+        def _cancelled() -> bool:
+            if should_cancel is not None and should_cancel():
+                overall_result.cancelled = True
+            return overall_result.cancelled
+
+        if _cancelled():
+            return overall_result
+
         # Step 2: Write all parsed cache data sequentially (single session).
         db_session = make_session(_bind_of(session))
         existing_ids = _load_existing_gc_map(db_session)
+        custom_values = _CustomValueImport(db_session)
         _enter_bulk_import_pragmas(db_session)
         try:
             for gpx_path, caches, extra_wpts in parsed_files:
@@ -1972,8 +2462,15 @@ def import_zip(zip_path: Path, session: Session | None = None, progress_cb=None)
                         db_session, caches[i:i + 200], source,
                         existing_ids, overall_result,
                     )
+                    custom_values.collect(caches[i:i + 200])
                     db_session.commit()
+                    custom_values.flush(existing_ids)
+                    if _cancelled():
+                        break
                 db_session.expunge_all()
+                if overall_result.cancelled:
+                    custom_values.report(overall_result)
+                    return overall_result
 
                 if extra_wpts:
                     seen: set = set()
@@ -1983,16 +2480,24 @@ def import_zip(zip_path: Path, session: Session | None = None, progress_cb=None)
                         if key not in seen:
                             seen.add(key)
                             unique_wpts.append(wp)
-                    overall_result.waypoints += _insert_extra_wpts(db_session, unique_wpts)
+                    zip_unmatched: list[str] = []
+                    overall_result.waypoints += _insert_extra_wpts(
+                        db_session, unique_wpts, unmatched=zip_unmatched)
                     db_session.commit()
+                    _report_unmatched_wpts(overall_result, zip_unmatched)
+
+            custom_values.report(overall_result)
 
             # Step 3: Link all companion files against the now-complete cache table.
             for companion_path in companions:
                 try:
                     wpts_tree = _parse_xml(companion_path)
                     companion_data = _parse_extra_waypoints(wpts_tree)
-                    overall_result.waypoints += _link_extra_waypoints(db_session, companion_data)
+                    zip_companion_unmatched: list[str] = []
+                    overall_result.waypoints += _link_extra_waypoints(
+                        db_session, companion_data, unmatched=zip_companion_unmatched)
                     db_session.commit()
+                    _report_unmatched_wpts(overall_result, zip_companion_unmatched)
                 except Exception as e:
                     overall_result.errors.append(
                         tr("import_err_waypoints", file=companion_path.name, error=e))
@@ -2030,7 +2535,9 @@ def import_loc(loc_path: Path, session: Session) -> ImportResult:
         try:
             data = _parse_loc_waypoint(wpt_el)
         except Exception as e:
-            result.errors.append(tr("import_err_parse", file=source, error=e))
+            name_el = wpt_el.find("name")
+            code = name_el.get("id") if name_el is not None else None
+            result.errors.append(_parse_error(source, code, wpt_el.sourceline, e))
             result.skipped += 1
             continue
 
@@ -2045,8 +2552,7 @@ def import_loc(loc_path: Path, session: Session) -> ImportResult:
             else:
                 result.updated += 1
         except Exception as e:
-            result.errors.append(tr("import_err_db", gc_code=data.get("gc_code", "?"),
-                                     source=source, error=e))
+            result.errors.append(_db_error(data, source, e))
             result.skipped += 1
 
     return result

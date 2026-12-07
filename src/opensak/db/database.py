@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from opensak.backup.premigration import backup_before_migration, pending_schema_version
 from opensak.db import companion, custom_fields, maintenance
 from opensak.db.models import Base
+from opensak.db.sql_functions import register_geo_functions
 from opensak.utils import flags
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,14 @@ def _enable_wal_and_fk(dbapi_connection, _connection_record) -> None:
     cursor.close()
 
 
+@event.listens_for(Engine, "connect")
+def _register_sql_functions(dbapi_connection, _connection_record) -> None:
+    """GSAK's g_Distance(), g_Bearing1/2(), g_Project(), g_RegEx() and
+    g_GcDate() for Where clauses and everything else that runs SQL through an
+    engine (#917)."""
+    register_geo_functions(dbapi_connection)
+
+
 # ── Module-level singletons (initialised lazily) ─────────────────────────────
 
 _engine: Engine | None = None
@@ -118,7 +127,7 @@ _migrated_paths: set = set()  # undgår at køre migrationer to gange på samme 
 # bumped to the highest migration number whenever a new migration is added
 # below — _run_migrations() skips the whole block when the database already
 # reports this version, so a stale constant means new migrations never run.
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 30
 
 # Steps of opening a database that can take a while, for set_progress_callback().
 PROGRESS_MIGRATING = "migrating"
@@ -1172,6 +1181,43 @@ def _run_migrations(engine: Engine) -> None:
             logger.info(f"Migration: set caches.is_owner on {changed_28} caches")
         conn.commit()
 
+        # ── Migration 29: GSAK's <br> in trackable names (#1331) ─────────────
+        logger.debug("[migrations] entering migration 29 (+%.2fs)", time.monotonic() - _mig_t0)
+        # The GSAK import kept the "<BR>" GSAK puts in front of every
+        # TravelBugs line as part of the name. Strip it from names imported
+        # before the fix. LIKE is case-insensitive for ASCII, so this finds
+        # <BR>, <br/> etc.; a name without the tag is never touched, which
+        # also makes this safe to run again.
+        from opensak.importer.gsak_importer import strip_leading_br
+        cleaned_29 = [
+            {"id": row_id, "name": strip_leading_br(name)}
+            for row_id, name in conn.execute(text(
+                "SELECT id, name FROM trackables WHERE name LIKE '<br%'"
+            )).fetchall()
+        ]
+        cleaned_29 = [r for r in cleaned_29 if r["name"]]
+        if cleaned_29:
+            conn.execute(
+                text("UPDATE trackables SET name = :name WHERE id = :id"), cleaned_29
+            )
+            conn.commit()
+            logger.info(f"Migration: removed <br> from {len(cleaned_29)} trackable names")
+
+        # ── Migration 30: container "Virtual" from the GSAK import (#1372) ───
+        logger.debug("[migrations] entering migration 30 (+%.2fs)", time.monotonic() - _mig_t0)
+        # The GSAK import rewrote GSAK's container "Virtual" to "Not chosen",
+        # while the GPX import keeps "Virtual". Give the cache types that
+        # geocaching.com lists as "Virtual" that value back. Only "Not chosen"
+        # rows of those types change, so this is safe to run again.
+        changed_30 = conn.execute(text(
+            "UPDATE caches SET container = 'Virtual' "
+            "WHERE container = 'Not chosen' "
+            "AND cache_type IN ('Virtual Cache', 'Webcam Cache', 'Lab Cache')"
+        )).rowcount
+        if changed_30:
+            conn.commit()
+            logger.info(f"Migration: set container 'Virtual' on {changed_30} caches")
+
         # ── Stamp the schema version so the next launch skips the probes ─────
         # PRAGMA does not accept bind parameters; SCHEMA_VERSION is a trusted
         # int constant, so inlining it is safe.
@@ -1700,6 +1746,8 @@ def iter_caches_full(caches: list) -> Iterator:
                         selectinload(Cache.logs),
                         selectinload(Cache.waypoints),
                         selectinload(Cache.attributes),
+                        # #700: GPX/GGZ write groundspeak:travelbugs.
+                        selectinload(Cache.trackables),
                         joinedload(Cache.user_note),
                         undefer(Cache.short_description),
                         undefer(Cache.long_description),
@@ -1713,10 +1761,279 @@ def iter_caches_full(caches: list) -> Iterator:
             yield by_id.get(c.id, c) if isinstance(c, reloadable) else c
 
 
+def is_db_cache(cache) -> bool:
+    """True if *cache* is a row of the active database (a Cache or a
+    LightweightCache with an id), as opposed to a stand-in object."""
+    from opensak.db.models import Cache
+    from opensak.filters.engine import LightweightCache
+
+    return isinstance(cache, (Cache, LightweightCache)) and cache.id is not None
+
+
+def _child_filter(children: str) -> list:
+    """SQL conditions selecting the child waypoints an export writes for
+    the #775 children choice ("all", "flagged", "unflagged"; see
+    export.gpx_content.GpxContent.wants_child())."""
+    from opensak.db.models import Waypoint
+
+    if children == "flagged":
+        return [Waypoint.wp_flag.is_(True)]
+    if children == "unflagged":
+        return [Waypoint.wp_flag.isnot(True)]
+    return []
+
+
+def export_bounds(
+    cache_ids: list[int], use_corrected: bool = True, child_waypoints: bool = True,
+    children: str = "all", caches: bool = True, corrected_final_wp: bool = False,
+) -> tuple[float, float, float, float] | None:
+    """(minlat, minlon, maxlat, maxlon) over the caches with *cache_ids*
+    that have coordinates, each at its export position (the corrected
+    coordinates when *use_corrected* and set, as gps.garmin's
+    _effective_coords()), plus, with *child_waypoints*, their child
+    waypoints that have coordinates. None if there is nothing. Points at
+    exactly 0/0 (GSAK's "no coordinates" placeholder) are left out, as in
+    gps.garmin's gpx_bounds(). #775: *children* limits the child waypoints
+    to the flagged or unflagged ones ("none" leaves them out), and
+    *caches*=False leaves the caches' own points out (an export of the
+    child waypoints only). #1303: *corrected_final_wp* adds the corrected
+    coordinates of the caches that have them (the Final Location the
+    export adds there), whatever *children* says.
+
+    #700: the GPX <bounds> must be written before the first <wpt>, while
+    the caches are only loaded in full as they are written (#1075), so the
+    bounds come from the database up front. Chunked like iter_caches_full()
+    (#1041).
+    """
+    from typing import Any
+    from sqlalchemy import and_, case, func, or_
+    from opensak.db.models import Cache, UserNote, Waypoint
+
+    box: tuple[float, float, float, float] | None = None
+    lat: Any = Cache.latitude
+    lon: Any = Cache.longitude
+    if use_corrected:
+        corrected = and_(
+            UserNote.is_corrected.is_(True),
+            UserNote.corrected_lat.isnot(None),
+            UserNote.corrected_lon.isnot(None),
+        )
+        lat = case((corrected, UserNote.corrected_lat), else_=Cache.latitude)
+        lon = case((corrected, UserNote.corrected_lon), else_=Cache.longitude)
+
+    if children == "none":
+        child_waypoints = False
+    with get_session() as session:
+        for start in range(0, len(cache_ids), RELOAD_CHUNK_SIZE):
+            chunk = cache_ids[start:start + RELOAD_CHUNK_SIZE]
+            rows = []
+            if caches:
+                rows.append(
+                    session.query(func.min(lat), func.min(lon), func.max(lat), func.max(lon))
+                    .select_from(Cache)
+                    .outerjoin(UserNote, UserNote.cache_id == Cache.id)
+                    .filter(
+                        Cache.id.in_(chunk),
+                        Cache.latitude.isnot(None),
+                        Cache.longitude.isnot(None),
+                        or_(lat != 0, lon != 0),
+                    )
+                    .one()
+                )
+            if child_waypoints:
+                rows.append(
+                    session.query(
+                        func.min(Waypoint.latitude), func.min(Waypoint.longitude),
+                        func.max(Waypoint.latitude), func.max(Waypoint.longitude),
+                    )
+                    .join(Cache, Cache.id == Waypoint.cache_id)
+                    .filter(
+                        Waypoint.cache_id.in_(chunk),
+                        Waypoint.latitude.isnot(None),
+                        Waypoint.longitude.isnot(None),
+                        or_(Waypoint.latitude != 0, Waypoint.longitude != 0),
+                        # A cache without coordinates isn't exported, nor
+                        # are its children.
+                        Cache.latitude.isnot(None),
+                        Cache.longitude.isnot(None),
+                        *_child_filter(children),
+                    )
+                    .one()
+                )
+            if corrected_final_wp:
+                rows.append(
+                    session.query(
+                        func.min(UserNote.corrected_lat), func.min(UserNote.corrected_lon),
+                        func.max(UserNote.corrected_lat), func.max(UserNote.corrected_lon),
+                    )
+                    .join(Cache, Cache.id == UserNote.cache_id)
+                    .filter(*_corrected_final_filter(chunk, for_bounds=True))
+                    .one()
+                )
+            for row in rows:
+                if row[0] is None:
+                    continue
+                if box is None:
+                    box = (row[0], row[1], row[2], row[3])
+                else:
+                    box = (min(box[0], row[0]), min(box[1], row[1]),
+                           max(box[2], row[2]), max(box[3], row[3]))
+    return box
+
+
+def _corrected_final_filter(cache_ids: list[int], for_bounds: bool = False) -> list:
+    """SQL conditions selecting the user notes of the caches in
+    *cache_ids* that get a Final Location at their corrected coordinates
+    (#1303): corrected, with both coordinates, on a cache with coordinates
+    (others aren't exported). Joined with Cache. *for_bounds* also leaves
+    out corrected coordinates at 0/0, like any 0/0 point in the bounds."""
+    from typing import Any
+    from sqlalchemy import or_
+    from opensak.db.models import Cache, UserNote
+
+    conditions: list[Any] = [
+        UserNote.cache_id.in_(cache_ids),
+        UserNote.is_corrected.is_(True),
+        UserNote.corrected_lat.isnot(None),
+        UserNote.corrected_lon.isnot(None),
+        Cache.latitude.isnot(None),
+        Cache.longitude.isnot(None),
+    ]
+    if for_bounds:
+        conditions.append(or_(UserNote.corrected_lat != 0, UserNote.corrected_lon != 0))
+    return conditions
+
+
+def export_child_counts(
+    cache_ids: list[int], children: str = "all", corrected_final_wp: bool = False,
+) -> dict[int, int]:
+    """cache id → the number of child waypoints an export writes for it:
+    those with coordinates that pass the #775 *children* choice, plus, with
+    *corrected_final_wp* (#1303), the Final Location the export adds at the
+    corrected coordinates (see GpxContent.corrected_final_wp_for(): not
+    when a written child is already a Final Location there). Caches
+    without such children are left out. Chunked like export_bounds().
+
+    #775: an export limit that counts waypoints (GSAK's "max waypoints")
+    needs each cache's number of children before the export starts.
+    """
+    from sqlalchemy import func
+    from opensak.db.models import Cache, UserNote, Waypoint
+    from opensak.export.gpx_content import CORRECTED_FINAL_WP_TYPE, same_position
+
+    counts: dict[int, int] = {}
+    if not cache_ids or (children == "none" and not corrected_final_wp):
+        return counts
+    with get_session() as session:
+        for start in range(0, len(cache_ids), RELOAD_CHUNK_SIZE):
+            chunk = cache_ids[start:start + RELOAD_CHUNK_SIZE]
+            child_conditions = [
+                Waypoint.cache_id.in_(chunk),
+                Waypoint.latitude.isnot(None),
+                Waypoint.longitude.isnot(None),
+                *_child_filter(children),
+            ]
+            if children != "none":
+                rows = (
+                    session.query(Waypoint.cache_id, func.count(Waypoint.id))
+                    .filter(*child_conditions)
+                    .group_by(Waypoint.cache_id)
+                    .all()
+                )
+                counts.update({cache_id: n for cache_id, n in rows})
+            if not corrected_final_wp:
+                continue
+            finals: dict[int, list[tuple[float, float]]] = {}
+            if children != "none":
+                for cache_id, lat, lon in (
+                    session.query(Waypoint.cache_id, Waypoint.latitude, Waypoint.longitude)
+                    .filter(*child_conditions, Waypoint.wp_type == CORRECTED_FINAL_WP_TYPE)
+                    .all()
+                ):
+                    if lat is not None and lon is not None:
+                        finals.setdefault(cache_id, []).append((lat, lon))
+            for cache_id, lat, lon in (
+                session.query(UserNote.cache_id, UserNote.corrected_lat, UserNote.corrected_lon)
+                .join(Cache, Cache.id == UserNote.cache_id)
+                .filter(*_corrected_final_filter(chunk))
+                .all()
+            ):
+                if lat is None or lon is None:
+                    continue   # excluded by the filter; for the type checker
+                if any(same_position(f, (lat, lon)) for f in finals.get(cache_id, [])):
+                    continue
+                counts[cache_id] = counts.get(cache_id, 0) + 1
+    return counts
+
+
 # ── Distance recalculation ────────────────────────────────────────────────────
+
+# #1307: distance and bearing are measured to a cache's *effective* position —
+# its corrected coordinates when set, as GSAK does and as the map plots it
+# (filters.engine.effective_coords()) — so a solved mystery next to the centre
+# sorts first, matches "less than 10 km" and survives an export's "nearest N"
+# cut. user_notes.cache_id is unique, so the LEFT JOIN gives one row per cache.
+_CORRECTED_SQL = (
+    "n.is_corrected AND n.corrected_lat IS NOT NULL AND n.corrected_lon IS NOT NULL"
+)
+EFFECTIVE_LAT_SQL = f"CASE WHEN {_CORRECTED_SQL} THEN n.corrected_lat ELSE c.latitude END"
+EFFECTIVE_LON_SQL = f"CASE WHEN {_CORRECTED_SQL} THEN n.corrected_lon ELSE c.longitude END"
+# "SELECT id, lat, lon" of the caches with coordinates, at their effective
+# position; add "AND ..." conditions on c / n after it.
+EFFECTIVE_POSITIONS_SQL = (
+    f"SELECT c.id, {EFFECTIVE_LAT_SQL}, {EFFECTIVE_LON_SQL} "
+    "FROM caches c LEFT JOIN user_notes n ON n.cache_id = c.id "
+    "WHERE c.latitude IS NOT NULL AND c.longitude IS NOT NULL"
+)
+
+
+def refresh_cache_distances(session, cache_ids: list[int]) -> None:
+    """#1307: recalculate distance and bearing of *cache_ids* from the active
+    centre point, at their effective position — after their corrected
+    coordinates were set or cleared, so the Distance column, sorting and
+    distance filters follow at once without a full recalculate_distances().
+    Without a centre point the values are cleared, as for a new cache.
+
+    Runs in the caller's *session*, so it commits with the change."""
+    if not cache_ids:
+        return
+    from opensak import geodesy
+    from opensak.filters.engine import distance_km_batch
+    from opensak.gui.settings import get_settings
+
+    s = get_settings()
+    lat0, lon0 = s.home_lat, s.home_lon
+    ids = sorted(set(cache_ids))
+    for start in range(0, len(ids), RELOAD_CHUNK_SIZE):
+        chunk = ids[start:start + RELOAD_CHUNK_SIZE]
+        params = {f"i{n}": cid for n, cid in enumerate(chunk)}
+        marks = ", ".join(f":{name}" for name in params)
+        rows = session.execute(
+            text(f"{EFFECTIVE_POSITIONS_SQL} AND c.id IN ({marks})"), params,
+        ).fetchall()
+        if not rows:
+            continue
+        if not lat0 or not lon0:
+            session.execute(
+                text("UPDATE caches SET distance = NULL, bearing = NULL WHERE id = :id"),
+                [{"id": r[0]} for r in rows],
+            )
+            continue
+        dists = distance_km_batch(lat0, lon0, [r[1] for r in rows], [r[2] for r in rows])
+        session.execute(
+            text("UPDATE caches SET distance = :d, bearing = :b WHERE id = :id"),
+            [
+                {"d": float(d), "b": geodesy.bearing(lat0, lon0, r[1], r[2]), "id": r[0]}
+                for r, d in zip(rows, dists)
+            ],
+        )
+
 
 def recalculate_distances(lat: float, lon: float, db_path: Path | None = None) -> int:
     """Recompute distance and bearing for every cache and persist to the DB.
+
+    Measured to each cache's effective position: its corrected coordinates
+    when set (#1307), see EFFECTIVE_POSITIONS_SQL.
 
     Called once whenever the active centre point changes (not on every table
     refresh). Uses distance_km_batch() which dispatches to Haversine or
@@ -1760,9 +2077,7 @@ def recalculate_distances(lat: float, lon: float, db_path: Path | None = None) -
             return [_scalar(la, lo) for la, lo in zip(lats, lons)]
 
     with session_on(db_path) as session:
-        rows = session.execute(
-            text("SELECT id, latitude, longitude FROM caches WHERE latitude IS NOT NULL AND longitude IS NOT NULL")
-        ).fetchall()
+        rows = session.execute(text(EFFECTIVE_POSITIONS_SQL)).fetchall()
 
         if not rows:
             logger.info("recalculate_distances: no rows with coordinates, skipping")
@@ -1839,6 +2154,10 @@ def distances_up_to_date(lat: float, lon: float, db_path: Path | None = None) ->
     3. No cache with coordinates is missing its distance — e.g. caches a
        merge import added after the last recalculation, which the single
        spot-check row can't see.
+    4. #1307: the same spot-check on the first cache with corrected
+       coordinates, measured to them. Distances calculated before #1307
+       used the listed position, so this makes the first start after the
+       update recalculate once.
 
     *db_path*: as for recalculate_distances().
 
@@ -1854,9 +2173,19 @@ def distances_up_to_date(lat: float, lon: float, db_path: Path | None = None) ->
     with session_on(db_path) as session:
         row = session.execute(
             text(
-                "SELECT latitude, longitude, distance FROM caches "
-                "WHERE latitude IS NOT NULL AND longitude IS NOT NULL "
-                "ORDER BY id LIMIT 1"
+                f"SELECT {EFFECTIVE_LAT_SQL}, {EFFECTIVE_LON_SQL}, c.distance "
+                "FROM caches c LEFT JOIN user_notes n ON n.cache_id = c.id "
+                "WHERE c.latitude IS NOT NULL AND c.longitude IS NOT NULL "
+                "ORDER BY c.id LIMIT 1"
+            )
+        ).fetchone()
+        corrected_row = session.execute(
+            text(
+                "SELECT n.corrected_lat, n.corrected_lon, c.distance "
+                "FROM user_notes n JOIN caches c ON c.id = n.cache_id "
+                f"WHERE {_CORRECTED_SQL} "
+                "AND c.latitude IS NOT NULL AND c.longitude IS NOT NULL "
+                "ORDER BY n.cache_id LIMIT 1"
             )
         ).fetchone()
 
@@ -1891,12 +2220,15 @@ def distances_up_to_date(lat: float, lon: float, db_path: Path | None = None) ->
     if abs(calc_lat - lat) > _COORD_EPSILON or abs(calc_lon - lon) > _COORD_EPSILON:
         return False
 
-    row_lat, row_lon, stored_distance = row
-    if stored_distance is None:
-        return False
-    fresh_distance = distance_km(lat, lon, row_lat, row_lon)
-    if abs(fresh_distance - stored_distance) > _DISTANCE_EPSILON_KM:
-        return False
+    for spot in (row, corrected_row):
+        if spot is None:
+            continue
+        row_lat, row_lon, stored_distance = spot
+        if stored_distance is None:
+            return False
+        fresh_distance = distance_km(lat, lon, row_lat, row_lon)
+        if abs(fresh_distance - stored_distance) > _DISTANCE_EPSILON_KM:
+            return False
 
     # Served by the partial index ix_caches_distance_missing (migration 25),
     # so this stays cheap on large databases.

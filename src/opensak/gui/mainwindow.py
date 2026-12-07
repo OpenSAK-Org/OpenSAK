@@ -6,14 +6,14 @@ from __future__ import annotations
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Optional, cast
-from PySide6.QtCore import QEventLoop, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QVBoxLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QStatusBar,
     QToolBar, QPushButton, QComboBox, QApplication,
     QSizePolicy, QMessageBox, QWidgetAction, QStackedWidget,
-    QProgressDialog
+    QProgressDialog, QMenu
 )
 
 from opensak.gui.icon import OpenSAKMessageBox as QMessageBox
@@ -198,6 +198,9 @@ class InfoBar(QFrame):
         self._owned_lbl.setText(str(owned))
 
 
+# Longer macro names are shortened on their Macros toolbar button (#1271).
+_MACRO_BUTTON_MAX = 30
+
 # Up to this many caches changed by one macro run are refreshed row by row;
 # more trigger a single full reload of the cache list (see end_macro()).
 _MACRO_ROW_REFRESH_LIMIT = 50
@@ -231,6 +234,11 @@ class MainWindow(QMainWindow):
         self._current_filterset = FilterSet()
         self._current_sort = SortSpec("name", ascending=True)
         self._active_filter_name = ""
+        # #1308: the name shown for a filter that is not a saved profile —
+        # a status-bar count click ("Found") or a macro's label. Kept apart
+        # from _active_filter_name, which is only ever a saved profile
+        # applied as it is, and is what gets stored for the database.
+        self._filter_label = ""
         self._trip_planner_win: TripPlannerDialog | None = None
         self._db_count: int = 0
         self._map_maximized: bool = False
@@ -251,6 +259,9 @@ class MainWindow(QMainWindow):
         # without needing to cancel/terminate the older QThread — see
         # RefreshWorker's docstring and _on_refresh_result() below.
         self._refresh_generation: int = 0
+        # #1315: generation of a refresh after a bulk action, whose result
+        # should offer to clear a filter it left empty (None = no offer).
+        self._offer_clear_filter_generation: Optional[int] = None
         self._active_refresh_workers: list[RefreshWorker] = []
         # Start time per refresh generation, for the timing log lines in
         # _on_refresh_result(). Popped when the result (or error) comes back.
@@ -277,9 +288,12 @@ class MainWindow(QMainWindow):
         self._apply_saved_shortcuts()
         self._macro_shortcut_actions: list[QAction] = []
         self._apply_macro_shortcuts()
+        self._apply_user_flag_shortcut_defaults()
         self._setup_search_bar()
+        self._setup_macro_toolbar()
         self._setup_statusbar()
         self._restore_state()
+        self._hide_empty_macro_toolbar()
         self._update_title()
         self._reload_home_combo()
         self._reload_db_combo()
@@ -291,6 +305,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1000, self._maybe_offer_appimage_integration)
         # Tjek for opdateringer i baggrunden (5 sek forsinkelse — GUI er klar)
         QTimer.singleShot(5000, self._check_update_background)
+        # #1342: macros from OpenSAK-Macros, at most once a day.
+        QTimer.singleShot(9000, self._check_macro_updates_background)
         QTimer.singleShot(7000, self._check_setup_complete)
 
     # ── UI setup ──────────────────────────────────────────────────────────────
@@ -345,12 +361,16 @@ class MainWindow(QMainWindow):
 
         self._detail_panel = CacheDetailPanel()
         self._detail_panel.corrected_coords_changed.connect(self._on_corrected_coords_changed)
+        # #1241: a boolean custom field switched in one place shows in the other
+        self._detail_panel.custom_values_changed.connect(self._cache_table.refresh_custom)
+        self._cache_table.custom_value_changed.connect(self._detail_panel.refresh_custom)
         self._bottom_splitter.addWidget(self._detail_panel)
 
         # Map widget
         from opensak.gui.map_widget import MapWidget
-        self._map_widget = MapWidget(draw_button=True)
+        self._map_widget = MapWidget(draw_button=True, single_cache_button=True)
         self._map_widget.cache_selected.connect(self._on_map_cache_selected)
+        self._map_widget.single_cache_toggled.connect(self._on_map_single_cache_toggled)
         self._map_widget.filter_by_shape_requested.connect(self._filter_by_map_shape)
         self._map_widget.set_corrected_requested.connect(self._on_set_corrected_from_map)
         self._map_widget.maximize_requested.connect(self._toggle_maximize_map)
@@ -481,19 +501,28 @@ class MainWindow(QMainWindow):
         # filter, or (the original action) every cache in the database.
         self._user_flags_menu = wp_menu.addMenu(tr("menu_user_flags"))
 
-        act_flag_filtered = QAction(tr("action_flag_filtered"), self)
-        act_flag_filtered.triggered.connect(lambda: self._set_flag_for_filtered(True))
-        self._user_flags_menu.addAction(act_flag_filtered)
-
-        act_unflag_filtered = QAction(tr("action_unflag_filtered"), self)
-        act_unflag_filtered.triggered.connect(lambda: self._set_flag_for_filtered(False))
-        self._user_flags_menu.addAction(act_unflag_filtered)
+        # Issue #1314: one key to show only the flagged caches (GSAK's F8).
+        # The default shortcuts of these actions are set by
+        # _apply_user_flag_shortcut_defaults(), after the macro shortcuts.
+        self._act_show_flagged = QAction(tr("action_show_flagged_only"), self)
+        self._act_show_flagged.triggered.connect(self._show_flagged_only)
+        self._user_flags_menu.addAction(self._act_show_flagged)
 
         self._user_flags_menu.addSeparator()
 
-        act_clear_flags = QAction(tr("action_clear_flags"), self)
-        act_clear_flags.triggered.connect(self._clear_all_flags)
-        self._user_flags_menu.addAction(act_clear_flags)
+        self._act_flag_filtered = QAction(tr("action_flag_filtered"), self)
+        self._act_flag_filtered.triggered.connect(lambda: self._set_flag_for_filtered(True))
+        self._user_flags_menu.addAction(self._act_flag_filtered)
+
+        self._act_unflag_filtered = QAction(tr("action_unflag_filtered"), self)
+        self._act_unflag_filtered.triggered.connect(lambda: self._set_flag_for_filtered(False))
+        self._user_flags_menu.addAction(self._act_unflag_filtered)
+
+        self._user_flags_menu.addSeparator()
+
+        self._act_clear_flags = QAction(tr("action_clear_flags"), self)
+        self._act_clear_flags.triggered.connect(self._clear_all_flags)
+        self._user_flags_menu.addAction(self._act_clear_flags)
 
         wp_menu.addSeparator()
 
@@ -653,11 +682,12 @@ class MainWindow(QMainWindow):
             examples_menu.addAction(act)
         examples_menu.setEnabled(not examples_menu.isEmpty())
 
-        # #1173: the shared macro repository, in the browser.
+        # #1342: install from the shared macro repository (#1173) in the
+        # Macro manager's Browse dialog, which links to it on GitHub.
         macros_menu.addSeparator()
-        self._act_find_macros = QAction(tr("action_find_more_macros"), self)
-        self._act_find_macros.triggered.connect(self._open_macros_repo)
-        macros_menu.addAction(self._act_find_macros)
+        self._act_browse_macros = QAction(tr("action_browse_macros"), self)
+        self._act_browse_macros.triggered.connect(self._browse_macros)
+        macros_menu.addAction(self._act_browse_macros)
 
         # ── Hjælp ─────────────────────────────────────────────────────────────
         help_menu = menubar.addMenu(tr("menu_help"))
@@ -708,6 +738,17 @@ class MainWindow(QMainWindow):
         help_menu.addAction(act_file_locations)
 
         help_menu.addSeparator()
+
+        # Issue #1230: where other users are. Users who came through GitHub
+        # or the GSAK forum may never hear of the Facebook group, and some
+        # aren't on Facebook at all, so all channels are offered together.
+        from opensak.utils.community import COMMUNITY_LINKS
+        self._community_menu = QMenu(tr("menu_community"), self)
+        for key, url in COMMUNITY_LINKS:
+            act = QAction(tr(key), self)
+            act.triggered.connect(lambda _=False, u=url: self._open_community_link(u))
+            self._community_menu.addAction(act)
+        help_menu.addMenu(self._community_menu)
 
         act_support = QAction(tr("action_support_opensak"), self)
         act_support.triggered.connect(self._open_support_page)
@@ -942,6 +983,7 @@ class MainWindow(QMainWindow):
         )
         sb = QToolBar(tr("search"))
         sb.setObjectName("search_toolbar")
+        self._search_toolbar = sb
         sb.setMovable(False)
         # Issue #86 follow-up: forhindre at brugeren skjuler søgelinjen via
         # højreklik-menu på toolbar-området. toggleViewAction() er den action
@@ -1683,7 +1725,7 @@ class MainWindow(QMainWindow):
             return combined
         return quick_fs
 
-    def _refresh_cache_list(self) -> None:
+    def _refresh_cache_list(self, offer_clear_if_empty: bool = False) -> None:
         """Reload caches from DB applying current filters.
 
         Combines the advanced filter (self._current_filterset, set via the
@@ -1700,12 +1742,21 @@ class MainWindow(QMainWindow):
         finishes (e.g. two quick database switches, or fast typing in the
         search box), the older worker's result is discarded by generation
         number rather than cancelled — see RefreshWorker's docstring.
+
+        #1315: *offer_clear_if_empty* is for bulk actions (clearing flags,
+        deleting or moving caches) that can leave the active filter with no
+        caches. If the reloaded list is empty, the user is asked whether to
+        clear the filter, instead of being left with an empty list and no
+        explanation. Ordinary refreshes (typing in a search box, choosing a
+        filter) never ask.
         """
         _t0 = time.monotonic()
         fs = self._build_active_filterset()
 
         self._refresh_generation += 1
         generation = self._refresh_generation
+        if offer_clear_if_empty:
+            self._offer_clear_filter_generation = generation
         map_enabled = get_settings().map_enabled
 
         # Issue #647: wait cursor while the worker runs, so a multi-second
@@ -1735,6 +1786,18 @@ class MainWindow(QMainWindow):
         self._active_refresh_workers.append(worker)
         worker.start()
 
+    def _discard_pending_refreshes(self) -> None:
+        """Make the result of every RefreshWorker still running stale.
+
+        For code that fills the table itself instead of through
+        _refresh_cache_list(). #1325: a macro calling opensak.clear_filter()
+        and then opensak.filter{} got its filtered list shown at once, but
+        the full list the clear had started loading in the background
+        arrived afterwards and replaced it, with the filter still active.
+        """
+        self._refresh_generation += 1
+        self._offer_clear_filter_generation = None
+
     def _on_refresh_result(
         self, generation: int, table_caches: list, map_caches: list,
         custom_values: object = None,
@@ -1757,6 +1820,7 @@ class MainWindow(QMainWindow):
         if self._macro_pending_select:
             code, self._macro_pending_select = self._macro_pending_select, None
             self._cache_table.select_by_gc_code(code)
+        self._clear_detail_if_filtered_out()
         logger.info(
             "mainwindow: cache_table.load_caches done (+%.2fs)",
             time.monotonic() - _t0,
@@ -1778,6 +1842,49 @@ class MainWindow(QMainWindow):
             "mainwindow: _refresh_cache_list done (+%.2fs total)",
             time.monotonic() - _t0,
         )
+        # #1315: a superseded result returned above, so this is the newest
+        # refresh; it covers a pending offer from an earlier bulk action too.
+        if self._offer_clear_filter_generation is not None:
+            self._offer_clear_filter_generation = None
+            self._offer_to_clear_empty_filter()
+
+    def _offer_to_clear_empty_filter(self) -> None:
+        """#1315: after a bulk action, ask whether to clear a filter that no
+        longer matches any cache. Asks only when the list is empty, a filter
+        is in effect and the database still has caches, so clearing the
+        filter would show something."""
+        if self._cache_table.row_count() != 0:
+            return
+        if not self._has_active_filter() or not getattr(self, "_db_count", 0):
+            return
+        reply = QMessageBox.question(
+            self,
+            tr("filter_no_results_title"),
+            tr("filter_now_empty_msg"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._clear_filter()
+
+    def _clear_detail_if_filtered_out(self) -> None:
+        """#1313: empty the detail panel when the cache it shows is no longer
+        in the list, e.g. after a filter that hides it.
+
+        load_caches() always drops the table's selection, but the detail
+        panel kept showing the old cache, so it looked as if it still matched
+        the filter. The panel is emptied the same way as when a database is
+        opened, and the waypoint actions that act on it are disabled. A cache
+        that is still in the list stays shown.
+        """
+        gc_code = self._detail_panel.current_gc_code
+        if gc_code is None:
+            return
+        if any(c.gc_code == gc_code for c in self._cache_table.get_all_caches()):
+            return
+        self._detail_panel.clear()
+        self._act_wp_edit.setEnabled(False)
+        self._act_wp_delete.setEnabled(False)
 
     def _on_refresh_error(self, generation: int, message: str) -> None:
         """A RefreshWorker's query raised — surface it without crashing the
@@ -1788,6 +1895,7 @@ class MainWindow(QMainWindow):
         self._refresh_started_at.pop(generation, None)
         logger.error("mainwindow: RefreshWorker failed (generation=%s): %s", generation, message)
         if generation == self._refresh_generation:
+            self._offer_clear_filter_generation = None   # #1315: no list to judge
             self._statusbar.showMessage(tr("status_refresh_failed"), 6000)
 
     def _cleanup_refresh_worker(self, worker: RefreshWorker) -> None:
@@ -1810,8 +1918,8 @@ class MainWindow(QMainWindow):
         self._db_count = total_in_db
 
         # Filter name: named profile > generic "Active" > empty (shows None)
-        if self._active_filter_name:
-            filter_name = self._active_filter_name
+        if self._filter_display_name():
+            filter_name = self._filter_display_name()
         elif self._current_filterset.active_count() > 0:
             filter_name = tr("infobar_filter_active", count=self._current_filterset.active_count())
         else:
@@ -1893,7 +2001,8 @@ class MainWindow(QMainWindow):
         else:
             return
 
-        self._on_filter_applied(fs, self._current_sort, label)
+        # #1308: "Found" etc. is a label, not a saved profile.
+        self._on_filter_applied(fs, self._current_sort, "", label=label)
 
     def _build_current_filterset(self) -> FilterSet:
         """Build a FilterSet from the current quick filter + search box."""
@@ -2022,6 +2131,22 @@ class MainWindow(QMainWindow):
             return
         self._detail_panel.show_cache(full)
         self._map_widget.set_active_cache(full.gc_code)
+        self._show_selection_on_map(full)
+        self._act_wp_edit.setEnabled(True)
+        self._act_wp_delete.setEnabled(True)
+        if full.latitude and full.longitude:
+            coords = format_coords(full.latitude, full.longitude, get_settings().coord_format)
+            self._statusbar.showMessage(
+                f"{full.gc_code} — {full.name} ({coords})"
+            )
+
+    def _show_selection_on_map(self, full: Cache) -> None:
+        """Show the selected cache on the map: its surroundings (nearby
+        view, #718), or — with "selected cache only" switched on with the
+        map button (#1328) — just the cache and its own waypoints."""
+        if get_settings().map_single_cache:
+            self._map_widget.show_single_cache(full)
+            return
         center_lat, center_lon = effective_coords(full)
         if center_lat is not None and center_lon is not None:
             # Issue #718: split-screen map shows the selected cache's own
@@ -2057,13 +2182,14 @@ class MainWindow(QMainWindow):
             # the old behaviour (pan only works if the cache happens to
             # already be in the currently-loaded overview marker set).
             self._map_widget.pan_to_cache(full.gc_code)
-        self._act_wp_edit.setEnabled(True)
-        self._act_wp_delete.setEnabled(True)
-        if full.latitude and full.longitude:
-            coords = format_coords(full.latitude, full.longitude, get_settings().coord_format)
-            self._statusbar.showMessage(
-                f"{full.gc_code} — {full.name} ({coords})"
-            )
+
+    def _on_map_single_cache_toggled(self, on: bool) -> None:
+        """Issue #1328: the map button switched between the selected
+        cache alone and the caches around it — redraw the selection."""
+        gc_code = self._detail_panel.current_gc_code
+        full = self._load_full_cache(gc_code) if gc_code else None
+        if full is not None:
+            self._show_selection_on_map(full)
 
     def _on_map_cache_selected(self, gc_code: GcCode) -> None:
         """Kaldes når brugeren klikker på en pin på kortet."""
@@ -2349,6 +2475,7 @@ class MainWindow(QMainWindow):
                 session, fs, self._current_sort,
                 columns=self._visible_table_columns(),
             )
+        self._discard_pending_refreshes()
         self._cache_table.load_caches(caches)
         count = self._cache_table.row_count()
         if count == 1:
@@ -2435,6 +2562,8 @@ class MainWindow(QMainWindow):
                 self._detail_panel.show_cache(full)
             else:
                 self._detail_panel.refresh_sizes()
+            if getattr(self, "_macro_dialog", None) is not None:
+                self._macro_dialog.refresh_sizes()
 
     # ── Tastaturgenveje ────────────────────────────────────────────────────────
 
@@ -2470,21 +2599,62 @@ class MainWindow(QMainWindow):
             ("maximize_map",      "shortcut_maximize_map",      [self._act_maximize_map]),
             ("popout_map",        "shortcut_popout_map",        [self._act_popout_map]),
             ("autofit_columns",   "shortcut_autofit_columns",   [self._act_autofit_columns]),
+            # Issue #1314: GSAK-style keys for the user flags.
+            ("show_flagged",      "shortcut_show_flagged",      [self._act_show_flagged]),
+            ("flag_filtered",     "shortcut_flag_filtered",     [self._act_flag_filtered]),
+            ("unflag_filtered",   "shortcut_unflag_filtered",   [self._act_unflag_filtered]),
+            ("clear_flags",       "shortcut_clear_flags",       [self._act_clear_flags]),
         ]
+
+    # Issue #1314: settings keys whose default shortcut is set here rather
+    # than when the action is created — see _apply_user_flag_shortcut_defaults().
+    _USER_FLAG_SHORTCUT_KEYS = ("show_flagged", "flag_filtered", "unflag_filtered", "clear_flags")
+
+    def _apply_user_flag_shortcut_defaults(self) -> None:
+        """Issue #1314: give the User Flags actions their GSAK-style default
+        keys (F8, Shift+F6, Shift+F7, F7), unless the user chose their own
+        in Keyboard Shortcuts, or already uses the key for a macro — the
+        issue's own workaround binds a macro to F8. Two actions with the
+        same key would both stop working (issue #678)."""
+        from PySide6.QtCore import QSettings
+        from opensak.gui.dialogs.shortcuts_dialog import _DEFAULTS
+        s = QSettings("OpenSAK Project", "OpenSAK")
+        macro_keys = {
+            seq.toString(QKeySequence.SequenceFormat.PortableText)
+            for act in self._macro_shortcut_actions for seq in act.shortcuts()
+        }
+        for key, _label, actions in self._shortcut_registry:
+            # Issue #1336: a saved value, also an empty one (a key the user
+            # removed), is the user's choice and wins over the default.
+            if key not in self._USER_FLAG_SHORTCUT_KEYS or s.value(f"shortcuts/{key}") is not None:
+                continue
+            default = QKeySequence(_DEFAULTS[key])
+            if default.toString(QKeySequence.SequenceFormat.PortableText) in macro_keys:
+                continue
+            for act in actions:
+                act.setShortcut(default)
 
     def _apply_saved_shortcuts(self) -> None:
         from PySide6.QtCore import QSettings
         s = QSettings("OpenSAK Project", "OpenSAK")
         for key, _label, actions in self._shortcut_registry:
-            saved = s.value(f"shortcuts/{key}", "")
-            if saved:
-                seq = QKeySequence(str(saved))
-                for act in actions:
-                    act.setShortcut(seq)
+            saved = s.value(f"shortcuts/{key}")
+            if saved is None:
+                continue  # never changed: the action keeps its default key
+            # Issue #1336: an empty value is a key the user removed in
+            # Keyboard Shortcuts — it must stay removed after a restart.
+            seq = QKeySequence(str(saved)) if saved else QKeySequence()
+            for act in actions:
+                act.setShortcut(seq)
 
     def _open_shortcuts(self) -> None:
         from opensak.gui.dialogs.shortcuts_dialog import ShortcutsDialog
         from PySide6.QtCore import QSettings
+        portable = QKeySequence.SequenceFormat.PortableText
+        before = {
+            key: actions[0].shortcut().toString(portable)
+            for key, _label, actions in self._shortcut_registry
+        }
         dlg = ShortcutsDialog(self._shortcut_registry, self)
         if dlg.exec():
             new_shortcuts = dlg.get_shortcuts()
@@ -2493,8 +2663,14 @@ class MainWindow(QMainWindow):
                 seq_str = new_shortcuts.get(key, "")
                 if seq_str:
                     s.setValue(f"shortcuts/{key}", seq_str)
-                else:
-                    s.remove(f"shortcuts/{key}")
+                elif before[key]:
+                    # Issue #1336: the user removed the key. Save it as an
+                    # empty value — removing the setting meant "use the
+                    # default", so the default key came back at next start.
+                    s.setValue(f"shortcuts/{key}", "")
+                # No key before and none now: leave the setting as it is,
+                # so a user-flag action that gave its default key to a
+                # macro (#1314) still gets it back if the macro goes.
                 seq = QKeySequence(seq_str) if seq_str else QKeySequence()
                 for act in actions:
                     act.setShortcut(seq)
@@ -2830,7 +3006,7 @@ class MainWindow(QMainWindow):
             self._detail_panel.clear()
             self._act_wp_edit.setEnabled(False)
             self._act_wp_delete.setEnabled(False)
-            self._refresh_cache_list()
+            self._refresh_cache_list(offer_clear_if_empty=True)
             self._statusbar.showMessage(
                 tr("status_cache_deleted", gc_code=cache.gc_code), 3000
             )
@@ -2858,7 +3034,7 @@ class MainWindow(QMainWindow):
             self._detail_panel.clear()
             self._act_wp_edit.setEnabled(False)
             self._act_wp_delete.setEnabled(False)
-            self._refresh_cache_list()
+            self._refresh_cache_list(offer_clear_if_empty=True)
             self._statusbar.showMessage(
                 tr("status_deleted_count", count=len(gc_codes)), 3000
             )
@@ -2886,18 +3062,31 @@ class MainWindow(QMainWindow):
             self._detail_panel.clear()
             self._act_wp_edit.setEnabled(False)
             self._act_wp_delete.setEnabled(False)
-            self._refresh_cache_list()
+            self._refresh_cache_list(offer_clear_if_empty=True)
             self._statusbar.showMessage(
                 tr("status_deleted_count", count=len(gc_codes)), 3000
             )
 
     def _bulk_delete_caches(self, gc_codes: list[str]) -> None:
-        """Delete caches and all child records by GC codes (bulk SQL)."""
+        """Delete caches and all child records by GC codes (bulk SQL).
+
+        #645: the delete runs on the GUI thread, about 2 s for 60,000 caches
+        and longer on a slow disk or with a virus scanner, so a wait cursor
+        and a status message show that OpenSAK is working. The status bar is
+        repainted directly rather than through processEvents(), so no other
+        event (a refresh result, a click) runs in the middle of the delete.
+        """
         from opensak.db.cache_delete import delete_caches
         from opensak.db.database import optimize_database
-        with get_session() as session:
-            delete_caches(session, gc_codes)
-        optimize_database()   # #1048
+        self._statusbar.showMessage(tr("status_deleting_count", count=len(gc_codes)))
+        self._statusbar.repaint()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            with get_session() as session:
+                delete_caches(session, gc_codes)
+            optimize_database()   # #1048
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _set_flag_for_filtered(self, flagged: bool) -> None:
         """Issue #293: set or clear the user flag on every cache in the
@@ -2919,10 +3108,29 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
         changed = set_user_flag((c.gc_code for c in caches), flagged)
-        self._refresh_cache_list()
+        self._refresh_cache_list(offer_clear_if_empty=True)
         self._statusbar.showMessage(
             tr("status_flags_set" if flagged else "status_flags_unset", count=changed), 3000
         )
+
+    def _show_flagged_only(self) -> None:
+        """Issue #1314: filter the list to the flagged caches, like F8 in
+        GSAK. Clear filter (Esc) goes back to all caches."""
+        from opensak.db.models import Cache as CacheModel
+        from opensak.filters.engine import UserFlagFilter
+        with get_session() as session:
+            any_flagged = session.query(CacheModel.id).filter(
+                CacheModel.user_flag == True  # noqa: E712
+            ).first() is not None
+        if not any_flagged:
+            # Not the "no results" dialog of Set filter: there is nothing
+            # to adjust, and a hotkey shouldn't open a dialog.
+            self._statusbar.showMessage(tr("filter_lp_no_flagged"), 5000)
+            return
+        fs = FilterSet(mode="AND")
+        fs.add(UserFlagFilter(True))
+        # #1308: a label, not a saved profile.
+        self._on_filter_applied(fs, self._current_sort, "", label=tr("filter_label_flagged"))
 
     def _clear_all_flags(self) -> None:
         """Fjern alle flag (user_flag=False) på alle caches i aktiv database."""
@@ -2939,7 +3147,7 @@ class MainWindow(QMainWindow):
                 session.query(CacheModel).filter(
                     CacheModel.user_flag == True  # noqa: E712
                 ).update({CacheModel.user_flag: False}, synchronize_session=False)
-            self._refresh_cache_list()
+            self._refresh_cache_list(offer_clear_if_empty=True)
             self._statusbar.showMessage(tr("status_flags_cleared"), 3000)
 
     def _open_move_caches_dialog(self) -> None:
@@ -2974,7 +3182,7 @@ class MainWindow(QMainWindow):
         self._detail_panel.clear()
         self._act_wp_edit.setEnabled(False)
         self._act_wp_delete.setEnabled(False)
-        self._refresh_cache_list()
+        self._refresh_cache_list(offer_clear_if_empty=True)
 
     def _on_flags_changed(self) -> None:
         """Opdatér statuslinjen når et flag toggler."""
@@ -3062,6 +3270,7 @@ class MainWindow(QMainWindow):
                         # sort er altid "name" (filter-dialogen har ingen
                         # sort-valg) og ville ellers overskrive brugerens valg.
                         self._active_filter_name = profile.name
+                        self._filter_label = ""
                         self._set_clear_filter_active(True)
                         if hasattr(self, "_filter_lbl"):
                             self._filter_lbl.setText(f"🔍 {profile.name}")
@@ -3073,6 +3282,7 @@ class MainWindow(QMainWindow):
         # Ingen gemt profil — nulstil filter
         self._current_filterset = FilterSet()
         self._active_filter_name = ""
+        self._filter_label = ""
         self._set_clear_filter_active(self._has_active_filter())
         if hasattr(self, "_filter_lbl"):
             self._filter_lbl.setText("")
@@ -3162,7 +3372,8 @@ class MainWindow(QMainWindow):
             return  # too few points — the map only offers this for valid shapes
         self._show_filter_dialog(filterset, "", initial_tab="line_polygon")
 
-    def _on_filter_applied(self, filterset, sort, profile_name: str) -> None:
+    def _on_filter_applied(self, filterset, sort, profile_name: str,
+                           label: str = "") -> None:
         with get_session() as session:
             # `sort` from the dialog is always SortSpec("name") — ignore it
             # and keep the user's column sort for this database.
@@ -3183,26 +3394,37 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self._show_filter_dialog(filterset, profile_name))
             return
 
-        self._show_filter_result(filterset, profile_name, caches)
+        self._show_filter_result(filterset, profile_name, caches, label=label)
 
-    def _show_filter_result(self, filterset, profile_name: str, caches: list) -> None:
+    def _show_filter_result(self, filterset, profile_name: str, caches: list,
+                            label: str = "") -> None:
         """Make *filterset* the active filter and show its (non-empty) *caches*,
         queried with _with_search_boxes().
 
-        Shared by the "Set filter" dialog and Lua macros (opensak.filter).
+        Shared by the "Set filter" dialog, the status-bar count clicks and
+        Lua macros (opensak.filter).
+
+        #1308: *profile_name* is a saved profile that *filterset* is, as it
+        is, or "" for any other filter; only a profile name becomes the
+        active profile (toolbar dropdown) and is stored for the database.
+        *label* names a filter that is not a profile, in the 🔍 label, the
+        info bar, opensak.filter_name() and {filter} in export file names.
         """
         self._current_filterset = filterset
         self._active_filter_name = profile_name
+        self._filter_label = "" if profile_name else label
         self._save_sort_for_active_db()
         self._set_clear_filter_active(True)
-        label = profile_name if profile_name else tr("filter_active_label")
-        self._filter_lbl.setText(f"🔍 {label}")
+        shown = self._filter_display_name() or tr("filter_active_label")
+        self._filter_lbl.setText(f"🔍 {shown}")
         # Signals blocked: *caches* is already the result without a preset.
         self._quick_filter.blockSignals(True)
         self._quick_filter.setCurrentIndex(0)
         self._quick_filter.blockSignals(False)
         self._populate_filter_profile_combo(select_name=profile_name)
+        self._discard_pending_refreshes()
         self._cache_table.load_caches(caches)
+        self._clear_detail_if_filtered_out()
         if get_settings().map_enabled:
             self._update_map_filter_shape()
             self._map_widget.load_caches(
@@ -3242,6 +3464,7 @@ class MainWindow(QMainWindow):
         if name and name == self._active_filter_name:
             self._current_filterset = FilterSet()
             self._active_filter_name = ""
+            self._filter_label = ""
             self._set_clear_filter_active(self._has_active_filter())
             self._filter_lbl.setText("")
             self._populate_filter_profile_combo(select_name=None)
@@ -3274,6 +3497,7 @@ class MainWindow(QMainWindow):
     def _clear_filter(self) -> None:
         self._current_filterset = FilterSet()
         self._active_filter_name = ""
+        self._filter_label = ""
         for field in (self._search_gc, self._search_box):
             field.blockSignals(True)
             field.clear()
@@ -3300,6 +3524,28 @@ class MainWindow(QMainWindow):
         self._save_sort_for_active_db()
         self._refresh_cache_list()
         self._statusbar.showMessage(tr("status_filter_reset"), 3000)
+
+    def _filter_display_name(self) -> str:
+        """#1308: the active filter's name for display — the saved profile,
+        else the label of a status-bar click or macro filter, else ""."""
+        return self._active_filter_name or self._filter_label
+
+    def _is_saved_profile(self, name: str, filterset: FilterSet) -> bool:
+        """#1308: True if *name* is a saved filter profile and *filterset* has
+        exactly its criteria — e.g. opensak.filter_profile(), or a restored
+        filter that was a profile. A macro label that happens to match a
+        profile name, with other criteria, is not that profile."""
+        if not name:
+            return False
+        from opensak.filters.engine import FilterProfile
+        for path in FilterProfile.list_profiles():
+            try:
+                profile = FilterProfile.load(path)
+            except Exception:
+                continue
+            if profile.name == name:
+                return profile.filterset.to_dict() == filterset.to_dict()
+        return False
 
     def _has_active_filter(self) -> bool:
         """True if any filter is in effect: a saved profile, an unsaved
@@ -3392,6 +3638,7 @@ class MainWindow(QMainWindow):
         self._current_filterset = profile.filterset
         # Profilens sort ignoreres bevidst — se _load_sort_for_active_db().
         self._active_filter_name = profile.name
+        self._filter_label = ""
         self._save_sort_for_active_db()
         self._set_clear_filter_active(True)
         self._filter_lbl.setText(f"🔍 {profile.name}")
@@ -3541,7 +3788,7 @@ class MainWindow(QMainWindow):
             return
         from opensak.gui.dialogs.file_export_dialog import FileExportDialog
         dlg = FileExportDialog(
-            caches, parent=self, filter_name=self._active_filter_name,
+            caches, parent=self, filter_name=self._filter_display_name(),
             center_name=get_settings().active_home_name or "",
         )
         dlg.exec()
@@ -3564,7 +3811,7 @@ class MainWindow(QMainWindow):
             return
         from opensak.gui.dialogs.poi_export_dialog import PoiExportDialog
         dlg = PoiExportDialog(
-            caches, parent=self, filter_name=self._active_filter_name,
+            caches, parent=self, filter_name=self._filter_display_name(),
             center_name=get_settings().active_home_name or "",
         )
         dlg.exec()
@@ -3645,8 +3892,9 @@ class MainWindow(QMainWindow):
             self._macro_manager = MacroManagerDialog(
                 host=self, parent=self,
                 taken_shortcuts=self._taken_shortcuts,
-                shortcuts_changed=self._apply_macro_shortcuts,
+                shortcuts_changed=self._macro_shortcuts_changed,
                 edit_macro=self._edit_macro,
+                toolbar_changed=self._macro_toolbar_changed,
             )
         return self._macro_manager
 
@@ -3664,6 +3912,12 @@ class MainWindow(QMainWindow):
         if self._macro_dialog.open_path(path) and error:
             self._macro_dialog.show_error(error)
 
+    def _macro_shortcuts_changed(self) -> None:
+        """A shortcut was set in the Macro manager: the shortcut actions, and
+        the tooltip of the macro's toolbar button."""
+        self._apply_macro_shortcuts()
+        self._refresh_macro_toolbar()
+
     def _apply_macro_shortcuts(self) -> None:
         """(Re)create the main window actions behind the macro shortcuts
         set in the Macro manager."""
@@ -3680,9 +3934,159 @@ class MainWindow(QMainWindow):
             act = QAction(path.stem, self)
             act.setShortcut(QKeySequence(seq))
             act.setData(str(path))
-            act.triggered.connect(lambda _=False, p=Path(path): self._run_macro_shortcut(p))
+            act.triggered.connect(
+                lambda _=False, p=Path(path), s=seq: self._run_macro_shortcut(p, s))
             self.addAction(act)
             self._macro_shortcut_actions.append(act)
+
+    # ── Macros toolbar (#1271) ───────────────────────────────────────────────
+
+    def _setup_macro_toolbar(self) -> None:
+        """The Macros toolbar: one button per macro the user put on it in
+        the Macro manager, in the row of the search bar. It is movable, and
+        Qt keeps its place and visibility with the window state; it is
+        hidden while it has no buttons."""
+        tb = QToolBar(tr("macro_toolbar_title"), self)
+        tb.setObjectName("macro_toolbar")
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.insertToolBar(self._search_toolbar, tb)
+        self._macro_toolbar = tb
+        self._macro_toolbar_actions: list[QAction] = []
+        self._macro_toolbar_entries: Optional[list[tuple[str, str, str, bool]]] = None
+        self._refresh_macro_toolbar()
+
+    def _hide_empty_macro_toolbar(self) -> None:
+        """After restoring the window state: a toolbar without buttons is
+        never shown, nor offered in the toolbar context menu."""
+        empty = not self._macro_toolbar_actions
+        self._macro_toolbar.toggleViewAction().setVisible(not empty)
+        if empty:
+            self._macro_toolbar.setVisible(False)
+
+    def _macro_toolbar_button_entries(self) -> list[tuple[str, str, str, bool]]:
+        """(path, label, tooltip, enabled) of each button. A macro that
+        can't be read, or needs a newer macro API, gets a disabled button
+        whose tooltip says why."""
+        from opensak.macro.metadata import read_metadata
+        from opensak.macro.runtime import API_VERSION
+        from opensak.macro.shortcuts import macro_shortcut
+        from opensak.macro.toolbar import toolbar_macros
+        from opensak.utils import flags
+        if not flags.lua_macros:
+            return []
+        entries = []
+        for path in toolbar_macros():
+            info = read_metadata(path)
+            label = info.name if len(info.name) <= _MACRO_BUTTON_MAX else (
+                info.name[:_MACRO_BUTTON_MAX - 1].rstrip() + "…")
+            if info.error:
+                tip, enabled = tr("macro_mgr_unreadable", msg=info.error), False
+            elif info.needs_newer_api(API_VERSION):
+                tip, enabled = tr("macro_mgr_api_newer", needed=info.requires_api,
+                                  have=API_VERSION), False
+            else:
+                tip, enabled = info.description or info.name, True
+                seq = macro_shortcut(path)
+                if seq:
+                    tip += f" ({QKeySequence(seq).toString(QKeySequence.SequenceFormat.NativeText)})"
+            if label != info.name:
+                tip = f"{info.name}\n{tip}"
+            entries.append((str(path), label.replace("&", "&&"), tip, enabled))
+        return entries
+
+    def _refresh_macro_toolbar(self) -> None:
+        """Rebuild the buttons when the macros on the toolbar, or their
+        names, descriptions or shortcuts, changed. Called when the main
+        window becomes active, so a macro renamed in the editor or an
+        external editor gets its new name."""
+        entries = self._macro_toolbar_button_entries()
+        if entries == self._macro_toolbar_entries:
+            return
+        self._macro_toolbar_entries = entries
+        tb = self._macro_toolbar
+        was_empty = not self._macro_toolbar_actions
+        tb.clear()                      # the buttons and the separator after them
+        for act in self._macro_toolbar_actions:
+            act.deleteLater()
+        self._macro_toolbar_actions = []
+        from pathlib import Path
+        for path_text, label, tip, enabled in entries:
+            path = Path(path_text)
+            act = QAction(label, tb)
+            act.setToolTip(tip)
+            act.setEnabled(enabled)
+            act.setData(path_text)
+            act.triggered.connect(lambda _=False, p=path: self._run_macro_shortcut(p))
+            tb.addAction(act)
+            button = tb.widgetForAction(act)
+            if button is not None:
+                button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                button.customContextMenuRequested.connect(
+                    lambda pos, p=path, b=button: self._macro_toolbar_menu(p).exec(b.mapToGlobal(pos)))
+            self._macro_toolbar_actions.append(act)
+        if entries:
+            tb.addSeparator()           # apart from the search fields after it
+        empty = not entries
+        tb.toggleViewAction().setVisible(not empty)
+        if empty:
+            tb.setVisible(False)
+        elif was_empty:
+            tb.setVisible(True)         # the user just put a macro on it
+
+    def _macro_toolbar_changed(self) -> None:
+        """A macro was put on or taken off the toolbar in the Macro manager.
+        A new button shows the toolbar, also if the user had hidden it."""
+        before = len(self._macro_toolbar_actions)
+        self._refresh_macro_toolbar()
+        if len(self._macro_toolbar_actions) > before:
+            self._macro_toolbar.setVisible(True)
+
+    def _macro_toolbar_menu(self, path) -> QMenu:
+        """Right-click menu of a macro button: move it, edit the macro, or
+        take it off the toolbar."""
+        from opensak.macro.toolbar import move_on_toolbar, set_on_toolbar, toolbar_macros
+        paths = toolbar_macros()
+        index = paths.index(path) if path in paths else -1
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        def rebuild() -> None:
+            self._refresh_macro_toolbar()
+            manager = getattr(self, "_macro_manager", None)
+            if manager is not None:
+                manager.reload()
+
+        def changed() -> None:
+            # Later: the button whose menu this is goes when the toolbar
+            # is rebuilt, and its signal handler is still running.
+            QTimer.singleShot(0, rebuild)
+
+        def move(step: int) -> None:
+            if move_on_toolbar(path, step):
+                changed()
+
+        def remove() -> None:
+            set_on_toolbar(path, False)
+            changed()
+
+        left = menu.addAction(tr("macro_toolbar_move_left"))
+        left.setEnabled(index > 0)
+        left.triggered.connect(lambda _=False: move(-1))
+        right = menu.addAction(tr("macro_toolbar_move_right"))
+        right.setEnabled(0 <= index < len(paths) - 1)
+        right.triggered.connect(lambda _=False: move(1))
+        menu.addSeparator()
+        edit = menu.addAction(tr("edit"))
+        edit.triggered.connect(lambda _=False: self._edit_macro(path))
+        remove_act = menu.addAction(tr("macro_toolbar_remove"))
+        remove_act.triggered.connect(lambda _=False: remove())
+        return menu
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.ActivationChange and self.isActiveWindow()
+                and hasattr(self, "_macro_toolbar")):
+            self._refresh_macro_toolbar()
 
     def _taken_shortcuts(self, exclude) -> dict[str, str]:
         """Shortcuts in use in the main window (portable text → the action
@@ -3706,16 +4110,21 @@ class MainWindow(QMainWindow):
                 taken.setdefault(shortcut.key().toString(portable), shortcut.whatsThis() or "OpenSAK")
         return {k: v for k, v in taken.items() if k}
 
-    def _run_macro_shortcut(self, path) -> None:
-        """Run a macro from its shortcut. The output goes to the Macro
+    def _run_macro_shortcut(self, path, shortcut: str = "") -> None:
+        """Run a macro from its *shortcut*. The output goes to the Macro
         manager; with that window closed, the status bar says the macro
-        finished, and an error is shown with the choice to edit the macro."""
+        finished, and an error is shown with the choice to edit the macro.
+        opensak.shift_key() is true if Shift was held, unless the shortcut
+        itself includes Shift (#1038)."""
+        from opensak.gui.dialogs.macro_manager import shift_held
+        shift = shift_held() and "Shift+" not in QKeySequence(shortcut).toString(
+            QKeySequence.SequenceFormat.PortableText)
         manager = self._macro_manager_instance()
         if manager.isVisible():
             manager.select_path(path)
-            manager.run_path(path)
+            manager.run_path(path, shift=shift)
             return
-        error = manager.run_path(path, parent=self)
+        error = manager.run_path(path, parent=self, shift=shift)
         if error is None:
             self._statusbar.showMessage(tr("macro_mgr_shortcut_done", name=path.name), 5000)
             return
@@ -3746,7 +4155,8 @@ class MainWindow(QMainWindow):
                 columns=self._visible_table_columns(),
             )
         if caches:
-            self._show_filter_result(filterset, label, caches)
+            profile = label if self._is_saved_profile(label, filterset) else ""
+            self._show_filter_result(filterset, profile, caches, label=label)
         return len(caches)
 
     def clear_filter(self) -> None:
@@ -3772,8 +4182,9 @@ class MainWindow(QMainWindow):
             )
 
     def filter_name(self) -> str:
-        """MacroHost: name of the active filter ("" = none)."""
-        return self._active_filter_name
+        """MacroHost: name of the active filter ("" = none): the profile, or
+        the label of opensak.filter{} (#1308)."""
+        return self._filter_display_name()
 
     def active_filterset(self) -> FilterSet:
         """MacroHost: the whole active filter, quick filter and search boxes
@@ -3962,6 +4373,14 @@ class MainWindow(QMainWindow):
         from opensak.gui.dialogs.macro_form import choose_folder_for_macro
         return choose_folder_for_macro(self._macro_parent(), title, start_dir)
 
+    def set_clipboard(self, text: str) -> None:
+        """MacroHost: opensak.set_clipboard()."""
+        QApplication.clipboard().setText(text)
+
+    def get_clipboard(self) -> str:
+        """MacroHost: opensak.get_clipboard()."""
+        return QApplication.clipboard().text()
+
     def show_form(self, form, events):
         """MacroHost: opensak.form{}."""
         from opensak.gui.dialogs.macro_form import FormDialog
@@ -4010,6 +4429,12 @@ class MainWindow(QMainWindow):
         deadline = time.monotonic() + _MACRO_REFRESH_WAIT_S
         while generation in self._refresh_started_at and time.monotonic() < deadline:
             QApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+
+    def keep_alive(self) -> None:
+        """MacroHost: keep the windows painted while a macro waits
+        (opensak.get_url without a caption, #1391). Clicks and keys wait
+        until the macro goes on, so nothing new starts meanwhile."""
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents, 50)
 
     def locations_changed(self) -> None:
         """MacroHost: opensak.import_gsak() changed the user locations."""
@@ -4166,12 +4591,17 @@ class MainWindow(QMainWindow):
         from opensak.updater import changelog_url_for_version
         QDesktopServices.openUrl(QUrl(changelog_url_for_version(__version__)))
 
-    def _open_macros_repo(self) -> None:
-        """Open the shared macro repository, OpenSAK-Macros (#1173)."""
+    def _browse_macros(self) -> None:
+        """Macros → Browse and install macros…: the Macro manager, with its
+        Browse dialog on top (#1342); its log shows the download."""
+        self._open_macro_manager()
+        self._macro_manager_instance().open_browse()
+
+    def _open_community_link(self, url: str) -> None:
+        """Open one of the Help → Community links in the browser (#1230)."""
         from PySide6.QtGui import QDesktopServices
         from PySide6.QtCore import QUrl
-        from opensak.macro.metadata import MACROS_REPO_URL
-        QDesktopServices.openUrl(QUrl(MACROS_REPO_URL))
+        QDesktopServices.openUrl(QUrl(url))
 
     def _open_support_page(self) -> None:
         """Open the Open Collective support/sponsor page in the default browser."""
@@ -4246,12 +4676,48 @@ class MainWindow(QMainWindow):
         from opensak import msix
         if msix.is_msix_packaged():
             return
+        # #1111: an earlier request this session found no network — skip
+        # instead of waiting for a timeout. Help → Check for updates still
+        # tries.
+        from opensak import net
+        if net.offline_detected():
+            return
         self._update_worker = UpdateCheckWorker(
             __version__, parent=self,
             include_prereleases=get_settings().notify_about_betas,
         )
         self._update_worker.update_available.connect(self._on_update_available)
         self._update_worker.start()
+
+    def _check_macro_updates_background(self) -> None:
+        """At startup (#1342): fetch the OpenSAK-Macros index in the
+        background, at most once a day and only while "Check for macro
+        updates at startup" is on, and say in the status bar how many
+        macros have an update or were withdrawn. Nothing is installed."""
+        from opensak import net
+        from opensak.macro import repository as repo
+        from opensak.utils import flags
+        if not flags.lua_macros or not repo.startup_check_due() or net.offline_detected():
+            return
+        from opensak.gui.dialogs.macro_repository import start_task
+        start_task(self, repo.fetch_index, self._on_macro_index,
+                   lambda msg: logger.info("macro update check failed: %s", msg))
+
+    def _on_macro_index(self, index) -> None:
+        from opensak.macro import repository as repo
+        from opensak.macro.metadata import discover_macros
+        from opensak.macro.permissions import macros_dir
+        from opensak.macro.runtime import API_VERSION
+        repo.note_checked()
+        statuses = repo.match_macros(discover_macros(macros_dir()), index, API_VERSION)
+        updates = len(repo.updates(statuses))
+        withdrawn = len(repo.withdrawn_macros(statuses))
+        manager = getattr(self, "_macro_manager", None)
+        if manager is not None:
+            manager.reload()
+        if updates or withdrawn:
+            self._statusbar.showMessage(
+                tr("macro_repo_startup_notice", updates=updates, withdrawn=withdrawn), 20000)
 
     def _check_update_manual(self) -> None:
         """Kald fra menuen — viser resultat uanset om der er opdatering."""

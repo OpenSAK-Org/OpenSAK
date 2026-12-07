@@ -80,6 +80,22 @@ class TestKmlExportWorker:
         w.run()
         assert errs and "kaboom" in errs[0]
 
+    @pytest.mark.parametrize("include_found, count", [(True, 3), (False, 2)])
+    def test_run_streams_chunked_reload(self, monkeypatch, include_found, count):
+        # #1078: the dialog hands export_kml() the chunked reload generator
+        # (not a fully reloaded list), with the totals from the table rows.
+        got = {}
+
+        def fake_export_kml(caches, path, **kw):
+            got["caches"], got["kw"] = caches, kw
+            return 0
+        monkeypatch.setattr(ked, "export_kml", fake_export_kml)
+        caches = [_cache(gc_code=f"GC{i}") for i in range(3)]
+        caches[0].found = True
+        KmlWorker(caches, "/tmp/x.kml", True, include_found).run()
+        assert not isinstance(got["caches"], list)
+        assert got["kw"]["total"] == 3 and got["kw"]["count"] == count
+
     def test_run_emits_progress(self, tmp_path):
         caches = [_cache(gc_code=f"GC{i}") for i in range(3)]
         w = KmlWorker(caches, str(tmp_path / "out.kml"), True, True)
@@ -130,6 +146,7 @@ class TestKmlExportDialog:
             def __init__(self, **kw):
                 self.finished = MagicMock()
                 self.error = MagicMock()
+                self.cancelled = MagicMock()
                 self.progress = MagicMock()
 
             def start(self):
@@ -180,7 +197,8 @@ class TestKmlExportDialog:
 # ── File export worker ────────────────────────────────────────────────────────
 
 class TestFileExportWorker:
-    @pytest.mark.parametrize("fmt,suffix", [("gpx", ".gpx"), ("loc", ".loc"), ("ggz", ".ggz")])
+    @pytest.mark.parametrize("fmt,suffix", [("gpx", ".gpx"), ("loc", ".loc"), ("ggz", ".ggz"),
+                                            ("kml", ".kml")])
     def test_run_writes_file(self, tmp_path, fmt, suffix):
         out = tmp_path / f"export{suffix}"
         w = FileWorker([_cache()], out, fmt)
@@ -200,9 +218,10 @@ class TestFileExportWorker:
         w.run()
         assert errs and "gen failed" in errs[0]
 
-    @pytest.mark.parametrize("fmt,suffix", [("gpx", ".gpx"), ("loc", ".loc"), ("ggz", ".ggz")])
+    @pytest.mark.parametrize("fmt,suffix", [("gpx", ".gpx"), ("loc", ".loc"), ("ggz", ".ggz"),
+                                            ("kml", ".kml")])
     def test_failed_export_keeps_existing_file(self, tmp_path, monkeypatch, fmt, suffix):
-        # #1075: the export streams into a temporary file, so a failure
+        # #1075/#1078: the export streams into a temporary file, so a failure
         # halfway neither truncates the previous export nor leaves the
         # temporary file behind.
         def boom(caches):
@@ -219,7 +238,8 @@ class TestFileExportWorker:
         assert out.read_bytes() == b"previous export"
         assert list(tmp_path.iterdir()) == [out]
 
-    @pytest.mark.parametrize("fmt,suffix", [("gpx", ".gpx"), ("loc", ".loc"), ("ggz", ".ggz")])
+    @pytest.mark.parametrize("fmt,suffix", [("gpx", ".gpx"), ("loc", ".loc"), ("ggz", ".ggz"),
+                                            ("kml", ".kml")])
     def test_run_emits_progress(self, tmp_path, fmt, suffix):
         caches = [_cache(gc_code=f"GC{i}") for i in range(3)]
         w = FileWorker(caches, tmp_path / f"export{suffix}", fmt)
@@ -261,10 +281,11 @@ class TestFileExportDialog:
         captured = {}
 
         class FakeWorker:
-            def __init__(self, caches, output_path, fmt, use_corrected=True):
+            def __init__(self, caches, output_path, fmt, use_corrected=True, **kw):
                 captured["path"] = output_path
                 self.finished = MagicMock()
                 self.error = MagicMock()
+                self.cancelled = MagicMock()
                 self.progress = MagicMock()
 
             def start(self):
@@ -307,3 +328,18 @@ class TestFileExportDialog:
         dlg._on_error("bad")
         assert "bad" in dlg._log.toPlainText()
         assert dlg._btn_export.isEnabled() is True
+
+    def test_fits_a_short_screen_with_export_button_visible(self, qtbot):
+        """#1397: the option groups scroll, so the dialog can be made
+        shorter than its content and the Export button stays reachable
+        (it was cut off below the screen-height cap)."""
+        dlg = FileExportDialog([_cache()])
+        qtbot.addWidget(dlg)
+        dlg.setMaximumHeight(500)
+        dlg.resize(dlg.width(), 500)
+        dlg.show()
+        qtbot.waitExposed(dlg)
+        assert dlg.minimumSizeHint().height() <= 500
+        assert dlg.height() <= 500
+        assert dlg.rect().contains(dlg._btn_export.geometry())
+        assert dlg._scroll.verticalScrollBar().maximum() > 0

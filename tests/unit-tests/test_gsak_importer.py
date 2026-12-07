@@ -518,6 +518,43 @@ def test_container_mapping(db_session, tmp_path, gsak_container, expected):
     assert cache.container == expected
 
 
+# Issue #1372: "Virtual" is a real geocaching.com container size, not a GSAK
+# placeholder, and the GPX import keeps it too.
+def test_container_virtual_is_kept_1372(db_session, tmp_path):
+    db = _make_gsak_db(
+        tmp_path / "gsak.db3", caches=[{"CacheType": "V", "Container": "Virtual"}]
+    )
+    import_gsak_db(db, db_session)
+    cache = db_session.query(Cache).filter_by(gc_code="GC1TEST").one()
+    assert cache.container == "Virtual"
+
+
+def test_container_unknown_still_maps_to_not_chosen_1372(db_session, tmp_path):
+    db = _make_gsak_db(tmp_path / "gsak.db3", caches=[{"Container": "Unknown"}])
+    import_gsak_db(db, db_session)
+    cache = db_session.query(Cache).filter_by(gc_code="GC1TEST").one()
+    assert cache.container == "Not chosen"
+
+
+def test_container_virtual_gsak_and_gpx_agree_1372(db_session, tmp_path):
+    from opensak.importer import import_gpx
+    from tests.data import build_gpx, cache_wpt, write_gpx
+
+    gsak = _make_gsak_db(
+        tmp_path / "gsak.db3", caches=[{"CacheType": "V", "Container": "Virtual"}]
+    )
+    import_gsak_db(gsak, db_session)
+    gsak_container = db_session.query(Cache).filter_by(gc_code="GC1TEST").one().container
+
+    gpx = write_gpx(tmp_path, "pq.gpx", build_gpx(
+        cache_wpt("GC10FB", cache_type="Virtual Cache", container="Virtual", gs_id=4091)
+    ))
+    import_gpx(gpx, db_session)
+    gpx_container = db_session.query(Cache).filter_by(gc_code="GC10FB").one().container
+
+    assert gsak_container == gpx_container == "Virtual"
+
+
 @pytest.mark.parametrize(
     "status,available,archived",
     [
@@ -833,6 +870,36 @@ def test_parse_gsak_trackables_skips_unmatched_lines_without_crashing():
     )
     parsed = _parse_gsak_trackables(raw)
     assert [p["ref"] for p in parsed] == ["TBAB12CD", "TB999X"]
+
+
+# ── Issue #1331: GSAK's leading <BR> on every TravelBugs line ────────────────
+
+
+def test_parse_gsak_trackables_strips_leading_br_1331():
+    # Real GSAK format: every line starts with "<BR>" and ends with CRLF.
+    raw = (
+        "<BR>And we're back in the car (id = 5836847, ref = TB6QPGA)\r\n"
+        "<BR>Hedgie 1 (id = 6874668, ref = TB7WHED)\r\n"
+    )
+    assert _parse_gsak_trackables(raw) == [
+        {"name": "And we're back in the car", "ref": "TB6QPGA", "tracking_code": "5836847"},
+        {"name": "Hedgie 1", "ref": "TB7WHED", "tracking_code": "6874668"},
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["<br>", "<Br/>", "<br />", "<BR><BR> "])
+def test_parse_gsak_trackables_strips_br_variants_1331(prefix):
+    parsed = _parse_gsak_trackables(f"{prefix}Hedgie 1 (id = 6874668, ref = TB7WHED)")
+    assert parsed[0]["name"] == "Hedgie 1"
+
+
+def test_parse_gsak_trackables_keeps_rest_of_name_1331():
+    # Only the leading tag is GSAK formatting; the rest of the name is kept
+    # as GSAK stores it, including GSAK's own "(null)".
+    parsed = _parse_gsak_trackables(
+        "<BR>Block Party Nano (null) (id = 9806985, ref = TBB1ZR9)\r\n"
+    )
+    assert parsed[0]["name"] == "Block Party Nano (null)"
 
 
 def test_trackable_mapping_via_import(db_session, tmp_path):
@@ -1661,3 +1728,177 @@ def test_gsak_dummy_log_id_is_left_alone(db_session, tmp_path):
     db_session.commit()
 
     assert {lg.log_id for lg in db_session.query(Log).all()} == {"GC1TEST_-2", "2"}
+
+
+# ── Issue #1373: GPX export writes the plain gc.com log id ───────────────────
+# The GSAK importer's "<GC code>_<lLogId>" key and the GPX importer's
+# gen_<GC code>_<n> ids are internal; an export writes what GSAK writes.
+
+
+@pytest.mark.parametrize("stored, expected", [
+    ("GC19FJ0_1394478404", "1394478404"),  # GSAK database import
+    ("GC19FJ0_-2", "-2"),                  # GSAK's own note, as GSAK writes it
+    ("1394478404", "1394478404"),          # GPX import: unchanged
+    ("gen_GC19FJ0_3", "0"),                # dummy id in its GPX file
+    (None, "0"),
+    ("", "0"),
+    ("GC2OTHER_1394478404", "GC2OTHER_1394478404"),  # not this cache's prefix
+    ("GC19FJ0_abc", "GC19FJ0_abc"),        # prefix, but no number after it
+])
+def test_export_log_id(stored, expected):
+    from opensak.export.gpx_content import export_log_id
+    assert export_log_id(stored, "GC19FJ0") == expected
+
+
+def _export_and_reimport(db_session, tmp_path) -> str:
+    from opensak.db.database import reload_caches_full
+    from opensak.gps.garmin import generate_gpx
+    from opensak.importer import import_gpx
+    caches = reload_caches_full(db_session.query(Cache).all())
+    gpx = generate_gpx(caches, "export")
+    out = tmp_path / "export.gpx"
+    out.write_text(gpx, encoding="utf-8")
+    import_gpx(out, db_session)
+    db_session.commit()
+    return gpx
+
+
+def test_gpx_export_writes_plain_log_id_after_gsak_import(db_session, tmp_path):
+    db = _make_gsak_db(
+        tmp_path / "gsak.db3",
+        logs=[_gsak_log("GC1TEST", 1394478404),
+              _gsak_log("GC1TEST", -2, lType="Write note", lBy="GSAK",
+                        lDate="2025-01-02", lTime="08:00:00")],
+        logmemos=[{"lParent": "GC1TEST", "lLogId": 1394478404, "lText": "TFTC\r\nline 2"},
+                  {"lParent": "GC1TEST", "lLogId": -2, "lText": "Solved"}],
+    )
+    import_gsak_db(db, db_session)
+    db_session.commit()
+
+    gpx = _export_and_reimport(db_session, tmp_path)
+
+    assert 'groundspeak:log id="1394478404"' in gpx
+    assert 'groundspeak:log id="-2"' in gpx
+    assert "GC1TEST_" not in gpx
+    # The re-import matches both logs again: no second copy of either.
+    assert sorted(lg.log_id for lg in db_session.query(Log).all()) == [
+        "GC1TEST_-2", "GC1TEST_1394478404"]
+    cache = db_session.query(Cache).filter_by(gc_code="GC1TEST").one()
+    assert cache.log_count == 2
+
+
+def test_gpx_export_writes_zero_for_generated_log_id(db_session, tmp_path):
+    from opensak.importer import import_gpx
+    logs = [
+        {"id": "0", "type": "Write note", "date": "2025-01-02T08:00:00Z",
+         "finder": "Someone", "finder_id": "5", "text": "First note"},
+        {"id": "-3", "type": "Write note", "date": "2025-01-03T08:00:00Z",
+         "finder": "Someone", "finder_id": "5", "text": "Second note"},
+        _gpx_log("777"),
+    ]
+    import_gpx(_gpx_for(tmp_path, "pq.gpx", "GC1TEST", logs), db_session)
+    db_session.commit()
+    before = sorted(lg.log_id for lg in db_session.query(Log).all())
+    assert before == ["777", "gen_GC1TEST_0", "gen_GC1TEST_1"]
+
+    gpx = _export_and_reimport(db_session, tmp_path)
+
+    assert "gen_" not in gpx
+    assert gpx.count('groundspeak:log id="0"') == 2
+    assert 'groundspeak:log id="777"' in gpx
+    assert sorted(lg.log_id for lg in db_session.query(Log).all()) == before
+
+
+def test_generated_log_id_does_not_take_a_matched_row(db_session, tmp_path):
+    # A new dummy-id log whose gen_ id is that of a stored log matched by its
+    # content later in the file gets an id of its own; both logs are kept.
+    from opensak.importer import import_gpx
+    note = {"id": "0", "type": "Write note", "date": "2025-01-02T08:00:00Z",
+            "finder": "Someone", "finder_id": "5", "text": "Old note"}
+    import_gpx(_gpx_for(tmp_path, "a.gpx", "GC1TEST", [note]), db_session)
+    db_session.commit()
+    new = {**note, "date": "2025-02-02T08:00:00Z", "text": "New note"}
+    import_gpx(_gpx_for(tmp_path, "b.gpx", "GC1TEST", [new, note]), db_session)
+    db_session.commit()
+
+    texts = {lg.log_id: lg.text for lg in db_session.query(Log).all()}
+    assert texts == {"gen_GC1TEST_0": "Old note", "gen_GC1TEST_0_1": "New note"}
+
+# ── Issue #1231: bulk writes, date fast path, GC switched off ────────────────
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("2020-01-05", datetime(2020, 1, 5)),
+    ("2020-01-05 13:04:05", datetime(2020, 1, 5, 13, 4, 5)),
+    ("2020-1-5", datetime(2020, 1, 5)),          # not ISO, strptime still accepts it
+    (" 2020-01-05 ", datetime(2020, 1, 5)),
+    ("2020-01-05T13:04:05", None),               # never accepted, fast path or not
+    ("2020-W01-1", None),                        # ISO week date: fromisoformat would take it
+    ("2020-13-01", None),
+    ("", None),
+    (None, None),
+])
+def test_gsak_date_parsing_accepts_the_same_inputs_as_before(raw, expected):
+    from opensak.importer.gsak_importer import _d
+
+    assert _d(raw) == expected
+
+
+@pytest.mark.parametrize("enabled_before", [True, False])
+def test_import_restores_garbage_collector_state(db_session, tmp_path, enabled_before):
+    import gc
+
+    db = _make_gsak_db(tmp_path / "gsak.db3")
+    was = gc.isenabled()
+    try:
+        gc.enable() if enabled_before else gc.disable()
+        import_gsak_db(db, db_session)
+        assert gc.isenabled() is enabled_before
+    finally:
+        gc.enable() if was else gc.disable()
+
+
+def test_failing_batch_is_replayed_per_cache_without_repeating_warnings(db_session, tmp_path):
+    # The same code twice in one batch breaks the batch's INSERT (unique
+    # gc_code); the per-cache replay then creates the first and updates it
+    # with the second. GC2TEST's duplicate-waypoint warning must be reported
+    # once, not once for the failed batch and again for the replay.
+    db = _make_gsak_db(
+        tmp_path / "gsak.db3",
+        caches=[{}, {"Code": "GC2TEST"}, {"Name": "Second row"}],
+        waypoints=[
+            {"cParent": "GC2TEST", "cCode": "PK", "cPrefix": "PK", "cName": "Parking",
+             "cType": "Parking Area", "cLat": "55.1", "cLon": "11.1"},
+            {"cParent": "GC2TEST", "cCode": "PK", "cPrefix": "PK", "cName": "Parking 2",
+             "cType": "Parking Area", "cLat": "55.2", "cLon": "11.2"},
+        ],
+    )
+    result = import_gsak_db(db, db_session)
+
+    assert result.errors == []
+    assert (result.created, result.updated) == (2, 1)
+    assert sum("dropped duplicate waypoint" in w for w in result.warnings) == 1
+    assert db_session.query(Cache).count() == 2
+    assert db_session.query(Waypoint).count() == 1
+
+
+def test_reimport_keeps_updated_at_of_an_unchanged_note(db_session, tmp_path):
+    from sqlalchemy import text
+
+    db = _make_gsak_db(tmp_path / "gsak.db3",
+                       memos=[{"Code": "GC1TEST", "UserNote": "Same note."}])
+    import_gsak_db(db, db_session)
+    db_session.execute(text("UPDATE user_notes SET updated_at = '2001-02-03 04:05:06.000000'"))
+    db_session.commit()
+
+    import_gsak_db(db, db_session)
+    db_session.expire_all()
+    assert db_session.query(UserNote).one().updated_at == datetime(2001, 2, 3, 4, 5, 6)
+
+    changed = _make_gsak_db(tmp_path / "gsak2.db3",
+                            memos=[{"Code": "GC1TEST", "UserNote": "Changed note."}])
+    import_gsak_db(changed, db_session)
+    db_session.expire_all()
+    note = db_session.query(UserNote).one()
+    assert note.note == "Changed note."
+    assert note.updated_at > datetime(2001, 2, 3, 4, 5, 6)

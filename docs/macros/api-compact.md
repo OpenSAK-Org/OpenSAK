@@ -1,0 +1,1046 @@
+<!-- Generated from src/opensak/macro/runtime.py by scripts/generate_macro_api_docs.py — do not edit by hand. -->
+
+# OpenSAK Lua macro API — compact reference
+
+API version: **5** (`opensak.api_version()`). Facts only, no examples; the full reference with examples is docs/macros/api.md in the OpenSAK repository. Use only the functions, keys and fields listed here.
+
+## Macro header
+
+Comment lines at the very top, before the first line of code. Every key is optional and not case-sensitive:
+
+```lua
+-- OpenSAK Macro
+-- Name: Find easy traditionals
+-- Author: Jane Doe
+-- Version: 1.0
+-- Requires-API: <the highest API version of the functions used>
+-- Description: <one sentence: what the macro does>
+-- Headless: no   (only when it cannot run without a window)
+-- Permissions: write, read-files   (words below, or none)
+-- Network: api.example.com   (every host opensak.get_url() contacts)
+```
+
+Permission words (comma-separated; declaring is information only, OpenSAK still asks the user for every approval):
+
+- `write` — changes data in a database: the write API (asks for write approval), create_database(), copy_caches() and move_caches()
+- `read-files` — reads files or folders outside the macros folder and OpenSAK's temp folder (asks for folder approval); a file the user picks in choose_file() does not count
+- `write-files` — writes, copies, moves or deletes files or folders outside OpenSAK's temp folder, exports included (asks for folder approval)
+- `open` — opens files in their default app with opensak.open()
+- `read-clipboard` — reads the clipboard with opensak.get_clipboard() (asks the user)
+- `run-macros` — runs other macro files with opensak.run_macro(); what those do is not covered by this macro's declaration
+- `none` — needs none of these (no `Permissions` line means: not declared)
+
+Never reachable from a macro: `geocaching.com`, `coord.info`, `geocachinghq.com`, `groundspeak.com`, `groundspeak.net`, `groundspeak.org`, `groundspeak.info`, `geocaching.net`, `geocaching.org`, `geocaching.us`, `geocaching.eu`, `geocaching.co`, `geocaching.mobi`, `waymarking.com`, `waymarking.net`, `waymarking.org`, `wherigo.com`, `wherigo.net` and `wherigo.org` and their subdomains.
+
+## Sandbox
+
+- Lua 5.4. Standard libraries: `coroutine`, `math`, `string`, `table`, `utf8`; from `os` only `os.clock`, `os.date`, `os.time`. No `io`, `debug`, `package`, `require`, `load` or `dofile`: files only through `opensak.*`.
+- `print(...)` writes to the macro output pane (stdout in headless runs).
+- File access is limited to approved folders; OpenSAK asks the user for any other folder. OpenSAK's own settings and database files are never accessible.
+- Every change to a database asks the user once per macro (Deny, until OpenSAK closes, Always). A denied write raises an error.
+- Changes are committed one by one. Wrap several in `opensak.transaction(function() ... end)` to keep them together (an error undoes all of them); SQL `BEGIN`/`COMMIT` is refused.
+- Types named `opensak.<Name>` are Lua tables; their keys are listed in the sections below (filter keys, form keys, cache fields, rows).
+
+## Functions
+
+`[x]` is optional. Called with a table only, `f{...}` is the same as `f({...})`.
+
+- `opensak.api_version() → integer` — The API version of this OpenSAK build. (API 1)
+  - returns: The API version.
+- `opensak.filter(spec: opensak.FilterSpec) → integer` — Build a filter from the given keys (see Filter keys; combined with AND unless `mode = "OR"`) and apply it. (API 1)
+  - `spec`: The filter keys.
+  - returns: Number of matching caches (0 = view unchanged).
+- `opensak.filter_name() → string` — The name of the active filter: the `label` of opensak.filter{}, a profile name, or "" when no filter is active. (API 2)
+  - returns: The filter name; "" for none.
+- `opensak.sort(field: string [, direction: "asc"|"desc"])` — Sort the cache list, like a click on a column header. opensak.caches() and opensak.codes() then return the caches in this order. (API 2)
+  - `field`: A cache field, e.g. "difficulty".
+  - `direction`: "asc" if omitted.
+- `opensak.filter_profile(name: string) → integer` — Apply a saved filter profile. (API 1)
+  - `name`: Name of the saved profile.
+  - returns: Number of matching caches.
+- `opensak.clear_filter()` — Remove the active filter, so all caches are shown again. (API 1)
+- `opensak.save_filter() → string` — The active filter (with its name, and any quick filter or search box) as a string, to put back later with opensak.restore_filter() — e.g. to leave the user's filter as it was after the macro filtered for its own work. (API 3)
+  - returns: The saved filter; when no filter is active, restoring it clears the filter.
+- `opensak.restore_filter(saved: string) → integer` — Apply a filter saved with opensak.save_filter(), like GSAK's RestoreFilter(). (API 3)
+  - `saved`: A string from opensak.save_filter().
+  - returns: Number of matching caches (0 = view unchanged, unless the saved filter was empty).
+- `opensak.count() → integer` — The number of caches matching the active filter. (API 1)
+  - returns: Number of caches shown.
+- `opensak.profiles() → string[]` — The names of all saved filter profiles. (API 1)
+  - returns: Profile names.
+- `opensak.cache(code: string [, options: opensak.ReadOptions]) → opensak.Cache?` — One cache as a table (see Cache fields). (API 2)
+  - `code`: GC code, e.g. "GC12345".
+  - `options`: `database`: read another database instead of the active one.
+  - returns: The cache, or nil if it is not in the database.
+- `opensak.caches([spec: opensak.CachesSpec]) → fun(): opensak.Cache?` — Iterate over caches, one table per cache (see Cache fields), in a generic `for`. (API 2)
+  - `spec`: Filter keys, `all`, `database` and/or `fields`; nothing, or only `fields` = the active filter.
+  - returns: Iterator for a generic `for`.
+- `opensak.current() → opensak.Cache?` — The cache selected in the grid. (API 2)
+  - returns: The cache, or nil if no row is selected.
+- `opensak.selected() → string[]` — The GC codes of the rows selected in the grid. (API 2)
+  - returns: GC codes; empty if nothing is selected.
+- `opensak.codes() → string[]` — The GC codes of the caches of the active filter, in grid order. (API 2)
+  - returns: GC codes.
+- `opensak.description(code: string [, options: opensak.ReadOptions]) → {short: string?, long: string?, html: boolean}?` — The listing description of a cache. (API 2)
+  - `code`: GC code, e.g. "GC12345".
+  - `options`: `database`: read another database instead of the active one.
+  - returns: Short and long description and whether they are HTML; nil if the cache is not in the database.
+- `opensak.sql(query: string [, params: table] [, options: opensak.ReadOptions]) → table<string, any>[]` — Run a read-only SQL query (SQLite) against the active database (or the one named by the `database` option) and return all rows. (API 2)
+  - `query`: One SQL statement.
+  - `params`: Values for `?` placeholders ({ v1, v2 }) or for `:name` placeholders ({ name = v }); `nil` or `{}` for none.
+  - `options`: `database`: read another database instead of the active one.
+  - returns: One table per row, keyed by column name.
+- `opensak.sql_each(query: string [, params: table] [, options: opensak.ReadOptions]) → fun(): table<string, any>?` — Like opensak.sql(), but returns an iterator for a generic `for` that fetches the rows in chunks — for results of any size. (API 2)
+  - `query`: One SQL statement.
+  - `params`: As for opensak.sql().
+  - `options`: `database`: read another database instead of the active one.
+  - returns: Iterator for a generic `for`.
+- `opensak.tables([options: opensak.ReadOptions]) → string[]` — The tables and views of the active database (or the one named by the `database` option), for use with opensak.sql(). (API 2)
+  - `options`: `database`: read another database instead of the active one.
+  - returns: Table and view names, sorted.
+- `opensak.columns(table: string [, options: opensak.ReadOptions]) → {name: string, type: string, required: boolean}[]` — The columns of a table or view of the active database (or the one named by the `database` option): all of them, also those Database tables for macros leaves out, which may change in any version. (API 2)
+  - `table`: Table or view name.
+  - `options`: `database`: read another database instead of the active one.
+  - returns: Column names and SQL types, in table order; `required`: NOT NULL without a default, so an INSERT must give it.
+- `opensak.macro_db() → string` — Attach the macro's own SQLite database — a file named after the macro file with the extension .db3, in the macro's folder, created if missing — to the SQL functions as schema `macro`. (API 3)
+  - returns: The path of the macro database file.
+- `opensak.attach(name: string [, schema: string]) → string` — Attach another OpenSAK database read-only to the SQL functions, under a schema name, so one opensak.sql() or sql_write() statement can read it together with the active database and opensak.macro_db(): `SELECT … FROM caches c JOIN found.caches f ON f.gc_code = c.gc_code`. (API 3)
+  - `name`: Database name, as in opensak.databases().
+  - `schema`: Schema name to use in SQL; default: made from the database name.
+  - returns: The schema name.
+- `opensak.detach(schema: string)` — Detach a database attached with opensak.attach(). (API 3)
+  - `schema`: The schema name opensak.attach() returned.
+- `opensak.attached() → {schema: string, name: string, path: string, opensak: boolean, companion: boolean}[]` — The databases attached with opensak.attach(), in the order they were attached. (API 3)
+  - returns: One table per attached database. `companion`: it is the companion database of the database attached as `name`.
+- `opensak.companion() → string` — Make sure the active database has a companion database — a second SQLite file next to it, `Found.db` → `Found.companion.db3`, created if missing — attached to the SQL functions as schema `companion`. (API 4)
+  - returns: The path of the companion database file.
+- `opensak.set_companion_table(spec: opensak.CompanionTableSpec) → opensak.CompanionTable` — Change how OpenSAK treats one of the macro's own tables or views in the companion database (see opensak.companion()). (API 4)
+  - `spec`: `name` (required, with or without `companion.`), `linked`, `code_column`, `description`.
+  - returns: The table, as opensak.companion_tables() lists it.
+- `opensak.companion_tables() → opensak.CompanionTable[]` — The tables and views in the active database's companion database (see opensak.companion()), sorted by name, with their owner. (API 4)
+  - returns: One table per table or view.
+- `opensak.custom_fields([options: opensak.ReadOptions]) → opensak.CustomField[]` — The custom fields of the active database (or of `database`), by position: user-defined fields per cache, as in GSAK, with `name`, `type` ("string", "integer", "real", "date" or "boolean"), `default`, `scope` ("local": this database; "global": every database), `origin` ("gsak" when imported from GSAK, else "opensak") and `expression` (GSAK's display expression, if any). (API 4)
+  - `options`: `database`: read another database instead of the active one.
+  - returns: One table per field; empty while there are none.
+- `opensak.define_custom_field(field: opensak.CustomFieldDefinition) → opensak.CustomField` — Define a custom field in the active database: `name` (letters, digits and `_`, not a cache column or an SQL keyword), `type`, optionally `default` (shown for every cache nobody set), `scope` ("local", the default, or "global" for every database) and `expression`: SQL the cache list shows instead of the value, e.g. `nullif(Finds, -1)` (filters and macros keep using the value). (API 4)
+  - `field`: The field.
+  - returns: The field, as opensak.custom_fields() lists it.
+- `opensak.delete_custom_field(name: string) → boolean` — Delete a custom field of the active database; a global one is deleted from every database. (API 4)
+  - `name`: The field's name (any case).
+  - returns: false if there is no such field.
+- `opensak.databases() → {name: string, path: string, active: boolean, size_mb: number}[]` — All databases in OpenSAK's database list, sorted by name. (API 2)
+  - returns: One table per database.
+- `opensak.database() → string` — The name of the active database. (API 2)
+  - returns: Database name.
+- `opensak.database_exists(name: string) → boolean` — Whether a database with this name is in the database list (exact, case-sensitive match). (API 2)
+  - `name`: Database name.
+  - returns: true if it exists.
+- `opensak.create_database(name: string) → string` — Create a new, empty database in the default database folder and add it to the list. (API 2)
+  - `name`: Name of the new database.
+  - returns: The name actually used (surrounding spaces removed).
+- `opensak.center() → {name: string, lat: number, lon: number, saved: boolean}` — The active centre point, which distances and bearings are measured from. (API 3)
+  - returns: The active centre point.
+- `opensak.centers() → {name: string, lat: number, lon: number, active: boolean}[]` — The saved centre points (Settings → User locations, with ★ Home from your geocaching.com home location first), as in the centre drop-down. (API 3)
+  - returns: One table per saved centre point.
+- `opensak.set_center(name: string) → {name: string, lat: number, lon: number, saved: boolean}` — Change the active centre point, like the centre drop-down in the toolbar (GSAK's Centre): a saved centre point by name, or coordinates with an optional name to show. (API 3)
+  - also `opensak.set_center(lat: number, lon: number [, name: string]) → {name: string, lat: number, lon: number, saved: boolean}`
+  - also `opensak.set_center(coords: string [, name: string]) → {name: string, lat: number, lon: number, saved: boolean}`
+  - `name`: A saved centre point (see opensak.centers()).
+  - `lat`: Latitude in decimal degrees.
+  - `lon`: Longitude in decimal degrees.
+  - `coords`: Coordinates, e.g. "N47 22.123 E008 32.456".
+  - returns: The new centre point, as opensak.center() returns it.
+- `opensak.switch_database(name: string)` — Make another database the active one, as the toolbar dropdown does. (API 2)
+  - `name`: Database name.
+- `opensak.move_caches(target: string [, options: opensak.TransferOptions]) → integer` — Move caches from the active database to another one, with all logs, waypoints, attributes, trackables and notes (like Database → Move caches). (API 2)
+  - `target`: Name of the target database (not the active one).
+  - `options`: codes, if_exists.
+  - returns: Number of caches moved.
+- `opensak.copy_caches(target: string [, options: opensak.TransferOptions]) → integer` — Like opensak.move_caches(), but the caches stay in the active database. (API 2)
+  - `target`: Name of the target database (not the active one).
+  - `options`: codes, if_exists.
+  - returns: Number of caches copied.
+- `opensak.import_gsak(source: string [, options: opensak.GsakImportOptions]) → opensak.GsakImportReport` — Import GSAK databases without any question (like File → Import GSAK database, with the answers given up front) and return what was done. *source* is a GSAK backup .zip, a GSAK folder (the install / data folder with `gsak.db3` and `data/<name>/sqlite.db3`, its `data` folder, or one database's folder), a single `.db3` cache database (just that database), or `gsak.db3` (only user locations and saved filters). (API 3)
+  - `source`: GSAK backup .zip, GSAK folder or .db3 file.
+  - `options`: databases, exclude, target, if_exists, create, filters, locations, quiet.
+  - returns: What was imported, per database.
+- `opensak.import_gpx(source: string [, options: opensak.GpxImportOptions]) → opensak.GpxImportReport` — Import GPX files and Pocket Query zips without any question (like File → Import GPX / PQ zip, then Import) and return what was done. *source* is the name of an import setting saved in that dialog — its files, folders and target database are used — or else the path of a `.gpx` / `.zip` file or of a folder. (API 3)
+  - `source`: Name of a saved import setting, or a .gpx / .zip file or a folder.
+  - `options`: database, quiet.
+  - returns: What was imported, per file.
+- `opensak.set_corrected(code: string, lat: number|string, lon: number|string) → boolean` — Set corrected coordinates, either as decimal degrees or as one coordinate string in any format OpenSAK understands (DMM, DMS, decimal degrees). (API 1)
+  - also `opensak.set_corrected(code: string, coords: string) → boolean`
+  - `code`: GC code, e.g. "GC12345".
+  - `lat`: Latitude in decimal degrees.
+  - `lon`: Longitude in decimal degrees.
+  - `coords`: Coordinates, e.g. "N47 22.123 E008 32.456".
+  - returns: false if the cache is not in the database.
+- `opensak.clear_corrected(code: string) → boolean` — Remove the corrected coordinates of a cache. (API 1)
+  - `code`: GC code, e.g. "GC12345".
+  - returns: false if the cache is not in the database.
+- `opensak.update(code: string, fields: opensak.CacheUpdate) → boolean` — Change fields of a cache in the active database. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `fields`: The fields to change.
+  - returns: false if the cache is not in the database.
+- `opensak.macro_flag(action: "set"|"clear"|"swap" [, caches: string|string[]|{all: true}]) → integer` — Set, clear or swap the macro flag (field `macro_flag`) of many caches at once, like GSAK's MACROFLAG: the caches of the active filter, the given GC code(s), or `{ all = true }` for every cache of the active database. (API 4)
+  - `action`: What to do with the flag.
+  - `caches`: A GC code, a list of codes or { all = true }; default: the caches of the active filter.
+  - returns: The number of caches whose flag changed.
+- `opensak.insert(fields: opensak.CacheInsert) → string` — Add a new cache to the active database. (API 3)
+  - `fields`: The new cache's fields.
+  - returns: The cache code as stored (upper case).
+- `opensak.delete(code: string) → boolean|integer` — Delete caches from the active database, each with its logs, waypoints, attributes, trackables and user note, like Waypoint → Delete cache. (API 3)
+  - also `opensak.delete(codes: string[]) → boolean|integer`
+  - `code`: GC code, e.g. "GC12345".
+  - `codes`: GC codes.
+  - returns: For one code: false if the cache is not in the database. For a list: the number of caches deleted.
+- `opensak.logs(code: string [, options: opensak.ReadOptions]) → opensak.Log[]?` — The logs of a cache, each with its `id` for opensak.update_log() and the fields listed under Logs, waypoints, attributes and trackables. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `options`: `database`: read another database instead of the active one.
+  - returns: nil if the cache is not in the database.
+- `opensak.insert_log(code: string, fields: opensak.LogInsert) → integer?` — Add a log to a cache in the active database; `type` required. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `fields`: The new log's fields.
+  - returns: The new log's id; nil if the cache is not in the database.
+- `opensak.update_log(id: integer, fields: opensak.LogUpdate) → boolean` — Change fields of a log in the active database; only the given fields change, and `false` clears a field that is not required or a boolean. (API 3)
+  - `id`: The log's id from opensak.logs().
+  - `fields`: The fields to change.
+  - returns: false if there is no log with this id.
+- `opensak.delete_log(id: integer) → boolean` — Delete a log from the active database. (API 3)
+  - `id`: The log's id from opensak.logs().
+  - returns: false if there is no log with this id.
+- `opensak.waypoints(code: string [, options: opensak.ReadOptions]) → opensak.Waypoint[]?` — The waypoints of a cache, each with its `id` for opensak.update_waypoint() and the fields listed under Logs, waypoints, attributes and trackables. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `options`: `database`: read another database instead of the active one.
+  - returns: nil if the cache is not in the database.
+- `opensak.insert_waypoint(code: string, fields: opensak.WaypointInsert) → integer?` — Add a waypoint to a cache in the active database; `prefix`, `type` required. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `fields`: The new waypoint's fields.
+  - returns: The new waypoint's id; nil if the cache is not in the database.
+- `opensak.update_waypoint(id: integer, fields: opensak.WaypointUpdate) → boolean` — Change fields of a waypoint in the active database; only the given fields change, and `false` clears a field that is not required or a boolean. (API 3)
+  - `id`: The waypoint's id from opensak.waypoints().
+  - `fields`: The fields to change.
+  - returns: false if there is no waypoint with this id.
+- `opensak.delete_waypoint(id: integer) → boolean` — Delete a waypoint from the active database. (API 3)
+  - `id`: The waypoint's id from opensak.waypoints().
+  - returns: false if there is no waypoint with this id.
+- `opensak.attributes(code: string [, options: opensak.ReadOptions]) → opensak.Attribute[]?` — The attributes of a cache, each with its `id` for opensak.update_attribute() and the fields listed under Logs, waypoints, attributes and trackables. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `options`: `database`: read another database instead of the active one.
+  - returns: nil if the cache is not in the database.
+- `opensak.insert_attribute(code: string, fields: opensak.AttributeInsert) → integer?` — Add a attribute to a cache in the active database; `attribute_id` required. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `fields`: The new attribute's fields.
+  - returns: The new attribute's id; nil if the cache is not in the database.
+- `opensak.update_attribute(id: integer, fields: opensak.AttributeUpdate) → boolean` — Change fields of a attribute in the active database; only the given fields change, and `false` clears a field that is not required or a boolean. (API 3)
+  - `id`: The attribute's id from opensak.attributes().
+  - `fields`: The fields to change.
+  - returns: false if there is no attribute with this id.
+- `opensak.delete_attribute(id: integer) → boolean` — Delete a attribute from the active database. (API 3)
+  - `id`: The attribute's id from opensak.attributes().
+  - returns: false if there is no attribute with this id.
+- `opensak.trackables(code: string [, options: opensak.ReadOptions]) → opensak.Trackable[]?` — The trackables of a cache, each with its `id` for opensak.update_trackable() and the fields listed under Logs, waypoints, attributes and trackables. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `options`: `database`: read another database instead of the active one.
+  - returns: nil if the cache is not in the database.
+- `opensak.insert_trackable(code: string, fields: opensak.TrackableInsert) → integer?` — Add a trackable to a cache in the active database. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - `fields`: The new trackable's fields.
+  - returns: The new trackable's id; nil if the cache is not in the database.
+- `opensak.update_trackable(id: integer, fields: opensak.TrackableUpdate) → boolean` — Change fields of a trackable in the active database; only the given fields change, and `false` clears a field that is not required or a boolean. (API 3)
+  - `id`: The trackable's id from opensak.trackables().
+  - `fields`: The fields to change.
+  - returns: false if there is no trackable with this id.
+- `opensak.delete_trackable(id: integer) → boolean` — Delete a trackable from the active database. (API 3)
+  - `id`: The trackable's id from opensak.trackables().
+  - returns: false if there is no trackable with this id.
+- `opensak.sql_write(query: string [, params: table]) → integer` — Run one INSERT, UPDATE or DELETE statement (SQLite) against the active database — the power tool for bulk work, changing many rows with one statement. (API 3)
+  - `query`: One INSERT, UPDATE or DELETE statement.
+  - `params`: As for opensak.sql().
+  - returns: Number of rows inserted, updated or deleted (without the rows deleted along with a cache).
+- `opensak.transaction(fn: fun()) → any...` — Run *fn* as one transaction: every change it makes to the active database (opensak.update, insert, delete, sql_write, set_corrected, clear_corrected and the functions for logs, waypoints, ...) is kept when *fn* returns, and all of it is undone if *fn* raises an error, which opensak.transaction() then raises again. (API 3)
+  - `fn`: The function to run.
+  - returns: What *fn* returns.
+- `opensak.in_transaction() → boolean` — Whether the macro is inside opensak.transaction(). (API 3)
+  - returns: true inside opensak.transaction().
+- `opensak.resync() → integer` — Recalculate now the columns OpenSAK maintains itself (distance and bearing, log, waypoint and trackable counts, log dates) for the caches changed so far in the open opensak.transaction(). (API 3)
+  - returns: Number of caches recalculated (0 outside a transaction).
+- `opensak.read_csv(path: string [, sep: string]) → table<string, string>[]` — Read a CSV file (UTF-8) into an array of rows keyed by the header line. (API 1)
+  - `path`: The CSV file.
+  - `sep`: Separator character; detected among , ; and tab if omitted.
+  - returns: One table per data row, keyed by header.
+- `opensak.write_text(path: string, text: string [, options: {append?: boolean}]) → string` — Write *text* to a file as UTF-8 and return the file written. (API 3)
+  - `path`: The file to write.
+  - `text`: The content.
+  - `options`: `append`: add *text* at the end of an existing file.
+  - returns: The file written (full path).
+- `opensak.open(path: string)` — Open a file in its default app, e.g. an HTML report in the browser, so a report macro can end by showing its result. (API 3)
+  - `path`: The file to open.
+- `opensak.get_url(url: string [, options: opensak.GetUrlOptions]) → string, opensak.UrlInfo` — Download a web page or file (GSAK's GetUrl), e.g. to check a puzzle answer online or fetch a list before working with it. (API 3)
+  - `url`: An http: or https: URL.
+  - `options`: `timeout`: seconds without an answer (1–120, default 30). `caption`: show a progress window with this title. `binary`: return the bytes as they are, without decoding the text. `max_bytes`: the largest body (default 10 MB, at most 50 MB).
+  - returns: The body, as text decoded with the charset the server names (UTF-8 if none; invalid bytes replaced) or, with `binary`, as bytes; and `{ status, content_type, url }`, `url` being the address after redirects.
+- `opensak.read_text(path: string [, options: {encoding?: string}]) → string` — Read a whole text file, of any file type. (API 3)
+  - `path`: The file to read.
+  - `options`: `encoding`: e.g. `"cp1252"` for a file from an older Windows program.
+  - returns: The file's text.
+- `opensak.file_exists(path: string) → boolean` — Whether a file exists (false for a folder). (API 3)
+  - `path`: The file.
+  - returns: true if the file exists.
+- `opensak.folder_exists(path: string) → boolean` — Whether a folder exists. (API 3)
+  - `path`: The folder.
+  - returns: true if the folder exists.
+- `opensak.list_dir(folder: string [, pattern: string]) → {name: string, path: string, dir: boolean, size: integer, modified: integer}[]` — The files and folders in a folder (not in its subfolders), sorted by name. (API 3)
+  - `folder`: The folder.
+  - `pattern`: A file name pattern, e.g. "*.gpx".
+  - returns: One table per entry.
+- `opensak.file_info(path: string) → {name: string, path: string, dir: boolean, size: integer, modified: integer}?` — Size and modification time of one file or folder, as in opensak.list_dir(); nil if it does not exist. (API 3)
+  - `path`: The file or folder.
+  - returns: nil if there is nothing at *path*.
+- `opensak.copy_file(source: string, target: string [, options: {if_exists?: "overwrite"|"skip"}]) → string?` — Copy a file (GSAK's FileCopy) and return the file written. *target* is a file, or a folder (existing, or ending in `/`) to copy into under the same name. (API 3)
+  - `source`: The file to copy.
+  - `target`: The new file, or the folder to copy into.
+  - `options`: `if_exists`: `"overwrite"` (default) or `"skip"`.
+  - returns: The file written (full path); nil if skipped.
+- `opensak.move_file(source: string, target: string [, options: {if_exists?: "overwrite"|"skip"}]) → string?` — Move or rename a file: like opensak.copy_file(), then the source is deleted, so its folder needs write permission too and it must be one of the file types listed there. (API 3)
+  - `source`: The file to move.
+  - `target`: The new file, or the folder to move into.
+  - `options`: `if_exists`: `"overwrite"` (default) or `"skip"`.
+  - returns: The new file (full path); nil if skipped (the source is then kept).
+- `opensak.delete_file(path: string) → boolean` — Delete a file (GSAK's FileErase). (API 3)
+  - `path`: The file.
+  - returns: false if the file did not exist.
+- `opensak.create_folder(path: string) → string` — Create a folder, with any missing folders above it, and return it. (API 3)
+  - `path`: The folder.
+  - returns: The folder (full path).
+- `opensak.delete_folder(path: string) → boolean` — Delete an empty folder; a folder with anything in it is an error, so delete its files first. (API 3)
+  - `path`: The folder.
+  - returns: false if the folder did not exist.
+- `opensak.export_file(setting: string [, folder: string]) → string?, integer?` — Export the caches of the active filter with a saved export setting (File → Export → GPX/LOC/GGZ: format, folder, file name, if the file exists, corrected coordinates, max. caches). (API 2)
+  - `setting`: Name of the saved export setting.
+  - `folder`: Folder to write to instead of the setting's folder, e.g. opensak.temp_dir().
+  - returns: The file written and the number of caches in it; nil if nothing was written.
+- `opensak.export_gpx(spec: opensak.ExportSpec) → string?, integer?` — Export the caches of the active filter without a saved export setting. (API 2)
+  - `spec`: What to export and where.
+  - returns: The file written and the number of caches in it; nil if nothing was written.
+- `opensak.export_poi(setting: string [, folder: string]) → string[]?, integer?` — Export the caches of the active filter and/or their child waypoints as Garmin POI files (.gpi) with a saved POI export setting (File → Export Garmin POI: folder, file name, if the file exists, which points, name/description/extra templates, category, proximity alert, icon, max. points). (API 3)
+  - `setting`: Name of the saved POI export setting.
+  - `folder`: Folder to write to instead of the setting's folder, e.g. the device's Garmin/POI folder.
+  - returns: The files written and the number of POIs in them; nil if nothing was written.
+- `opensak.confirm(message: string) → boolean` — Ask the user a Yes/No question. (API 1)
+  - `message`: The question.
+  - returns: true on Yes.
+- `opensak.choose_file([title: string] [, filter: string] [, mode: "open"|"save"]) → string?` — Let the user pick a file in a file dialog. (API 2)
+  - `title`: Dialog title.
+  - `filter`: File types, e.g. "CSV files (*.csv);;All files (*)".
+  - `mode`: "open" picks an existing file to read (default), "save" a file to write (the dialog asks before replacing an existing one).
+  - returns: Full path of the picked file, or nil if cancelled.
+- `opensak.choose_folder([title: string]) → string?` — Let the user pick a folder in a folder dialog. (API 3)
+  - `title`: Dialog title.
+  - returns: Full path of the folder, or nil if cancelled.
+- `opensak.set_clipboard(text: string)` — Put text on the system clipboard, replacing what is there (GSAK's Clip), e.g. to paste a downloaded page into a regex tester. (API 5)
+  - `text`: The text.
+- `opensak.get_clipboard() → string` — The text on the system clipboard (GSAK's GetClipText), e.g. to try a macro on different texts by copying them. (API 5)
+  - returns: The text, "" if the clipboard holds no text.
+- `opensak.message(text: string [, title: string])` — Show a message with an OK button and wait until the user closes it. (API 3)
+  - `text`: The message.
+  - `title`: Window title.
+- `opensak.input(prompt: string [, default: string] [, title: string]) → string?` — Ask for one line of text. (API 3)
+  - `prompt`: The question.
+  - `default`: Text the field starts with.
+  - `title`: Window title.
+  - returns: The text entered, or nil if cancelled.
+- `opensak.choose(prompt: string, options: (string|number)[] [, default: string|number] [, title: string]) → string|number?` — Let the user pick one item of a list. (API 3)
+  - `prompt`: The question.
+  - `options`: The items.
+  - `default`: The item selected at first.
+  - `title`: Window title.
+  - returns: The item picked, or nil if cancelled.
+- `opensak.form(spec: opensak.FormSpec) → table<string, any>?, string?` — Show a dialog built from a table (see Forms) and wait until it is closed. (API 3)
+  - `spec`: The form.
+  - returns: The values by field id and the id of the button (or `exit_on_change` field, or "timeout") that closed the form; nil if it was cancelled.
+- `opensak.progress(title: string [, total: integer]) → opensak.Progress` — Open a progress window with a Cancel button, for long loops. (API 3)
+  - `title`: What is being done.
+  - `total`: Number of steps.
+  - returns: The window.
+- `opensak.select(code: string) → boolean` — Select a cache in the cache list and show it in the detail panel and on the map, like a click on its row. (API 3)
+  - `code`: GC code, e.g. "GC12345".
+  - returns: false if the cache is not among the caches of the active filter.
+- `opensak.refresh()` — Redraw the cache list, detail panel and map now. (API 3)
+- `opensak.temp_dir() → string` — OpenSAK's folder inside the system temp folder (read and write permission by default), without a trailing separator. (API 1)
+  - returns: Folder path.
+- `opensak.macros_dir() → string` — OpenSAK's macros folder (read permission by default), without a trailing separator. (API 1)
+  - returns: Folder path.
+- `opensak.cache_types() → {name: string, code: string?}[]` — All cache types OpenSAK knows, with GSAK's one-letter code where GSAK has one, e.g. for a form's choice list or `filter{ type = … }`. (API 3)
+  - returns: One table per cache type.
+- `opensak.cache_type(value: string) → string?, string?` — Convert a cache type between GSAK's one-letter code and its name, like GSAK's CacheType(): *value* is a letter ("T"), a full name ("Traditional Cache") or a short one ("Traditional"), in any case. (API 3)
+  - `value`: A GSAK letter or a cache type name.
+  - returns: The cache type and its GSAK letter (nil if it has none); nil if the type is unknown.
+- `opensak.waypoint_types() → {name: string, prefix: string}[]` — The child waypoint types, as in the waypoint dialog, each with its usual prefix — e.g. for opensak.insert_waypoint(). (API 3)
+  - returns: One table per waypoint type.
+- `opensak.waypoint_type(value: string) → string?, string?` — The waypoint type for a type name (any case) or a waypoint prefix ("PK", "S1", "F"), with its usual prefix (GSAK's ChildType). (API 3)
+  - `value`: A waypoint type or prefix.
+  - returns: The waypoint type and its usual prefix; nil if it is unknown.
+- `opensak.version() → string` — The OpenSAK version this macro runs in. (API 2)
+  - returns: Version, e.g. "1.21.0-beta.3".
+- `opensak.macro_info() → opensak.MacroInfo` — The header of the running macro (see Macro header), so a macro can show its own name or version without repeating it in the code. (API 5)
+  - returns: The header values.
+- `opensak.run_macro(file: string, ...: any) → any...` — Run another macro and wait until it has finished, e.g. to chain several macros from one control macro. (API 3)
+  - `file`: The macro file.
+  - `...`: Passed to the macro as `...`.
+  - returns: What the macro returns.
+- `opensak.is_headless() → boolean` — Whether the macro runs without a window, under `opensak run`, so it can skip its dialogs. (API 5)
+  - returns: True under `opensak run`.
+- `opensak.args: table<string, string>` — The `--arg key=value` pairs of `opensak run`, with the values as strings. (API 5)
+  - The values by key.
+- `opensak.shift_key() → boolean` — Whether Shift was held when the user started the macro (GSAK's `$_ShiftKey`), e.g. to show the macro's options only then and otherwise run unattended with the saved ones (`opensak.settings`). (API 5)
+  - returns: true if Shift was held.
+- `opensak.sleep(ms: number)` — Pause the macro. (API 2)
+  - `ms`: Milliseconds.
+- `opensak.log(...: any)` — Write a message to OpenSAK's log file and the macro output. (API 3)
+  - `...`: Values, joined with tabs like print().
+- `opensak.inspect(value: any [, options: { depth?: integer, indent?: integer }]) → string` — Any value as readable text, e.g. to see what a table holds while writing a macro: print() only shows a table's address. (API 5)
+  - `value`: The value to show.
+  - `options`: `depth`: how many levels of nested tables to write out, 1 to 100 (default 10). `indent`: 0 to 8 spaces per level (default 2); 0 writes everything on one line.
+  - returns: The text.
+- `opensak.log_vars([options: { depth?: integer, globals?: boolean }])` — For debugging: write the variables in scope at this line to the log, one `name = value` line each, as `opensak.log()` does. (API 5)
+  - `options`: `depth`: how many levels of nested tables to write out, 1 to 100 (default 2); deeper ones show as `{...}`. `globals`: also write the globals the macro added or changed (default false).
+- `opensak.exit([code: integer])` — End the macro right away. pcall cannot catch it, and it is not an error: the macro window shows the code, and `opensak --run-macro` exits with it. (API 3)
+  - `code`: Exit code 0-255 (default 0).
+- `opensak.coords.parse(text: string [, fmt: string]) → number?, number?, string?` — Parse a coordinate string. (API 2)
+  - `text`: The coordinates.
+  - `fmt`: Read only this format; detect it if omitted.
+  - returns: Latitude, longitude and the format that was read, or nil if the text cannot be parsed.
+- `opensak.coords.format(lat: number, lon: number [, fmt: string]) → string` — Format coordinates. (API 2)
+  - also `opensak.coords.format(coords: string [, fmt: string]) → string`
+  - `lat`: Latitude in decimal degrees.
+  - `lon`: Longitude in decimal degrees.
+  - `fmt`: Output format, "dmm" if omitted.
+  - `coords`: Coordinates, e.g. "N47 22.123 E008 32.456".
+  - returns: E.g. "N47 22.123 E008 32.456" or "32T E 465123 N 5247123".
+- `opensak.coords.distance(lat1: number, lon1: number, lat2: number, lon2: number [, method: string]) → number` — Distance between two points: along the great circle, or on the WGS-84 ellipsoid with `"vincenty"`. (API 2)
+  - also `opensak.coords.distance(a: string, b: string [, method: string]) → number`
+  - `lat1`: Latitude of the first point.
+  - `lon1`: Longitude of the first point.
+  - `lat2`: Latitude of the second point.
+  - `lon2`: Longitude of the second point.
+  - `method`: `"haversine"` (great circle, the default) or `"vincenty"` (WGS-84 ellipsoid, accurate to the millimetre).
+  - `a`: First point as a coordinate string.
+  - `b`: Second point as a coordinate string.
+  - returns: Distance in km.
+- `opensak.coords.bearing(lat1: number, lon1: number, lat2: number, lon2: number [, method: string]) → number` — Initial bearing from the first point to the second. (API 2)
+  - also `opensak.coords.bearing(a: string, b: string [, method: string]) → number`
+  - `lat1`: Latitude of the first point.
+  - `lon1`: Longitude of the first point.
+  - `lat2`: Latitude of the second point.
+  - `lon2`: Longitude of the second point.
+  - `method`: `"haversine"` (great circle, the default) or `"vincenty"` (WGS-84 ellipsoid, accurate to the millimetre).
+  - `a`: First point as a coordinate string.
+  - `b`: Second point as a coordinate string.
+  - returns: Degrees, 0 = North, clockwise.
+- `opensak.coords.project(lat: number, lon: number, bearing: number, km: number [, method: string]) → number, number` — Waypoint projection: the point a given distance away in a given direction. (API 2)
+  - also `opensak.coords.project(coords: string, bearing: number, km: number [, method: string]) → number, number`
+  - `lat`: Latitude in decimal degrees.
+  - `lon`: Longitude in decimal degrees.
+  - `bearing`: Direction in degrees, 0 = North, clockwise.
+  - `km`: Distance in km.
+  - `method`: `"haversine"` (great circle, the default) or `"vincenty"` (WGS-84 ellipsoid, accurate to the millimetre).
+  - `coords`: Coordinates, e.g. "N47 22.123 E008 32.456".
+  - returns: Latitude and longitude of the projected point.
+- `opensak.coords.midpoint(lat1: number, lon1: number, lat2: number, lon2: number) → number, number` — The point halfway between two points (along the great circle). (API 2)
+  - also `opensak.coords.midpoint(a: string, b: string) → number, number`
+  - `lat1`: Latitude of the first point.
+  - `lon1`: Longitude of the first point.
+  - `lat2`: Latitude of the second point.
+  - `lon2`: Longitude of the second point.
+  - `a`: First point as a coordinate string.
+  - `b`: Second point as a coordinate string.
+  - returns: Latitude and longitude of the midpoint.
+- `opensak.coords.inside(lat: number, lon: number, polygon: string|table) → boolean` — Whether a point lies inside a polygon. (API 2)
+  - also `opensak.coords.inside(coords: string, polygon: string|table) → boolean`
+  - `lat`: Latitude in decimal degrees.
+  - `lon`: Longitude in decimal degrees.
+  - `polygon`: Polygon file path, or a table of points.
+  - `coords`: Coordinates, e.g. "N47 22.123 E008 32.456".
+  - returns: true if the point is inside.
+- `opensak.coords.location(lat: number, lon: number) → {country: string?, state: string?, county: string?}?` — Offline reverse geocoding with the boundary data used by Update location. (API 2)
+  - also `opensak.coords.location(coords: string) → {country: string?, state: string?, county: string?}?`
+  - `lat`: Latitude in decimal degrees.
+  - `lon`: Longitude in decimal degrees.
+  - `coords`: Coordinates, e.g. "N47 22.123 E008 32.456".
+  - returns: nil if the boundary data is not installed.
+- `opensak.re.find(text: string, pattern: string) → string?, string?...` — Search for the first match of a regular expression (Python syntax). (API 2)
+  - `text`: The text.
+  - `pattern`: Regular expression (Python syntax); a long bracket string [[...]] avoids doubling backslashes.
+  - returns: The whole match followed by the captures (nil for a group that did not take part), or nil if there is no match.
+- `opensak.re.match(text: string, pattern: string) → boolean` — Whether the text contains a match. (API 2)
+  - `text`: The text.
+  - `pattern`: Regular expression (Python syntax); a long bracket string [[...]] avoids doubling backslashes.
+  - returns: true if the pattern matches.
+- `opensak.re.findall(text: string, pattern: string) → string[]|string[][]` — All non-overlapping matches. (API 2)
+  - `text`: The text.
+  - `pattern`: Regular expression (Python syntax); a long bracket string [[...]] avoids doubling backslashes.
+  - returns: The matches.
+- `opensak.re.replace(text: string, pattern: string, repl: string|fun(match: string, ...: string?): any [, count: integer]) → string, integer` — Replace matches. (API 2)
+  - `text`: The text.
+  - `pattern`: Regular expression (Python syntax); a long bracket string [[...]] avoids doubling backslashes.
+  - `repl`: Replacement text or function.
+  - `count`: Replace at most this many matches; all if omitted.
+  - returns: The new text and the number of replacements.
+- `opensak.re.split(text: string, pattern: string) → string[]` — Split the text at every non-empty match. (API 2)
+  - `text`: The text.
+  - `pattern`: Regular expression (Python syntax); a long bracket string [[...]] avoids doubling backslashes.
+  - returns: The pieces between the matches.
+- `opensak.re.escape(text: string) → string` — Escape every character that has a meaning in a regular expression, so the text matches literally (GSAK's RegExEscape), e.g. to search for a cache name in a pattern. (API 3)
+  - `text`: The text.
+  - returns: The escaped text.
+- `opensak.json.decode(text: string [, options: { null?: string|number|boolean }]) → any` — Turn JSON text into Lua values, e.g. what `opensak.get_url()` downloaded: an object becomes a table with string keys, an array a list starting at 1. (API 5)
+  - `text`: The JSON text.
+  - `options`: `null`: the value to use for every null.
+  - returns: The value; nil if the text is just null.
+- `opensak.json.encode(value: any [, options: { null?: string|number|boolean, empty?: "array"|"object", indent?: integer }]) → string` — Turn a Lua value into JSON text. (API 5)
+  - `value`: The value to encode.
+  - `options`: `null`: the value to write as null. `empty`: what an empty table becomes. `indent`: 0 to 8 spaces per level.
+  - returns: The JSON text.
+- `opensak.text.html_to_text(html: string) → string` — Turn HTML (e.g. a cache description) into plain text: tags removed, entities decoded, block elements and `<br>` become line breaks. (API 2)
+  - `html`: The HTML.
+  - returns: The text.
+- `opensak.text.rot13(text: string) → string` — ROT13 as used for hints. (API 2)
+  - `text`: The text.
+  - returns: The decoded (or encoded) text.
+- `opensak.text.digit_sum(n: number|string) → integer` — Cross sum: the sum of all digits; other characters are ignored. (API 2)
+  - `n`: The number or text.
+  - returns: Sum of the digits.
+- `opensak.text.word_value(text: string) → integer` — Letter value sum (A=1 … Z=26). (API 2)
+  - `text`: The text.
+  - returns: Sum of the letter values.
+- `opensak.text.normalize_name(s: string) → string` — Make a string safe as a database or file name on every platform: characters such as `\ / : * ? " < > |` become `_`, white space is collapsed, leading/trailing dots and spaces are removed and the length is limited to 100. (API 2)
+  - `s`: The name.
+  - returns: The safe name.
+- `opensak.text.upper(text: string) → string` — Upper case for all letters, not only ASCII: `string.upper` and `s:upper()` leave ä, é, ø … as they are. ß becomes SS. (API 3)
+  - `text`: The text.
+  - returns: The text in upper case.
+- `opensak.text.lower(text: string) → string` — Lower case for all letters, not only ASCII (see opensak.text.upper()). (API 3)
+  - `text`: The text.
+  - returns: The text in lower case.
+- `opensak.text.trim(text: string) → string` — Remove white space at the start and end, including line breaks and Unicode spaces such as the no-break space that `%s` in a Lua pattern does not match (GSAK's Alltrim). (API 3)
+  - `text`: The text.
+  - returns: The trimmed text.
+- `opensak.text.sub(text: string [, i: integer] [, j: integer]) → string` — Like `string.sub`, but counting characters instead of bytes, so it never cuts an ü or é in half (GSAK's Left, Right and SubStr). (API 3)
+  - `text`: The text.
+  - `i`: First character (default 1).
+  - `j`: Last character (default -1, the end).
+  - returns: The characters from i to j.
+- `opensak.text.html_decode(text: string) → string` — Decode HTML entities such as `&amp;`, `&auml;` and `&#228;` and keep everything else, tags included (GSAK's EntityDecode). opensak.text.html_to_text() also removes the tags. (API 3)
+  - `text`: The text.
+  - returns: The decoded text.
+- `opensak.text.csv_split(line: string [, sep: string]) → string[]` — Split one CSV line into its fields (GSAK's CsvGet): a field in double quotes may contain the separator, and `""` inside quotes is one quote. (API 3)
+  - `line`: One line of CSV.
+  - `sep`: Field separator, one character (default ",").
+  - returns: The fields.
+- `opensak.text.url_encode(text: string) → string` — Percent-encode text for a URL, e.g. a search term in a link: everything except letters, digits and `-._~` becomes `%XX` of its UTF-8 bytes (GSAK's HttpEncode). (API 3)
+  - `text`: The text.
+  - returns: The encoded text.
+- `opensak.text.url_decode(text: string) → string` — Decode `%XX` sequences, and `+` as a space as in a query string. (API 3)
+  - `text`: The text.
+  - returns: The decoded text.
+- `opensak.text.base64_encode(text: string) → string` — Base64-encode text (GSAK's MimeEncode). (API 3)
+  - `text`: The text.
+  - returns: The Base64 text.
+- `opensak.text.base64_decode(text: string) → string` — Decode Base64 (GSAK's MimeDecode); white space and line breaks in it are ignored. (API 3)
+  - `text`: The Base64 text.
+  - returns: The decoded text.
+- `opensak.text.gc_to_id(code: string) → integer?` — The number behind a geocaching.com code (GSAK's GsCodeToNum): up to GCFFFF the code is hexadecimal, from GCG000 on it is base 31. (API 3)
+  - `code`: A code such as "GC12345".
+  - returns: The number; nil if *code* is not a geocaching.com code.
+- `opensak.text.id_to_gc(id: integer [, prefix: string]) → string` — The geocaching.com code for a number (GSAK's NumToGsCode), the reverse of opensak.text.gc_to_id(). (API 3)
+  - `id`: The number, 0 or more.
+  - `prefix`: Two letters instead of "GC", e.g. "TB".
+  - returns: The code.
+- `opensak.chart.bar(rows: table[]|opensak.Matrix [, options: {x?: string, y?: string|string[], title?: string, width?: number, height?: number, color?: string, horizontal?: boolean, labels?: boolean, names?: string[]}]) → string` — A bar chart of *rows* as an SVG string, for an HTML page (opensak.html.page, opensak.write_text) or a .svg file. (API 3)
+  - `rows`: The rows, e.g. the result of opensak.sql(), or a matrix.
+  - `options`: Fields to draw, title, size in pixels (default 640 × 280), colour (name or "#rrggbb").
+  - returns: The chart as SVG.
+- `opensak.chart.line(rows: table[] [, options: {x?: string, y?: string, title?: string, width?: number, height?: number, color?: string, area?: boolean, labels?: boolean}]) → string` — A line chart of *rows* in their order as an SVG string, like opensak.chart.bar: `x` the label on the x axis (evenly spaced, e.g. months), `y` the value. (API 3)
+  - `rows`: The rows, in the order to draw.
+  - `options`: As for opensak.chart.bar, plus `area`.
+  - returns: The chart as SVG.
+- `opensak.chart.heatmap(matrix: opensak.Matrix [, options: {title?: string, width?: number, color?: string, labels?: boolean, row_title?: string, col_title?: string}]) → string` — A grid chart of a matrix (see opensak.stats.pivot) as an SVG string: one cell per row × column value, the darker the larger, e.g. finds per difficulty × terrain. (API 3)
+  - `matrix`: The result of opensak.stats.pivot().
+  - `options`: As for opensak.chart.bar, plus the field titles.
+  - returns: The chart as SVG.
+- `opensak.chart.rose(rows: table[] [, options: {x?: string, y?: string, title?: string, width?: number, color?: string, labels?: boolean}]) → string` — A rose (polar area) chart of *rows* as an SVG string: one sector per row, in row order clockwise from the top, e.g. finds per compass direction (N, NE, E, …). (API 3)
+  - `rows`: One row per sector, clockwise from north.
+  - `options`: As for opensak.chart.bar; `width` is also the height.
+  - returns: The chart as SVG.
+- `opensak.chart.map(rows: table[] [, options: {key?: string, value?: string, layer?: string, within?: string|string[], title?: string, width?: number, height?: number, color?: string, extent?: string, legend?: boolean}]) → string` — A map of countries, states or counties as an SVG string, each region coloured by a value — e.g. finds per country from opensak.stats.group. (API 3)
+  - `rows`: One row per region with its value.
+  - `options`: See above. The height follows the shape of the area unless given.
+  - returns: The map as SVG.
+- `opensak.chart.points(rows: table[] [, options: {lat?: string, lon?: string, label?: string, layer?: string, within?: string|string[], title?: string, width?: number, height?: number, color?: string, radius?: number}]) → string` — A dot map as an SVG string: one dot per row at its coordinates (fields `lat` and `lon`), over the outlines of `layer` ("country", "state" or "county"), zoomed to the dots or to the `within` countries. (API 3)
+  - `rows`: The rows, e.g. caches from opensak.caches().
+  - `options`: See above; `radius` of the dots in pixels (default 2.5).
+  - returns: The map as SVG.
+- `opensak.geo.outlines([layer: string] [, options: {within?: string|string[], rows?: table[], key?: string, value?: string, extent?: string, around?: table[], lat?: string, lon?: string, box?: number[], detail?: number}]) → table?, string[]?` — The outlines of countries, states or counties (`layer`) as a GeoJSON FeatureCollection (a table), e.g. for a map drawn by the macro itself or for another program. (API 3)
+  - `layer`: "country" (default), "state" or "county".
+  - `options`: See above.
+  - returns: The FeatureCollection and the names without a region.
+- `opensak.geo.regions([layer: string] [, options: {within?: string|string[], rows?: table[], key?: string, value?: string}]) → {name: string, country?: string}[]?, string[]?` — The regions of a layer ("country", "state" or "county") in the boundary data used by Update location and opensak.chart.map, one row per name: `{name =}`, for states and counties also `country`. (API 3)
+  - `layer`: "country" (default), "state" or "county".
+  - `options`: See above.
+  - returns: The regions, sorted (with `rows`: and the names that match none).
+- `opensak.stats.group(rows: table[], by: string [, options: {period?: string, count_distinct?: string, sum?: string, sort?: string, top?: integer, other?: string}]) → {key: any, count: integer, distinct?: integer, sum?: number}[]` — Count *rows* per value of the field *by* and return one row per group: `{key =, count =}`, sorted by key. (API 3)
+  - `rows`: The rows.
+  - `by`: The field to group by.
+  - `options`: See above.
+  - returns: One row per group.
+- `opensak.stats.fill(rows: table[] [, options: {key?: string, period?: string, from?: string, to?: string}]) → table[]` — *rows* sorted by the period in field `key` (default "key"), with a row added for each missing "day", "month" (default) or "year" between the first and the last row, or between `from` and `to`. (API 3)
+  - `rows`: The rows, e.g. from opensak.stats.group.
+  - `options`: Field with the period, its length, first and last period (e.g. "2020-01").
+  - returns: New rows.
+- `opensak.stats.running(rows: table[] [, field: string] [, into: string]) → table[]` — Copies of *rows* with the running total of *field* (default "count") in *into* (default "total"), e.g. the total number of finds at the end of each month. (API 3)
+  - `rows`: The rows, in order.
+  - `field`: The number field to add up.
+  - `into`: The field for the total.
+  - returns: New rows.
+- `opensak.stats.pivot(rows: table[], row_field: string, col_field: string [, options: {rows?: any[], cols?: any[], sum?: string}]) → opensak.Matrix` — Count *rows* per pair of values of two fields, e.g. difficulty × terrain. (API 3)
+  - `rows`: The rows.
+  - `row_field`: Field for the rows of the matrix.
+  - `col_field`: Field for the columns.
+  - `options`: See above.
+  - returns: The matrix.
+- `opensak.stats.every(rows: table[], step: integer [, options: {first?: boolean, last?: boolean, date?: string}]) → table[]` — Every *step*-th row of *rows*, e.g. every 1000th find (sort the rows first, see opensak.stats.sort): copies with the row number in `n`. (API 3)
+  - `rows`: The rows, in order.
+  - `step`: Pick every step-th row.
+  - `options`: See above.
+  - returns: Copies of the picked rows.
+- `opensak.stats.summary(rows: table[], field: string) → {count: integer, distinct: integer, min?: any, max?: any, sum?: number, mean?: number, median?: number}` — Key figures of *field* over *rows* (nil values left out): `count`, `distinct`, `min` and `max` (also for dates and text), and for numbers `sum`, `mean` and `median`. (API 3)
+  - `rows`: The rows.
+  - `field`: The field.
+  - returns: The figures.
+- `opensak.stats.sort(rows: table[], ...: string) → table[]` — A new list of *rows* sorted by the fields in turn; "-field" sorts largest first. nil values come last. (API 3)
+  - `rows`: The rows.
+  - `...`: The fields to sort by.
+  - returns: The same rows in the new order.
+- `opensak.stats.streaks(rows: table[], field: string) → {days: integer, longest?: opensak.Run, gap?: opensak.Run, last?: opensak.Run}` — Runs of days in a date field: `days` (the number of different days), `longest` (most days in a row with at least one row, e.g. your longest caching streak), `gap` (most days in a row without, between the first and the last day) and `last` (the run that ends on the last day). (API 3)
+  - `rows`: The rows.
+  - `field`: The date field.
+  - returns: The runs.
+- `opensak.html.escape(value: any) → string` — *value* as text for HTML: `& < > " '` are escaped, nil becomes "", 3.0 becomes "3". (API 3)
+  - `value`: A string, number, boolean or nil.
+  - returns: Escaped text.
+- `opensak.html.table(rows: table[] [, options: {columns?: (string|string[])[], link?: table<string, string>, caption?: string, bars?: string[], color?: string}]) → string` — *rows* as an HTML table (values escaped), e.g. the rows of opensak.sql() (GSAK's SqlToHtml). (API 3)
+  - `rows`: The rows.
+  - `options`: See above.
+  - returns: HTML.
+- `opensak.html.matrix(matrix: opensak.Matrix [, options: {shade?: boolean, percent?: boolean, totals?: boolean, row_title?: string, col_title?: string, color?: string}]) → string` — A matrix (from opensak.stats.pivot) as an HTML table: the values of the two fields as headings, each cell shaded by its value. (API 3)
+  - `matrix`: The matrix.
+  - `options`: See above.
+  - returns: HTML.
+- `opensak.html.tiles(items: {label: string, value: any}[]) → string` — Key figures as a row of tiles: a list of `{label =, value =}`. (API 3)
+  - `items`: The tiles.
+  - returns: HTML.
+- `opensak.html.columns(...: string) → string` — Put HTML parts (e.g. two tables) side by side; on a narrow window they go one below the other. (API 3)
+  - `...`: The HTML parts (or one list of them).
+  - returns: HTML.
+- `opensak.html.page(spec: {title?: string, subtitle?: string, css?: string, lang?: string, footer?: string, body?: string|string[], [integer]: string}) → string` — A complete HTML page for opensak.write_text: `title` (also the heading), `subtitle`, the body — the strings in the list part of the table, and/or `body` — and `footer`. (API 3)
+  - `spec`: See above.
+  - returns: The page.
+- `opensak.date.parse(text: string [, fmt: string]) → integer?` — Parse a date into seconds since the epoch, the same kind of value as `os.time()`. (API 2)
+  - `text`: The text.
+  - `fmt`: strptime format, e.g. "%d/%m/%Y".
+  - returns: Seconds since the epoch, or nil if the text does not parse.
+- `opensak.date.format(t: number [, fmt: string]) → string` — Format seconds since the epoch (e.g. from `os.time()` or `opensak.date.parse()`) in local time. (API 2)
+  - `t`: Seconds since the epoch.
+  - `fmt`: strftime format, "%Y-%m-%d" if omitted.
+  - returns: The formatted date.
+- `opensak.date.diff(a: string|number, b: string|number) → integer` — Whole days from date *a* to date *b* (negative if *b* is earlier). (API 3)
+  - `a`: The first date.
+  - `b`: The second date.
+  - returns: Days.
+- `opensak.date.period(date: string|number, period: string) → string` — The period a date falls in, named as opensak.stats.group names it: "day" ("2026-10-06"), "week" ("2026-W41"), "month" ("2026-10"), "year" ("2026") or "weekday" ("Tue"). (API 3)
+  - `date`: "YYYY-MM-DD" (a time after it is ignored) or seconds since the epoch.
+  - `period`: "day", "week", "month", "year" or "weekday".
+  - returns: The period.
+- `opensak.settings.load() → table` — The settings this macro saved with opensak.settings.save(), or an empty table on the first run. (API 3)
+  - returns: The saved settings; empty if there are none.
+- `opensak.settings.save(settings: table)` — Save settings for the next run of this macro, replacing the saved ones. (API 3)
+  - `settings`: The settings to save.
+- `opensak.settings.clear()` — Remove this macro's saved settings, so the next opensak.settings.load() returns an empty table. (API 3)
+
+## Filter keys (`opensak.filter{}`, `opensak.caches{}`)
+
+Combined with AND, or OR with `mode = "OR"`. `opensak.filter{}` returns the number of matches; with 0 the view stays unchanged. `opensak.caches{}` with filter keys searches the whole database, not the active filter.
+
+- `type` (`"Traditional" | {"Traditional", "Multi-cache", ...}`) — Cache type(s); the " Cache" suffix may be left out.
+- `container` (`"Small" | {"Micro", "Small", ...}`) — Container size(s).
+- `difficulty` (`2 | {1, 2.5}`) — Exact value or {min, max}.
+- `terrain` (`2 | {1, 2.5}`) — Exact value or {min, max}.
+- `found` (`true | false`) — Only found or only unfound caches.
+- `available` (`true`) — Only available caches (not disabled or archived).
+- `archived` (`true | false`) — Only archived caches, or only caches that are not archived.
+- `corrected` (`true | false`) — With or without corrected coordinates.
+- `user_flag`, `locked`, `macro_flag`, `dnf`, `ftf`, `premium` (`true | false`) — That flag set, or not set.
+- `has_trackables` (`true | false`) — With or without trackables in the cache.
+- `owned` (`true | false`) — Owned by you, or not: the `owned` cache field (owner ID = your finder ID, or owner name = your username in Settings).
+- `near` (`{lat = 47.37, lon = 8.54, km = 10} | {point = "Home", km = 10}`) — Within `km` of a coordinate or of a saved centre point.
+- `distance` (`25 | {5, 25} | {10, nil}`) — Km from the active centre point: at most a number, or {min, max} where nil leaves a side open.
+- `bearing` (`{45, 135} | {315, 45}`) — Bearing from the active centre point, clockwise from the first to the second value.
+- `favorites`, `elevation` (`10 | {10, nil} | {nil, 500}`) — Favourite points / elevation in metres: exact value, or {min, max} where nil leaves a side open.
+- `hidden`, `found_date`, `last_gpx_update`, `last_user_update` (`{"2020-01-01", "2020-12-31"} | {nil, "2026-09-01"}`) — Date range {from, to}, both inclusive, "YYYY-MM-DD"; nil leaves a side open. `last_gpx_update` and `last_user_update` also take a time, "2026-09-01T18:00", in local time.
+- `attributes` (`"Dogs" | {"Dogs", "-Night cache", 13}`) — Attributes the cache must have (all of them): English name or Groundspeak id; a leading `-` means the attribute's "no" form (e.g. "-Dogs" = no dogs allowed).
+- `name`, `code`, `owner`, `placed_by`, `country`, `state`, `county`, `user_data1`, `user_data2`, `user_data3`, `user_data4`, `gc_note`, `note` (`"text"`) — "Contains" match on that field (`note` = your local note).
+- `text` (`"Brücke"`) — Full-text search in description, logs and notes.
+- `polygon` (`"area.kml" | {{47.1, 8.1}, {47.2, 8.1}, {47.2, 8.3}}`) — Inside a polygon: a file (as for opensak.coords.inside) or a table of points.
+- `codes` (`{"GC1", "GC2"}`) — Exactly these GC codes, e.g. from an opensak.sql() result.
+- `where` (`"SQL WHERE clause"`) — Raw clause against the caches table.
+- `mode` (`"OR"`) — How the criteria are combined (default AND).
+- `label` (`"text"`) — Shown in the toolbar (optional, default "Macro").
+
+## Cache fields
+
+Keys of the table from `opensak.cache()`, `opensak.current()` and `opensak.caches()`; missing data is nil.
+
+- `code` (`string`) — GC code, e.g. "GC12345".
+- `name` (`string`) — Cache name.
+- `type` (`string`) — Cache type, e.g. "Traditional Cache".
+- `container` (`string?`) — Container size, e.g. "Small".
+- `lat` (`number`) — Posted latitude (decimal degrees).
+- `lon` (`number`) — Posted longitude (decimal degrees).
+- `difficulty` (`number?`) — Difficulty 1–5.
+- `terrain` (`number?`) — Terrain 1–5.
+- `owner` (`string?`) — Owner name.
+- `placed_by` (`string?`) — Placed-by name as shown on the listing.
+- `owned` (`boolean`) — Owned by you: the owner matches your geocaching.com account in Settings (GSAK's IsOwner).
+- `hidden` (`string?`) — Hidden date, "YYYY-MM-DD".
+- `found` (`boolean`) — Found by you.
+- `found_date` (`string?`) — Your find date, "YYYY-MM-DD".
+- `dnf` (`boolean`) — Your latest log is a Didn't find it.
+- `dnf_date` (`string?`) — Date of your DNF, "YYYY-MM-DD".
+- `ftf` (`boolean`) — You were first to find.
+- `available` (`boolean`) — Not disabled.
+- `archived` (`boolean`) — Archived.
+- `premium` (`boolean`) — Premium-member only.
+- `country` (`string?`) — Country.
+- `state` (`string?`) — State / region.
+- `county` (`string?`) — County.
+- `distance` (`number?`) — Distance from the active centre point in km.
+- `bearing` (`number?`) — Bearing from the active centre point in degrees.
+- `elevation` (`number?`) — Elevation in metres.
+- `favorite_points` (`integer?`) — Favourite points (nil until known).
+- `find_count` (`integer?`) — Number of Found it logs by anyone.
+- `user_flag` (`boolean`) — User flag.
+- `user_sort` (`integer?`) — User sort value.
+- `user_data` (`string[]`) — User data fields 1–4; "" when empty.
+- `color` (`string?`) — Colour tag, e.g. "#FF5733".
+- `locked` (`boolean`) — Locked against import changes.
+- `watch` (`boolean`) — On the watchlist.
+- `macro_flag` (`boolean`) — Flag for macros' own use, separate from the user flag (GSAK's MacroFlag).
+- `macro_sort` (`string?`) — Text for macros' own use, e.g. to sort by (GSAK's MacroSort).
+- `note` (`string?`) — Your local note.
+- `gc_note` (`string?`) — Personal note from geocaching.com.
+- `hint` (`string?`) — Hint text as imported.
+- `url` (`string?`) — Listing URL.
+- `symbol` (`string?`) — GPX waypoint symbol, e.g. "Geocache Found" (GSAK's Symbol).
+- `corrected` (`{lat: number, lon: number}?`) — Corrected coordinates; nil if the cache is not solved.
+- `corrected_source` (`string?`) — Who corrected the coordinates: "user", "macro" or "import" (from GSAK); nil if not corrected or not known.
+- `waypoint_count` (`integer`) — Number of additional waypoints.
+- `log_count` (`integer`) — Number of logs stored.
+- `trackable_count` (`integer`) — Number of trackables in the cache.
+- `last_log_date` (`string?`) — Date of the latest log, "YYYY-MM-DD".
+- `last_gpx_update` (`string?`) — When an import last touched the cache, "YYYY-MM-DDTHH:MM:SS" in UTC; finds caches the latest Pocket Query did not refresh.
+- `last_user_update` (`string?`) — When a user field (user flag, user sort, user data, lock, note or correction) last changed, "YYYY-MM-DDTHH:MM:SS" in UTC (GSAK's LastUserDate).
+- `changed_date` (`string?`) — When the listing last changed, as the import file says, "YYYY-MM-DDTHH:MM:SS".
+- `custom` (`table<string, any>`) — The cache's custom fields, name → value: a boolean as true/false, numbers as numbers, text and dates ("YYYY-MM-DD") as strings; a field nobody set has its default. Changed with opensak.update(code, { custom = { … } }).
+
+## Forms (`opensak.form{}`)
+
+Returns two values: a table of the values of every field with an `id`, and the id of the button that closed the form. Cancel, Esc, the close button and a button with `cancel = true` return nil.
+
+Form keys:
+
+- `title` (`string`) — Window title.
+- `fields` (`opensak.FormField[]`) — The fields, top to bottom (see Form fields).
+- `buttons` (`opensak.FormButton[]`) — The buttons at the bottom; default OK and Cancel. `{}` for none, e.g. when the fields include buttons.
+- `layout` (`"auto"|"absolute"`) — "auto" (default) stacks the fields with their labels on the left; "absolute" places each field at its `x`, `y` like GSAK.
+- `width` (`integer`) — Width of the field area in pixels (absolute layout: default fits the fields).
+- `height` (`integer`) — Height of the field area in pixels.
+- `remember` (`boolean`) — Start with the values the user entered last time (stored per macro file, next to opensak.settings; the macro must be saved). Fields with `remember = false` and passwords are not kept. Only values are kept: when the form opens, `on_change` is called for each field that got a remembered value (in form order, before `on_open`), so what it enables, hides or relabels is set again.
+- `id` (`string`) — Name the remembered values are kept under (default: the title), for macros with several forms.
+- `timeout` (`number`) — Close the form after this many seconds; it then returns the values and "timeout".
+- `on_open` (`fun(f: opensak.Form)`) — Called once when the form opens, after the `on_change` calls for remembered values.
+- `validate` (`fun(f: opensak.Form, button: string): string?`) — Called before the form closes with a button other than a cancel button; return a message to show it and keep the form open.
+
+Every field takes `bold`, `color`, `enabled`, `font_size`, `h`, `id`, `italic`, `label`, `tooltip`, `type`, `visible`, `w`, `x`, `y`. Fields with a value also take `default`, `exit_on_change`, `on_change`, `remember`. Other keys only where listed:
+
+- `label` — no value; `align`. Text such as a heading or a hint; `label` is the text. Simple HTML (`<b>`, `<i>`, `<br>`, `<font color>`) is shown formatted.
+- `separator` — no value; no own keys. A horizontal line between fields.
+- `text` — value `string`; `placeholder`, `password`, `readonly`, `required`. Single-line text.
+- `number` — value `number`; `min`, `max`, `decimals`, `step`, `suffix`. Number with up/down arrows; whole numbers unless `decimals` is set.
+- `memo` — value `string`; `placeholder`, `readonly`, `required`, `wrap`, `monospace`. Multi-line text.
+- `checkbox` — value `boolean`; no own keys. A yes/no box; `label` is shown next to the box.
+- `choice` — value `string|number`; `options`, `editable`, `required`. Drop-down list; starts with the first option unless `default` says otherwise. With `editable = true` the user may also type a value (GSAK DirectInput).
+- `radio` — value `string|number`; `options`, `columns`, `required`. One of the options, as radio buttons.
+- `checklist` — value `string[]`; `options`, `columns`. Several options to tick; the value is an array of the ticked ones.
+- `date` — value `string`; `min`, `max`. A date with a pop-up calendar, as "YYYY-MM-DD" (default today).
+- `file` — value `string`; `filter`, `mode`, `placeholder`, `required`. A file path with a Browse button. A file picked with Browse may be used for the rest of the run like one from opensak.choose_file() (read with `mode = "open"`, the default, or written with "save").
+- `folder` — value `string`; `placeholder`, `required`. A folder path with a Browse button. A folder picked with Browse may be read and written for the rest of the run, like one from opensak.choose_folder().
+- `group` — no value; `fields`. A frame titled `label` around its own `fields`. In the absolute layout their positions are relative to the group.
+- `button` — no value; `on_click`, `default`, `cancel`. A button. Without `on_click` it closes the form, which then returns the values and the button's id (nil with `cancel = true`). With `on_click` it calls the function and the form stays open.
+- `image` — no value; `path`, `data`, `scale`. A picture (PNG, JPG, GIF, BMP, ICO) from a file (`path`; read permission needed, relative to the macro's folder) or from base64 `data`. `scale = true` stretches it to `w` × `h`.
+- `html` — no value; `html`. Read-only formatted text from simple HTML (headings, lists, tables). Nothing is loaded from the internet and links are not followed.
+
+Field keys:
+
+- `type` (`string`) — The field type (see Form fields).
+- `id` (`string`) — Key of the value in the result; needed for fields with a value, buttons, and fields a callback changes.
+- `label` (`string`) — Caption: on the left in the auto layout, next to a checkbox, the title of a group, the text of a label or button.
+- `default` (`any`) — Initial value (for a button: the button Enter presses).
+- `tooltip` (`string`) — Shown when the mouse rests on the field.
+- `enabled` (`boolean`) — false greys the field out (default true).
+- `visible` (`boolean`) — false hides the field (default true).
+- `x` (`integer`) — Absolute layout: pixels from the left of the form or group.
+- `y` (`integer`) — Absolute layout: pixels from the top of the form or group.
+- `w` (`integer`) — Width in pixels (auto layout: minimum width).
+- `h` (`integer`) — Height in pixels (auto layout: minimum height).
+- `bold` (`boolean`) — Bold caption.
+- `italic` (`boolean`) — Italic caption.
+- `color` (`string`) — Caption colour, "#rrggbb" or a name such as "red".
+- `font_size` (`integer`) — Caption font size in points.
+- `on_change` (`fun(f: opensak.Form, value: any, id: string)`) — Called when the user changes the value — a text or number field when it loses focus or Enter is pressed — and, with `remember = true`, when the form opens with a remembered value. The form stays open.
+- `exit_on_change` (`boolean`) — Close the form when the value changes (after on_change); it returns the values and the field's id. Like GSAK's ExitOnChange.
+- `remember` (`boolean`) — false: never remember this field's value.
+- `on_click` (`fun(f: opensak.Form, id: string)`) — button: called on a click; the form stays open (f:close() closes it).
+- `cancel` (`boolean`) — button: closes the form, which returns nil (also Esc).
+- `options` (`(string|number)[]`) — choice, radio, checklist: the options.
+- `editable` (`boolean`) — choice: also accept typed text.
+- `columns` (`integer`) — radio, checklist: number of columns (default 1).
+- `placeholder` (`string`) — Grey hint shown while the field is empty.
+- `password` (`boolean`) — text: hide the characters (never remembered).
+- `readonly` (`boolean`) — text, memo: can be selected and copied, not changed.
+- `required` (`boolean`) — The form cannot be confirmed while the field is empty.
+- `min` (`number|string`) — number: smallest value; date: earliest date.
+- `max` (`number|string`) — number: largest value; date: latest date.
+- `decimals` (`integer`) — number: digits after the decimal point (default 0).
+- `step` (`number`) — number: change per arrow click (default 1).
+- `suffix` (`string`) — number: unit shown after the value, e.g. " km".
+- `wrap` (`boolean`) — memo: wrap long lines (default true).
+- `monospace` (`boolean`) — memo: fixed-width font.
+- `filter` (`string`) — file: file types, e.g. "CSV files (*.csv)".
+- `mode` (`"open"|"save"`) — file: pick a file to read (default) or to write.
+- `align` (`"left"|"center"|"right"`) — label: text alignment.
+- `fields` (`opensak.FormField[]`) — group: the fields inside it.
+- `path` (`string`) — image: the picture file.
+- `data` (`string`) — image: the picture as base64 text instead of a file.
+- `scale` (`boolean`) — image: stretch the picture to w × h.
+- `html` (`string`) — html: the HTML to show.
+
+Form handle (first argument of callbacks; call with a colon):
+
+- `f:get(id)` — The current value of a field.
+- `f:set(id, value)` — Change a field's value (on_change is not called).
+- `f:values()` — All values, as the form would return them.
+- `f:set_options(id, options)` — Replace the options of a choice, radio or checklist field. The value is kept if it is still an option.
+- `f:set_label(id, text)` — Change a caption: the label of a field, a label's text, a button's text, a group's title.
+- `f:set_enabled(id, on)` — Enable or grey out a field.
+- `f:set_visible(id, on)` — Show or hide a field.
+- `f:set_title(text)` — Change the window title.
+- `f:focus(id)` — Move the keyboard focus to a field.
+- `f:close([id])` — Close the form: opensak.form() returns the values and *id* (default "ok"). `validate` is not called.
+- `f:cancel()` — Close the form like Cancel: opensak.form() returns nil.
+
+## Changing data
+
+Writable cache fields (`opensak.update`, `opensak.insert{}`): `name` (`string`), `type` (`string`), `container` (`string|false`), `lat` (`number`), `lon` (`number`), `difficulty` (`number|false`), `terrain` (`number|false`), `owner` (`string|false`), `placed_by` (`string|false`), `hidden` (`string|false`), `found` (`boolean`), `found_date` (`string|false`), `dnf` (`boolean`), `dnf_date` (`string|false`), `ftf` (`boolean`), `available` (`boolean`), `archived` (`boolean`), `premium` (`boolean`), `country` (`string|false`), `state` (`string|false`), `county` (`string|false`), `elevation` (`number|false`), `favorite_points` (`integer|false`), `find_count` (`integer|false`), `user_flag` (`boolean`), `user_sort` (`integer|false`), `user_data` (`table<integer, string|false>`), `color` (`string|false`), `locked` (`boolean`), `watch` (`boolean`), `macro_flag` (`boolean`), `macro_sort` (`string|false`), `note` (`string|false`), `gc_note` (`string|false`), `hint` (`string|false`), `description` (`{short?: string|false, long?: string|false, html?: boolean}|false`), `changed_date` (`string|false`), `url` (`string|false`), `symbol` (`string|false`), `corrected` (`{lat: number, lon: number}|string|false`). `false` clears a non-boolean field, "" a text field. `opensak.insert{}` needs `code`, `name`, `type`, `lat`, `lon`.
+
+Never writable: `code`, `distance`, `bearing`, `waypoint_count`, `log_count`, `trackable_count`, `last_log_date`, `last_gpx_update`, `owned`, `last_user_update`, `corrected_source`.
+
+`opensak.sql_write()` (INSERT, UPDATE, DELETE) may change only these tables:
+
+- `attributes`: INSERT needs `cache_id`, `attribute_id`; protected `cache_id`, `id`
+- `caches`: INSERT needs `gc_code`, `name`, `cache_type`, `latitude`, `longitude`; protected `bearing`, `distance`, `found_log_count`, `gc_cache_id`, `gc_code`, `guid`, `id`, `imported_at`, `is_owner`, `last_found_date`, `last_four_logs`, `last_gpx_update`, `last_log_date`, `last_user_update`, `location_basis`, `location_dataset`, `location_source`, `location_updated`, `log_count`, `source_file`, `trackable_count`, `waypoint_count`
+- `logs`: INSERT needs `cache_id`, `log_type`; protected `cache_id`, `id`, `log_id`
+- `trackables`: INSERT needs `cache_id`; protected `cache_id`, `id`
+- `user_notes`: INSERT needs `cache_id`; protected `cache_id`, `id`
+- `waypoints`: INSERT needs `cache_id`; protected `cache_id`, `id`, `parent_gc_code`
+
+Fields of `opensak.logs()` rows (`opensak.insert_log` needs `type`; `id` is fixed):
+
+- `type` (`string`) — Log type, e.g. "Found it", "Write note".
+- `date` (`string?`) — Log date "YYYY-MM-DDTHH:MM:SS" (a date alone is midnight).
+- `finder` (`string?`) — Name of the logger.
+- `finder_id` (`string?`) — geocaching.com id of the logger.
+- `text` (`string?`) — Log text.
+- `encoded` (`boolean`) — The log text is encoded (ROT13).
+- `lat` (`number?`) — Coordinates of the log (e.g. Earthcache logs).
+- `lon` (`number?`) — Coordinates of the log.
+- `by_owner` (`boolean`) — Logged by the cache owner.
+
+Fields of `opensak.waypoints()` rows (`opensak.insert_waypoint` needs `prefix`, `type`; `id` is fixed):
+
+- `prefix` (`string`) — Waypoint prefix, e.g. "PK", "S1".
+- `type` (`string`) — Waypoint type, e.g. "Parking Area", "Final Location".
+- `name` (`string?`) — Name.
+- `code` (`string?`) — Waypoint code, unique within the cache.
+- `lat` (`number?`) — Latitude; nil if not known yet.
+- `lon` (`number?`) — Longitude; nil if not known yet.
+- `description` (`string?`) — Description.
+- `comment` (`string?`) — Comment.
+- `url` (`string?`) — URL.
+- `date` (`string?`) — Date "YYYY-MM-DDTHH:MM:SS".
+- `flag` (`boolean`) — User flag of the waypoint.
+
+Fields of `opensak.attributes()` rows (`opensak.insert_attribute` needs `attribute_id`; `id` is fixed):
+
+- `attribute_id` (`integer`) — Groundspeak attribute id, unique within the cache.
+- `name` (`string?`) — Name, e.g. "Dogs allowed".
+- `on` (`boolean`) — true: yes, false: no (e.g. no dogs).
+
+Fields of `opensak.trackables()` rows (`opensak.insert_trackable` needs ; `id` is fixed):
+
+- `ref` (`string?`) — Reference, e.g. "TB1234".
+- `name` (`string?`) — Name.
+- `tracking_code` (`string?`) — Tracking code.
+
+## SQL tables (`opensak.sql`, `opensak.sql_each`)
+
+NULL (nil) where nothing is known. Value formats:
+
+- integer key: A row's key (`id`) or the key of the cache it belongs to (`cache_id` = `caches.id`). Only valid within one database: a cache copied or moved to another database gets a new `id`, so match caches across databases by `gc_code`.
+- integer: A whole number.
+- text: Text (UTF-8).
+- 0 / 1: `1` for yes, `0` for no: `WHERE found = 1`, `SUM(found)`. Not `true`/`false` (opensak.cache() turns them into Lua booleans, opensak.sql() does not).
+- date and time: Text `"YYYY-MM-DD HH:MM:SS.ffffff"`, e.g. `"2024-05-01 00:00:00.000000"`, so it sorts and compares as text: `hidden_date >= '2024-01-01'`. `substr(x, 1, 10)` or `date(x)` gives the date. Dates from a listing or a log (hidden, found, log dates) have the time the import file gives, often 00:00:00; the times OpenSAK records itself (imports, changes) are UTC.
+- decimal degrees: A latitude (−90 … 90, south negative) or longitude (−180 … 180, west negative) in decimal degrees, WGS84.
+- 1 – 5: Difficulty or terrain: 1.0 to 5.0 in steps of 0.5.
+- km: A distance in kilometres.
+- metres: A height in metres above sea level.
+- degrees 0 – 360: A compass bearing in degrees, 0 = north, 90 = east.
+- cache type: One of "Traditional Cache", "Multi-cache", "Unknown Cache", "Letterbox Hybrid", "Wherigo Cache", "Earthcache", "Virtual Cache", "Webcam Cache", "Event Cache", "Cache In Trash Out Event", "Mega-Event Cache", "Giga-Event Cache", "Community Celebration Event", "Geocaching HQ Celebration", "Geocaching HQ Block Party", "Geocaching HQ Cache", "GPS Adventures Maze", "Lab Cache", "Project A.P.E. Cache", "Locationless (Reverse) Cache", "Waypoint", "Hotel/POI".
+- container: One of "Micro", "Small", "Regular", "Large", "Other", "Virtual", "Not chosen".
+- log type: geocaching.com's log type: "Announcement", "Archive", "Attended", "Didn't find it", "Enable Listing", "Found it", "Needs Archived", "Needs Maintenance", "Owner Maintenance", "Post Reviewer Note", "Publish Listing", "Retract Listing", "Temporarily Disable Listing", "Unarchive", "Update Coordinates", "Webcam Photo Taken", "Will Attend", "Write note". A log imported from elsewhere may have another type.
+
+`caches` — One row per cache (and per custom waypoint, see `parent_gc_code`).
+
+- `id` (integer key) — The cache's key, used by `cache_id` in the other tables.
+- `gc_code` (text) — GC code, e.g. "GC12345"; unique in the database.
+- `name` (text) — Cache name.
+- `cache_type` (cache type) — Cache type.
+- `container` (container) — Container size; NULL if not known.
+- `latitude` (decimal degrees) — Posted latitude.
+- `longitude` (decimal degrees) — Posted longitude.
+- `difficulty` (1 – 5) — Difficulty.
+- `terrain` (1 – 5) — Terrain.
+- `placed_by` (text) — Placed-by name as shown on the listing.
+- `owner_name` (text) — Owner's geocaching.com name.
+- `owner_id` (text) — Owner's geocaching.com member id.
+- `hidden_date` (date and time) — Hidden (placed) date.
+- `last_updated` (date and time) — When the listing last changed, as the import file says.
+- `available` (0 / 1) — 1 = not disabled.
+- `archived` (0 / 1) — 1 = archived.
+- `premium_only` (0 / 1) — 1 = premium-member only.
+- `short_description` (text) — Short description.
+- `short_desc_html` (0 / 1) — 1 = the short description is HTML.
+- `long_description` (text) — Long description.
+- `long_desc_html` (0 / 1) — 1 = the long description is HTML.
+- `encoded_hints` (text) — Hint text as imported.
+- `country` (text) — Country.
+- `state` (text) — State / region.
+- `county` (text) — County.
+- `found` (0 / 1) — 1 = found by you.
+- `found_date` (date and time) — Your find date.
+- `dnf` (0 / 1) — 1 = your latest log is a Didn't find it.
+- `dnf_date` (date and time) — Date of a Didn't find it log: your own from GSAK (DNFDate), the latest by anyone from a GPX file.
+- `first_to_find` (0 / 1) — 1 = you were first to find.
+- `user_flag` (0 / 1) — User flag.
+- `user_sort` (integer) — User sort value.
+- `user_data_1` (text) — User data field 1 (GSAK's UserData).
+- `user_data_2` (text) — User data field 2.
+- `user_data_3` (text) — User data field 3.
+- `user_data_4` (text) — User data field 4.
+- `distance` (km) — Distance from the active centre point; NULL until calculated.
+- `bearing` (degrees 0 – 360) — Bearing from the active centre point; NULL until calculated.
+- `favorite_points` (integer) — Favourite points; NULL until known.
+- `find_count` (integer) — Number of Found it logs by anyone.
+- `gc_note` (text) — Personal note from geocaching.com.
+- `url` (text) — Listing URL.
+- `elevation` (metres) — Elevation; NULL if not known.
+- `color` (text) — Colour tag, e.g. "#FF5733".
+- `guid` (text) — geocaching.com listing GUID.
+- `watch` (0 / 1) — 1 = on the watchlist.
+- `gc_cache_id` (text) — geocaching.com's numeric cache id, as text.
+- `log_count` (integer) — Number of logs stored.
+- `trackable_count` (integer) — Number of trackables in the cache.
+- `found_log_count` (integer) — Number of your own Found it (Attended, Webcam Photo Taken) logs.
+- `waypoint_count` (integer) — Number of additional waypoints.
+- `last_log_date` (date and time) — Date of the latest log.
+- `last_found_date` (date and time) — Date of the latest Found it log by anyone.
+- `parent_gc_code` (text) — For a custom waypoint: the GC code of the cache it belongs to; NULL for caches.
+- `locked` (0 / 1) — 1 = locked against import changes.
+- `imported_at` (date and time) — When the cache was first imported (UTC).
+- `last_gpx_update` (date and time) — When an import last touched the cache (UTC).
+- `last_user_update` (date and time) — When a user field (user flag, user sort, user data, lock, note or correction) last changed (UTC).
+- `macro_flag` (0 / 1) — Flag for macros' own use (GSAK's MacroFlag).
+- `macro_sort` (text) — Text for macros' own use (GSAK's MacroSort).
+- `is_owner` (0 / 1) — 1 = owned by your geocaching.com account in Settings.
+- `symbol` (text) — GPX waypoint symbol, e.g. "Geocache Found".
+
+`logs` — The logs of the caches.
+
+- `id` (integer key) — The row's key.
+- `cache_id` (integer key) — The cache it belongs to (`caches.id`).
+- `log_id` (text) — geocaching.com's log id; unique.
+- `log_type` (log type) — Log type.
+- `log_date` (date and time) — Log date.
+- `finder` (text) — Name of the logger.
+- `finder_id` (text) — geocaching.com member id of the logger.
+- `text` (text) — Log text.
+- `text_encoded` (0 / 1) — 1 = the log text is encoded (ROT13).
+- `latitude` (decimal degrees) — Coordinates of the log (e.g. Earthcache logs); usually NULL.
+- `longitude` (decimal degrees) — Coordinates of the log; usually NULL.
+- `logged_by_owner` (0 / 1) — 1 = logged by the cache owner.
+
+`waypoints` — The additional waypoints of the caches (parking, stages, final, …).
+
+- `id` (integer key) — The row's key.
+- `cache_id` (integer key) — The cache it belongs to (`caches.id`).
+- `prefix` (text) — Waypoint prefix, e.g. "PK", "S1".
+- `wp_type` (text) — Waypoint type, e.g. "Parking Area", "Final Location".
+- `name` (text) — Name.
+- `description` (text) — Description.
+- `comment` (text) — Comment.
+- `latitude` (decimal degrees) — Latitude; NULL if not known yet.
+- `longitude` (decimal degrees) — Longitude; NULL if not known yet.
+- `parent_gc_code` (text) — GC code of the cache.
+- `wp_code` (text) — Waypoint code, unique within the cache.
+- `url` (text) — URL.
+- `wp_date` (date and time) — Date.
+- `created_by_user` (0 / 1) — 1 = added in OpenSAK (or by a macro), not imported.
+- `wp_flag` (0 / 1) — User flag of the waypoint.
+
+`attributes` — The attributes of the caches.
+
+- `id` (integer key) — The row's key.
+- `cache_id` (integer key) — The cache it belongs to (`caches.id`).
+- `attribute_id` (integer) — Groundspeak attribute id, e.g. 1 = dogs; unique within the cache.
+- `name` (text) — Name, e.g. "Dogs allowed".
+- `is_on` (0 / 1) — 1: yes, 0: no (e.g. no dogs).
+
+`trackables` — The trackables in the caches.
+
+- `id` (integer key) — The row's key.
+- `cache_id` (integer key) — The cache it belongs to (`caches.id`).
+- `tracking_code` (text) — Tracking code.
+- `name` (text) — Name.
+- `ref` (text) — Reference, e.g. "TB1234".
+
+`user_notes` — Your note and corrected coordinates: at most one row per cache.
+
+- `id` (integer key) — The row's key.
+- `cache_id` (integer key) — The cache it belongs to (`caches.id`); unique.
+- `note` (text) — Your local note.
+- `corrected_lat` (decimal degrees) — Corrected latitude.
+- `corrected_lon` (decimal degrees) — Corrected longitude.
+- `is_corrected` (0 / 1) — 1 = the cache has corrected coordinates: test this, not the coordinates, as opensak.cache() does.
+- `corrected_source` (text) — Who corrected the coordinates: "user", "macro" or "import" (from GSAK); NULL if not known.
+- `updated_at` (date and time) — When the row last changed (UTC).

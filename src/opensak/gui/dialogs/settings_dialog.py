@@ -17,7 +17,9 @@ from PySide6.QtWidgets import (
 )
 from opensak.gui.icon import OpenSAKMessageBox as QMessageBox
 from PySide6.QtGui import QPixmap, QFont
-from opensak.gui.settings import get_settings, HomePoint
+from opensak.gui.settings import (
+    get_settings, HomePoint, MAP_CLUSTER_RADII, MAP_LABEL_MODES,
+)
 from opensak.gui.dialogs.widgets import (
     DirRow, clamp_dialog_height_to_screen, keep_worker_alive, remember_dialog_geometry,
 )
@@ -460,6 +462,58 @@ class SettingsDialog(QDialog):
 
         group_layout.addSpacing(8)
 
+        # Issue #1087: clustering radius and cache labels. Global; the map
+        # is reloaded after OK, so they apply to the open map (main and
+        # pop-out share the same MapWidget). Clustering itself is switched
+        # on/off with the button on the map.
+        cluster_row = QHBoxLayout()
+        cluster_row.addWidget(QLabel(tr("settings_map_cluster_label")))
+        self._map_cluster_radius = QComboBox()
+        for radius in MAP_CLUSTER_RADII:
+            self._map_cluster_radius.addItem(tr("settings_map_cluster_px", px=radius), radius)
+        cluster_row.addWidget(self._map_cluster_radius)
+        cluster_row.addStretch()
+        group_layout.addLayout(cluster_row)
+
+        labels_row = QHBoxLayout()
+        labels_row.addWidget(QLabel(tr("settings_map_labels_label")))
+        self._map_labels = QComboBox()
+        label_texts = {
+            "off":     tr("settings_map_labels_off"),
+            "name":    tr("col_name"),
+            "gc_code": tr("settings_map_labels_gc_code"),
+        }
+        for mode in MAP_LABEL_MODES:
+            self._map_labels.addItem(label_texts[mode], mode)
+        labels_row.addWidget(self._map_labels)
+        labels_row.addStretch()
+        group_layout.addLayout(labels_row)
+
+        cluster_note = QLabel(tr("settings_map_cluster_note"))
+        cluster_note.setWordWrap(True)
+        cluster_note.setStyleSheet(hint_style())
+        group_layout.addWidget(cluster_note)
+        # Issue #1087: separation circles around physical caches — the map
+        # button switches them on/off, 0 here hides them and the button.
+        separation_row = QHBoxLayout()
+        separation_row.addWidget(QLabel(tr("settings_map_separation_label")))
+        self._map_separation_radius = QDoubleSpinBox()
+        self._map_separation_radius.setRange(0.0, 10.0)
+        self._map_separation_radius.setDecimals(3)
+        self._map_separation_radius.setSingleStep(0.01)
+        self._map_separation_radius.setSpecialValueText(tr("settings_map_separation_off"))
+        self._map_separation_radius.setFixedWidth(100)
+        separation_row.addWidget(self._map_separation_radius)
+        separation_row.addStretch()
+        group_layout.addLayout(separation_row)
+
+        separation_note = QLabel(tr("settings_map_separation_note"))
+        separation_note.setWordWrap(True)
+        separation_note.setStyleSheet(hint_style())
+        group_layout.addWidget(separation_note)
+
+        group_layout.addSpacing(8)
+
         # Issue #718: split-screen map (the single selected cache's map)
         # uses its own radius-bounded query, independent of the overview
         # map_max_caches above — see get_nearby_caches() in filters/engine.py.
@@ -491,7 +545,32 @@ class SettingsDialog(QDialog):
         nearby_note.setStyleSheet(hint_style())
         group_layout.addWidget(nearby_note)
 
+        group_layout.addSpacing(8)
+
+        # #1111: on-disk tile cache, so viewed map areas still show offline
+        # (gui/map_profile.py). 0 = off.
+        tile_cache_row = QHBoxLayout()
+        tile_cache_row.addWidget(QLabel(tr("settings_map_tile_cache_label")))
+        self._map_tile_cache = QSpinBox()
+        self._map_tile_cache.setRange(0, 10000)
+        self._map_tile_cache.setSingleStep(50)
+        self._map_tile_cache.setSuffix(" MB")
+        self._map_tile_cache.setSpecialValueText(tr("settings_map_tile_cache_off"))
+        self._map_tile_cache.setFixedWidth(100)
+        tile_cache_row.addWidget(self._map_tile_cache)
+        self._map_tile_cache_clear_btn = QPushButton(tr("settings_map_tile_cache_clear"))
+        self._map_tile_cache_clear_btn.clicked.connect(self._clear_map_tile_cache)
+        tile_cache_row.addWidget(self._map_tile_cache_clear_btn)
+        tile_cache_row.addStretch()
+        group_layout.addLayout(tile_cache_row)
+
+        tile_cache_note = QLabel(tr("settings_map_tile_cache_note"))
+        tile_cache_note.setWordWrap(True)
+        tile_cache_note.setStyleSheet(hint_style())
+        group_layout.addWidget(tile_cache_note)
+
         layout.addWidget(group)
+        layout.addWidget(self._build_map_layers_group())
         layout.addStretch()
 
         # Same fix as General/Advanced (see #811 comment on __init__ for
@@ -504,6 +583,93 @@ class SettingsDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         return scroll
+
+    def _build_map_layers_group(self) -> QGroupBox:
+        """#747: switch each base map on or off, and enter API keys for the
+        providers that need one (gui/map_layers.py)."""
+        from opensak.gui.map_layers import KEY_PROVIDERS, LAYERS
+
+        group = QGroupBox(tr("settings_group_map_layers"))
+        group_layout = QVBoxLayout(group)
+
+        note = QLabel(tr("settings_map_layers_note"))
+        note.setWordWrap(True)
+        note.setStyleSheet(hint_style())
+        group_layout.addWidget(note)
+
+        self._map_layers_list = QListWidget()
+        # Long entries wrap instead of disappearing behind a sideways scroll
+        self._map_layers_list.setWordWrap(True)
+        self._map_layers_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        for layer in LAYERS:
+            text = layer.label
+            hints = []
+            if layer.key_provider:
+                # One key per provider, which may unlock several maps
+                hints.append(tr("settings_map_layer_needs_key",
+                                provider=KEY_PROVIDERS[layer.key_provider][0]))
+            if not layer.offline:
+                hints.append(tr("settings_map_layer_no_offline"))
+            if hints:
+                text += "  —  " + ", ".join(hints)
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, layer.id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self._map_layers_list.addItem(item)
+        self._map_layers_list.setMinimumHeight(220)
+        group_layout.addWidget(self._map_layers_list)
+
+        group_layout.addWidget(QLabel(tr("settings_map_api_keys_label")))
+        keys_form = QFormLayout()
+        self._map_api_key_edits: dict[str, QLineEdit] = {}
+        for provider_id, (provider_name, signup_url) in KEY_PROVIDERS.items():
+            maps = ", ".join(layer.provider for layer in LAYERS
+                             if layer.key_provider == provider_id)
+            edit = QLineEdit()
+            # Masked like the PQ e-mail password; Qt also blocks copying it out
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+            edit.setPlaceholderText(tr("settings_map_api_key_for", maps=maps))
+            self._map_api_key_edits[provider_id] = edit
+            get_key = QLabel(f'<a href="{signup_url}">{tr("settings_map_api_key_get")}</a>')
+            get_key.setOpenExternalLinks(True)
+            get_key.setToolTip(signup_url)
+            row = QHBoxLayout()
+            row.addWidget(edit, 1)
+            row.addWidget(get_key)
+            keys_form.addRow(provider_name + ":", row)
+        group_layout.addLayout(keys_form)
+
+        keys_note = QLabel(tr("settings_map_api_keys_note"))
+        keys_note.setWordWrap(True)
+        keys_note.setStyleSheet(hint_style())
+        group_layout.addWidget(keys_note)
+        return group
+
+    def _load_map_layers(self) -> None:
+        s = get_settings()
+        enabled = set(s.map_base_layers)
+        for row in range(self._map_layers_list.count()):
+            item = self._map_layers_list.item(row)
+            if item is None:
+                continue
+            on = item.data(Qt.ItemDataRole.UserRole) in enabled
+            item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+        keys = s.map_api_keys
+        for provider_id, edit in self._map_api_key_edits.items():
+            edit.setText(keys.get(provider_id, ""))
+
+    def _save_map_layers(self) -> None:
+        s = get_settings()
+        enabled = []
+        for row in range(self._map_layers_list.count()):
+            item = self._map_layers_list.item(row)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                enabled.append(item.data(Qt.ItemDataRole.UserRole))
+        s.map_base_layers = enabled
+        s.map_api_keys = {
+            provider_id: edit.text() for provider_id, edit in self._map_api_key_edits.items()
+        }
 
     # ── Fane: Avanceret ───────────────────────────────────────────────────────
 
@@ -697,6 +863,14 @@ class SettingsDialog(QDialog):
         self._notify_betas_cb = QCheckBox(tr("settings_notify_betas_label"))
         update_layout.addWidget(self._notify_betas_cb)
 
+        # #1342: macros from OpenSAK-Macros. Off = only when the user clicks
+        # Check for updates in the Macro manager.
+        from opensak.utils import flags as _flags
+        self._macro_update_cb = QCheckBox(tr("settings_macro_update_check_label"))
+        self._macro_update_cb.setToolTip(tr("settings_macro_update_check_tip"))
+        self._macro_update_cb.setVisible(_flags.lua_macros)
+        update_layout.addWidget(self._macro_update_cb)
+
         layout.addWidget(update_group)
 
         # ── Backup (#959) ─────────────────────────────────────────────────────
@@ -709,9 +883,19 @@ class SettingsDialog(QDialog):
             (exit_state.ON_EXIT_ASK,    "settings_backup_on_exit_ask"),
             (exit_state.ON_EXIT_ALWAYS, "settings_backup_on_exit_always"),
             (exit_state.ON_EXIT_NEVER,  "settings_backup_on_exit_never"),
+            (exit_state.ON_EXIT_EVERY_DAYS, "settings_backup_on_exit_every_days"),
         ):
             self._backup_on_exit_combo.addItem(tr(key), value)
         backup_form.addRow(tr("settings_backup_on_exit_label"), self._backup_on_exit_combo)
+
+        # #1240: the number of days, shown only for "every few days".
+        self._backup_every_days: QSpinBox = QSpinBox()
+        self._backup_every_days.setRange(exit_state.MIN_EVERY_DAYS, exit_state.MAX_EVERY_DAYS)
+        backup_form.addRow(tr("settings_backup_every_days_label"), self._backup_every_days)
+        self._backup_form = backup_form
+        self._backup_on_exit_combo.currentIndexChanged.connect(
+            lambda _i: self._update_backup_every_days_visible()
+        )
 
         self._backup_keep_auto: QSpinBox = QSpinBox()
         self._backup_keep_auto.setRange(1, 99)
@@ -1487,6 +1671,12 @@ class SettingsDialog(QDialog):
         self._gc_logout_btn.setEnabled(False)
         self._gc_refresh_btn.setEnabled(False)
 
+    def _update_backup_every_days_visible(self) -> None:
+        """#1240: the days box only matters for "every few days"."""
+        from opensak.backup import exit_state
+        show = self._backup_on_exit_combo.currentData() == exit_state.ON_EXIT_EVERY_DAYS
+        self._backup_form.setRowVisible(self._backup_every_days, show)
+
     def _refresh_gc_status_on_open(self) -> None:
         """Tjek login-status når dialogen åbnes."""
         from opensak.api.geocaching import is_logged_in, GC_CLIENT_ID
@@ -1748,6 +1938,20 @@ class SettingsDialog(QDialog):
         self._decode_hints_cb.setChecked(s.default_decode_hints)
         self._map_enabled_cb.setChecked(s.map_enabled)
         self._map_max_caches.setValue(s.map_max_caches)
+        self._map_tile_cache.setValue(s.map_tile_cache_mb)
+        self._load_map_layers()
+        idx = self._map_cluster_radius.findData(s.map_cluster_radius)
+        self._map_cluster_radius.setCurrentIndex(max(idx, 0))
+        idx = self._map_labels.findData(s.map_labels)
+        self._map_labels.setCurrentIndex(max(idx, 0))
+        # Issue #1087 — stored in km, shown in the user's unit like the
+        # nearby radius below.
+        if s.use_miles:
+            self._map_separation_radius.setSuffix(" mi")
+            self._map_separation_radius.setValue(s.map_separation_radius_km * 0.621371)
+        else:
+            self._map_separation_radius.setSuffix(" km")
+            self._map_separation_radius.setValue(s.map_separation_radius_km)
         # Issue #718 — stored value is always km; display in the user's
         # configured unit, same conversion used by filter_dialog.py's
         # DistanceFilter radius field.
@@ -1780,10 +1984,14 @@ class SettingsDialog(QDialog):
         self._search_debounce_ms.setValue(s.search_debounce_ms)
         self._update_check_cb.setChecked(s.updates_check_enabled)
         self._notify_betas_cb.setChecked(s.notify_about_betas)
+        from opensak.macro import repository as macro_repo
+        self._macro_update_cb.setChecked(macro_repo.check_at_startup())
         from opensak.backup import exit_state
         from opensak.backup.backupset import get_compress, get_keep_auto
         idx = self._backup_on_exit_combo.findData(exit_state.get_on_exit())
         self._backup_on_exit_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._backup_every_days.setValue(exit_state.get_every_days())
+        self._update_backup_every_days_visible()
         self._backup_keep_auto.setValue(get_keep_auto())
         self._backup_compress_cb.setChecked(get_compress())
         idx = self._distance_method_combo.findData(s.distance_method)
@@ -1815,6 +2023,16 @@ class SettingsDialog(QDialog):
         for worker in (self._pq_email_worker, self._oauth_worker, self._profile_worker):
             keep_worker_alive(worker, self.parent())
         super().done(result)
+
+    def _clear_map_tile_cache(self) -> None:
+        # #1111: takes effect at once, not on OK — like the other buttons.
+        from opensak.gui import map_profile
+        freed = map_profile.clear_cache()
+        QMessageBox.information(
+            self,
+            tr("settings_map_tile_cache_clear"),
+            tr("settings_map_tile_cache_cleared", size=f"{freed / (1024 * 1024):.1f}"),
+        )
 
     def _save(self) -> None:
         # Auto-commit any in-progress home-point edit when the user clicks OK
@@ -1856,6 +2074,14 @@ class SettingsDialog(QDialog):
         s.default_decode_hints = self._decode_hints_cb.isChecked()
         s.map_enabled = self._map_enabled_cb.isChecked()
         s.map_max_caches = self._map_max_caches.value()
+        s.map_tile_cache_mb = self._map_tile_cache.value()
+        self._save_map_layers()
+        s.map_cluster_radius = self._map_cluster_radius.currentData()
+        s.map_labels = self._map_labels.currentData()
+        separation_val = self._map_separation_radius.value()
+        s.map_separation_radius_km = (
+            separation_val * 1.60934 if s.use_miles else separation_val
+        )
         # Issue #718 — convert back to km for storage if the field was
         # shown in miles (unit combo already saved above via s.use_miles).
         radius_val = self._map_nearby_radius.value()
@@ -1876,6 +2102,8 @@ class SettingsDialog(QDialog):
                 apply_theme(cast(QApplication, app), new_theme)
         s.updates_check_enabled = self._update_check_cb.isChecked()
         s.notify_about_betas = self._notify_betas_cb.isChecked()
+        from opensak.macro import repository as macro_repo
+        macro_repo.set_check_at_startup(self._macro_update_cb.isChecked())
         s.distance_method = self._distance_method_combo.currentData()
 
         # Backup (#959) — stored in opensak.json via the settings store.
@@ -1883,6 +2111,7 @@ class SettingsDialog(QDialog):
         from opensak.backup.backupset import KEEP_AUTO_KEY
         from opensak.settings_store import get_store as _get_store
         exit_state.set_on_exit(self._backup_on_exit_combo.currentData())
+        exit_state.set_every_days(self._backup_every_days.value())
         _get_store().set(KEEP_AUTO_KEY, self._backup_keep_auto.value())
         from opensak.backup.backupset import COMPRESS_KEY, get_compress
         if self._backup_compress_cb.isChecked() != get_compress():

@@ -4,6 +4,8 @@ Understøtter dynamiske kolonner valgt af brugeren.
 """
 
 from __future__ import annotations
+import logging
+import sqlite3
 import webbrowser
 from typing import Optional
 from datetime import datetime
@@ -18,7 +20,9 @@ from PySide6.QtWidgets import (
 )
 
 from opensak.db.models import Cache
-from opensak.filters.engine import _haversine_km
+from opensak.filters.engine import (
+    _haversine_km, _parse_last_four_logs, sort_by_last_four_logs,
+)
 from opensak.gui.settings import get_settings
 from opensak.gui.date_format import format_date
 from opensak.coords import format_coords, format_lat, format_lon, format_lat, format_lon
@@ -28,6 +32,8 @@ from opensak.utils.utils import normalize_geocacher_name
 from opensak.utils.constants import FOUND_LOG_TYPES
 from opensak.utils.timestamps import utc_to_local
 from opensak.gui.icon_provider import (
+    STATUS_ARCHIVED,
+    STATUS_DISABLED,
     get_cache_type_icon,
     get_flag_icon,
     get_flag_placeholder_icon,
@@ -47,7 +53,9 @@ from opensak.db import custom_fields
 from opensak.gui.custom_field_format import (
     CENTERED_TYPES as CUSTOM_CENTERED_TYPES,
     format_value as format_custom_value,
+    is_true as is_custom_true,
     sort_key as custom_sort_key,
+    toggles as toggles_custom,
 )
 import math
 
@@ -153,6 +161,8 @@ def get_column_defs() -> dict:
         # ── Issue #1141: columns stored since #1139 ─────────────────────────
         "last_user_update": (tr("col_last_user_update"),  90),
         "symbol":          (tr("col_symbol"),            110),
+        # ── Issue #545: GSAK's Row Number ───────────────────────────────────
+        ROW_NUMBER_COLUMN: (tr("col_row_number"),         45),
         # ── #1028 step 4: one column per custom field, header = its name ──
         **{col_id: (name, width) for col_id, name, width in custom_columns()},
     }
@@ -163,7 +173,23 @@ def get_column_defs() -> dict:
 SHORT_HEADER_KEYS: dict[str, str] = {
     "last_four_logs": "col_last_four_logs_short",
     "last_gpx_update": "col_last_gpx_update_short",   # #1004, GSAK's "Last GPX"
+    "row_number": "col_row_number_short",             # #545, "#"
 }
+
+# Issue #545: GSAK's Row Number — the position of the row in the list as
+# it is filtered and sorted now (1, 2, 3 …). Not stored and not sortable.
+ROW_NUMBER_COLUMN = "row_number"
+
+# Issue #733: the only built-in columns that are left-aligned — names and
+# codes read from the first letter, and long free text. Every other column
+# (numbers, dates, icons and short values such as Placed by, Owner name,
+# Country or Source) is centered, as asked in #431 and #603. Custom fields
+# follow their type (CUSTOM_CENTERED_TYPES).
+_LEFT_ALIGNED_COLUMNS = frozenset({
+    "name", "gc_code",
+    "hints", "notes", "gc_note", "url", "guid",
+    "user_data_1", "user_data_2", "user_data_3", "user_data_4",
+})
 
 # Room for the sort indicator next to a header's text, in pixels.
 _SORT_INDICATOR_ROOM = 16
@@ -505,22 +531,6 @@ class SizeBarDelegate(QStyledItemDelegate):
         return sh
 
 
-def _parse_last_four_logs(raw: str) -> list[tuple[str, str, str]]:
-    """Parse the "date\\ttype\\tfinder" per-line format _upsert_cache() writes
-    into last_four_logs. Returns (date_str, log_type, finder) tuples, most
-    recent first — malformed/partial lines are silently skipped rather than
-    raising, since this is display-only data derived from the DB, not
-    user input."""
-    if not raw:
-        return []
-    out = []
-    for line in raw.split("\n"):
-        fields = line.split("\t")
-        if len(fields) == 3:
-            out.append((fields[0], fields[1], fields[2]))
-    return out
-
-
 class LastFourLogsDelegate(QStyledItemDelegate):
     """Issue #716 (follow-up): GSAK-style 4-square "last four logs" indicator.
 
@@ -720,6 +730,7 @@ class CacheTableModel(QAbstractTableModel):
 
     flags_changed = Signal()          # emitteres når user_flag toggler
     sort_changed = Signal(str, bool)  # (col_id, ascending) når brugeren sorterer
+    custom_value_changed = Signal(str)  # gc_code — a custom field was toggled (#1241)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -733,17 +744,47 @@ class CacheTableModel(QAbstractTableModel):
         # #1028: the custom fields of the visible custom columns, per cache
         self._custom: custom_fields.Values = custom_fields.EMPTY_VALUES
 
+    def toggles(self, col: str) -> bool:
+        """Whether a click on column *col* switches its value: user flag,
+        FTF, locked, and boolean custom fields without an expression (#1241)."""
+        if col in ("user_flag", "first_to_find", "locked"):
+            return True
+        name = custom_column_name(col)
+        return name is not None and toggles_custom(self._custom.field(name),
+                                                   self._custom.by_expression(name))
+
     def flags(self, index: QModelIndex | QPersistentModelIndex):
         base = super().flags(index)
-        if index.isValid() and self._columns[index.column()] in ("user_flag", "first_to_find", "locked"):
+        if index.isValid() and self.toggles(self._columns[index.column()]):
             return base | Qt.ItemFlag.ItemIsEditable
         return base
+
+    def toggle_custom(self, index: QModelIndex | QPersistentModelIndex) -> Optional[str]:
+        """Switch the boolean custom field in *index*'s column for its cache
+        and save it (#1241). An error message when it can't be saved."""
+        name = custom_column_name(self._columns[index.column()])
+        if name is None or not self.toggles(self._columns[index.column()]):
+            return None
+        code = self._caches[index.row()].gc_code
+        try:
+            custom_fields.write_active_values(
+                code, {name: not is_custom_true(self._custom.raw(code, name))})
+        except (custom_fields.CustomFieldError, custom_fields.CompanionError,
+                sqlite3.Error, OSError) as exc:
+            logging.getLogger(__name__).warning(
+                "cache table: custom value %s of %s not saved: %s", name, code, exc)
+            return tr("wp_custom_save_failed", error=exc)
+        self.reload_custom([code])
+        self.custom_value_changed.emit(code)
+        return None
 
     def setData(self, index: QModelIndex | QPersistentModelIndex, value, role=Qt.ItemDataRole.EditRole) -> bool:
         """Toggle user_flag, first_to_find eller locked når brugeren klikker på kolonnen."""
         if not index.isValid():
             return False
         col = self._columns[index.column()]
+        if custom_column_name(col) is not None:
+            return self.toggles(col) and self.toggle_custom(index) is None
         if col not in ("user_flag", "first_to_find", "locked"):
             return False
         cache = self._caches[index.row()]
@@ -841,6 +882,15 @@ class CacheTableModel(QAbstractTableModel):
                 self._distances[c.id] = float(c.distance)
             if c.bearing is not None:
                 self._bearings[c.id] = float(c.bearing)
+
+    def update_distance(self, cache) -> None:
+        """Take *cache*'s distance and bearing again (#1307), after one row
+        was reloaded from the database."""
+        for values, value in ((self._distances, cache.distance), (self._bearings, cache.bearing)):
+            if value is None:
+                values.pop(cache.id, None)
+            else:
+                values[cache.id] = float(value)
 
     def cache_at(self, row: int) -> Optional[Cache]:
         if 0 <= row < len(self._caches):
@@ -947,6 +997,11 @@ class CacheTableModel(QAbstractTableModel):
         col = self._columns[index.column()]
 
         if role == Qt.ItemDataRole.DisplayRole:
+            if col == ROW_NUMBER_COLUMN:
+                # Issue #545: the model keeps the caches in the order shown,
+                # so the row is the position — recomputed on every sort and
+                # filter, since both reset the model.
+                return str(index.row() + 1)
             return self._display_value(cache, col)
 
         if role == Qt.ItemDataRole.TextAlignmentRole:
@@ -956,32 +1011,10 @@ class CacheTableModel(QAbstractTableModel):
                 if custom_field is not None and custom_field.type in CUSTOM_CENTERED_TYPES:
                     return Qt.AlignmentFlag.AlignCenter
                 return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            if col in ("cache_type", "difficulty", "terrain", "container",
-                       "distance", "found", "dnf", "premium_only", "archived",
-                       "log_count", "corrected", "first_to_find", "user_flag",
-                       "locked", "bearing", "user_sort", "favorite_points",
-                       "trackables",
-                       "latitude", "longitude",
-                       "hidden_date", "last_log", "found_date", "dnf_date",
-                       "placed_by",
-                       # Issue #658: additional GSAK-compatible columns —
-                       # dates/numbers/short IDs centered, matching the
-                       # existing hidden_date/found_date/log_count pattern.
-                       # gc_note/guid/hints/notes/owner_name/source/url are
-                       # left as free text (default left-align, same as
-                       # placed_by's *free-text sibling* user_data_1..4).
-                       "gc_cache_id", "changed_date", "creation_date",
-                       "elevation", "find_count", "owner_id", "watch",
-                       # Issue #716
-                       "last_found_date", "last_gpx_update", "last_four_logs",
-                       # Issue #1141
-                       "last_user_update",
-                       # Issue #603: Country/Region(state)/County were missed
-                       # by #431's sweep of "similar short-value columns" —
-                       # left-aligned while Placed By (same kind of short
-                       # free-text value) was already centered. Centered here
-                       # for the same consistency #431 was going for.
-                       "country", "state", "county"):
+            # Issue #733: short values are centered and long free text is
+            # left-aligned (#431, #603). Listing the left-aligned columns
+            # rather than the centered ones keeps new columns consistent.
+            if col not in _LEFT_ALIGNED_COLUMNS:
                 return Qt.AlignmentFlag.AlignCenter
             return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
@@ -1046,11 +1079,11 @@ class CacheTableModel(QAbstractTableModel):
 
     @staticmethod
     def _type_icon_key(cache: Cache) -> str:
-        """Map a Cache object to an icon_provider key (cache type only, ikke status)."""
-        if cache.archived:
-            return "archived"
-        if not cache.available:
-            return "disabled"
+        """Map a Cache object to an icon_provider key (cache type only, ikke status).
+
+        Issue #594: disabled and archived caches keep their type here; the
+        status is shown by _type_icon_status() (a greyed icon) instead of
+        one generic icon for every type."""
         t = (cache.cache_type or "").lower()
         mapping = {
             "traditional cache":            "traditional",
@@ -1087,13 +1120,25 @@ class CacheTableModel(QAbstractTableModel):
         }
         return mapping.get(t, "unknown")
 
+    @staticmethod
+    def _type_icon_status(cache: Cache) -> str | None:
+        """Issue #594: how the type icon is drawn — archived wins over disabled."""
+        if cache.archived:
+            return STATUS_ARCHIVED
+        if not cache.available:
+            return STATUS_DISABLED
+        return None
+
     def _decoration_value(self, cache: Cache, col: str):
         """Return QIcon for columns that show icons."""
         if col == "cache_type":
             if get_type_display() == "text":
                 return None
             icon_size = TEXT_SIZE_MAP[get_settings().text_size]["grid_icon"]
-            return get_cache_type_icon(self._type_icon_key(cache), size=icon_size)
+            return get_cache_type_icon(
+                self._type_icon_key(cache), size=icon_size,
+                status=self._type_icon_status(cache),
+            )
         if col == "container":
             # "bar" mode: SizeBarDelegate paints the segments; returning an icon
             # here would cause super().paint() to draw it behind the first bar
@@ -1309,6 +1354,8 @@ class CacheTableModel(QAbstractTableModel):
         if column >= len(self._columns):
             return
         col = self._columns[column]
+        if col == ROW_NUMBER_COLUMN:
+            return   # issue #545: a position, not a value to sort by
         reverse = (order == Qt.SortOrder.DescendingOrder)
         self.beginResetModel()
         if col == "difficulty":
@@ -1423,6 +1470,9 @@ class CacheTableModel(QAbstractTableModel):
             self._caches.sort(key=lambda c: c.last_found_date or datetime.min, reverse=reverse)
         elif col == "last_gpx_update":
             self._caches.sort(key=lambda c: c.last_gpx_update or datetime.min, reverse=reverse)
+        elif col == "last_four_logs":
+            # Issue #1154: by the pattern the squares show, not the stored text
+            sort_by_last_four_logs(self._caches, reverse=reverse)
         elif col == "last_user_update":
             self._caches.sort(
                 key=lambda c: getattr(c, "last_user_update", None) or datetime.min,
@@ -1581,6 +1631,7 @@ class CacheTableView(QTableView):
     center_point_requested = Signal(object)  # emitted with a Cache — "Sæt som centerpunkt" (#511)
     corrected_coords_changed = Signal(str)  # gc_code — emitted after Add/Edit/Clear
     found_status_changed = Signal(str)  # gc_code — emitted after Mark as Found (#649)
+    custom_value_changed = Signal(str)  # gc_code — forwarded from the model (#1241)
                                              # corrected coordinates via the context menu
                                              # (issue #474: map wasn't refreshed until now)
 
@@ -1589,6 +1640,7 @@ class CacheTableView(QTableView):
         self._model = CacheTableModel()
         self.setModel(self._model)
         self._model.flags_changed.connect(self.flags_changed)
+        self._model.custom_value_changed.connect(self.custom_value_changed)
         self._model.sort_changed.connect(self._on_model_sort_changed)
         # Gemmes som col_id, ikke indeks — indekset bliver forældet når
         # kolonner flyttes eller en database med andre kolonner åbnes.
@@ -1620,6 +1672,10 @@ class CacheTableView(QTableView):
         self._applying_widths = False
         self._apply_column_widths()
         self.horizontalHeader().setSortIndicatorShown(True)
+        # Issue #545: a click on Row Number sorts nothing; put the indicator
+        # back on the column the list is sorted by. Connected after
+        # QTableView's own handler, which has already called model.sort().
+        self.horizontalHeader().sortIndicatorChanged.connect(self._on_sort_indicator_changed)
         self.horizontalHeader().setSectionsMovable(True)
         self.horizontalHeader().sectionResized.connect(self._on_column_resized)
         self.horizontalHeader().sectionMoved.connect(self._on_column_moved)
@@ -1682,6 +1738,13 @@ class CacheTableView(QTableView):
             if col in ("user_flag", "first_to_find", "locked") and event.button() == Qt.MouseButton.LeftButton:
                 self._model.setData(index, None)
                 return
+            # #1241: a boolean custom field switches on a click too
+            if self._model.toggles(col) and event.button() == Qt.MouseButton.LeftButton:
+                error = self._model.toggle_custom(index)
+                if error:
+                    from PySide6.QtWidgets import QMessageBox
+                    QMessageBox.warning(self, tr("warning"), error)
+                return
         super().mousePressEvent(event)
 
     def _on_double_clicked(self, index) -> None:
@@ -1702,7 +1765,7 @@ class CacheTableView(QTableView):
             return
         if col == "corrected":
             self._edit_corrected(cache)
-        elif col not in ("user_flag", "first_to_find", "locked"):
+        elif not self._model.toggles(col):
             webbrowser.open(f"https://coord.info/{cache.gc_code}")
 
     def _apply_header_height(self) -> None:
@@ -1860,6 +1923,23 @@ class CacheTableView(QTableView):
         self._apply_column_widths()
         self._reapply_last_sort()
 
+    def _on_sort_indicator_changed(self, section: int, _order) -> None:
+        """Issue #545: Row Number isn't sortable — restore the indicator."""
+        cols = self._model._columns
+        if section >= len(cols) or cols[section] != ROW_NUMBER_COLUMN:
+            return
+        header = self.horizontalHeader()
+        header.blockSignals(True)
+        if self._last_sort_col_id in cols:
+            header.setSortIndicator(
+                cols.index(self._last_sort_col_id),
+                Qt.SortOrder.AscendingOrder if self._last_sort_asc
+                else Qt.SortOrder.DescendingOrder,
+            )
+        else:
+            header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        header.blockSignals(False)
+
     def _on_model_sort_changed(self, col_id: str, ascending: bool) -> None:
         """Store last sort so we can re-apply after reload."""
         self._last_sort_col_id = col_id
@@ -1991,14 +2071,16 @@ class CacheTableView(QTableView):
 
         menu.addSeparator()
 
-        # Korrigerede koordinater
+        # Korrigerede koordinater. Issue #1410: no QIcon here — the label
+        # carries its own emoji like every other entry. A single QIcon makes
+        # Qt reserve an icon gutter for the whole menu, which pushed all the
+        # other (emoji-prefixed) labels to the right.
         note = cache.user_note
         has_corrected = note and note.is_corrected
         if has_corrected:
             act_edit_corrected = menu.addAction(tr("ctx_edit_corrected"))
         else:
             act_edit_corrected = menu.addAction(tr("ctx_add_corrected"))
-        act_edit_corrected.setIcon(get_corrected_coords_icon(16))
         act_edit_corrected.triggered.connect(
             lambda checked=False, c=cache: self._edit_corrected(c)
         )
@@ -2185,12 +2267,19 @@ class CacheTableView(QTableView):
                         text="",
                         logged_by_owner=False,
                     ))
-                    c.found_log_count = (c.found_log_count or 0) + 1
 
                 c.found = True
                 c.found_date = found_dt
-                if c.last_found_date is None or found_dt > c.last_found_date:
-                    c.last_found_date = found_dt
+
+                # Issue #1421: the new or moved log changes the cached log
+                # summaries (Last 4 Logs, log count, last log date, last
+                # found date, own found-log count). Recalculate them the way
+                # the importer derives them, as macro writes already do —
+                # last_found_date included, so moving a find to an earlier
+                # date no longer leaves the old, later date behind.
+                from opensak.macro.cache_write import _session_executor, refresh_derived
+                session.flush()
+                refresh_derived(_session_executor(session), {c.id: {"logs"}})
 
             # Issue #649 follow-up: don't mutate the passed-in `cache`
             # object directly — the table's model may hold LightweightCache
@@ -2291,10 +2380,18 @@ class CacheTableView(QTableView):
                 break
         else:
             return  # cachen er ikke i den aktuelle visning — intet at opdatere
+        # #1307: setting or clearing corrected coordinates moves the cache's
+        # distance and bearing, so the Distance/Bearing cells follow at once.
+        self._model.update_distance(fresh)
 
         if self._model.custom_names():
             self._model.reload_custom([gc_code])
         self._reset_model_preserving_selection()
+
+    def refresh_custom(self, gc_code: str) -> None:
+        """Show the custom values of *gc_code* again (#1241)."""
+        if self._model.custom_names():
+            self._model.reload_custom([gc_code])
 
     def refresh_visuals(self) -> None:
         """Re-paint all visible cells after UI size change (font-size, etc.)."""

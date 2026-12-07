@@ -57,6 +57,10 @@ jobs:
     name: "Build Windows .exe"
     runs-on: windows-latest
     needs: test
+    # version-check is skipped on manual runs from a branch, and a skipped
+    # job anywhere upstream skips this one too unless the `if:` uses a
+    # status function. Same condition as the test job above.
+    if: ${{ !failure() && !cancelled() }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -130,6 +134,10 @@ jobs:
     name: "Build Linux AppImage"
     runs-on: ubuntu-22.04
     needs: test
+    # version-check is skipped on manual runs from a branch, and a skipped
+    # job anywhere upstream skips this one too unless the `if:` uses a
+    # status function. Same condition as the test job above.
+    if: ${{ !failure() && !cancelled() }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -227,6 +235,10 @@ jobs:
     name: "Build macOS arm64 (Apple Silicon)"
     runs-on: macos-latest
     needs: test
+    # version-check is skipped on manual runs from a branch, and a skipped
+    # job anywhere upstream skips this one too unless the `if:` uses a
+    # status function. Same condition as the test job above.
+    if: ${{ !failure() && !cancelled() }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -305,6 +317,10 @@ jobs:
     name: "Build macOS x86_64 (Intel)"
     runs-on: macos-15-intel
     needs: test
+    # version-check is skipped on manual runs from a branch, and a skipped
+    # job anywhere upstream skips this one too unless the `if:` uses a
+    # status function. Same condition as the test job above.
+    if: ${{ !failure() && !cancelled() }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -428,13 +444,17 @@ jobs:
 
             | Platform | File | Instructions |
             |----------|------|--------------|
-            | 🪟 Windows | `OpenSAK-${{ steps.version.outputs.VERSION }}-Windows.zip` | Unzip and double-click `OpenSAK.exe` |
+            | 🪟 Windows | `OpenSAK-${{ steps.version.outputs.VERSION }}-Windows.zip` | Portable: unzip and double-click `OpenSAK.exe` (see below) |
             | 🐧 Linux | `OpenSAK-${{ steps.version.outputs.VERSION }}-Linux-x86_64.AppImage` | See instructions below |
             | 🍎 macOS Apple Silicon (M1/M2/M3/M4) | `OpenSAK-${{ steps.version.outputs.VERSION }}-macOS-arm64.dmg` | Open and drag OpenSAK to Applications |
             | 🍎 macOS Intel | `OpenSAK-${{ steps.version.outputs.VERSION }}-macOS-x86_64.dmg` | Open and drag OpenSAK to Applications |
 
             > **Not sure which Mac you have?** Click the Apple menu () → "About This Mac".
             > If it says "Apple M1/M2/M3/M4" choose **arm64**. If it says "Intel" choose **x86_64**.
+
+            ### Windows (portable ZIP)
+
+            The ZIP is portable: there is no installer. Unzip the folder anywhere you like (it does not need to be in Program Files), and OpenSAK will not appear in Apps & Features. To uninstall, delete the folder. Your settings and databases are kept in `%APPDATA%\opensak` (or the folders you chose in the Welcome Wizard); **Help → OpenSAK File Locations…** shows them all. For a regular install with automatic updates, use the Microsoft Store version.
 
             ### Linux
 

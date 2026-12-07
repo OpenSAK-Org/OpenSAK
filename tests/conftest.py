@@ -30,6 +30,17 @@ def _clear_premigration_notices():
 
 
 @pytest.fixture(autouse=True)
+def _reset_offline_flag():
+    """#1111: a test whose fake urlopen fails with a connectivity error sets
+    the session-wide "offline detected" flag; reset it so later tests'
+    automatic requests are not skipped."""
+    from opensak import net
+    net.reset_offline()
+    yield
+    net.reset_offline()
+
+
+@pytest.fixture(autouse=True)
 def _isolated_app_paths(tmp_path, monkeypatch):
     """
     Isolate the process-global singletons in settings_store, logger og
@@ -112,6 +123,42 @@ def _no_network_update_check(monkeypatch):
     blocks in getaddrinfo and aborts the process at teardown (SIGABRT / exit 134).
     """
     monkeypatch.setattr("opensak.updater.fetch_latest_release", lambda: None)
+
+
+class InMemoryKeyring:
+    """A keyring backend that keeps passwords in a dict. Installed for every
+    test, so no test ever reads or writes the developer's real OS keyring."""
+
+    priority = 1
+
+    def __init__(self):
+        self.passwords: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        return self.passwords.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.passwords[(service, username)] = password
+
+    def delete_password(self, service, username):
+        import keyring.errors
+        if self.passwords.pop((service, username), None) is None:
+            raise keyring.errors.PasswordDeleteError("not stored")
+
+
+@pytest.fixture(autouse=True)
+def fake_os_keyring(monkeypatch):
+    """#747: route the keyring module to an in-memory backend, and forget the
+    map API keys opensak.map_keys holds in memory between tests."""
+    import keyring
+    from opensak import map_keys
+    backend = InMemoryKeyring()
+    monkeypatch.setattr(keyring, "get_password", backend.get_password)
+    monkeypatch.setattr(keyring, "set_password", backend.set_password)
+    monkeypatch.setattr(keyring, "delete_password", backend.delete_password)
+    map_keys.reset_cache()
+    yield backend
+    map_keys.reset_cache()
 
 
 @pytest.fixture(autouse=True)

@@ -48,7 +48,7 @@ The inventory below comes from a real GSAK database (`PRAGMA user_version = 27`,
 | LastGPXDate | `last_gpx_update` | "Not refreshed by a PQ since …" filters keep working. Falls back to the import time when GSAK has no date |
 | UserNoteDate | `user_notes.updated_at` | |
 
-**Timestamps are stored in UTC (#1097).** Every timestamp OpenSAK records itself (`imported_at`, `last_gpx_update`, `last_user_update`, `user_notes.updated_at`) is naive UTC, so a database means the same on any computer and in any time zone. GSAK writes these dates in the computer's local time; the importer converts them to UTC, and a date without a time is taken as local midnight. The cache list and the date filters convert back to local time (`opensak/utils/timestamps.py`). Listing-side dates (placed, found, the listing's "changed" date, log dates) are calendar dates and are not converted.
+**Timestamps are stored in UTC (#1097).** Every timestamp OpenSAK records itself (`imported_at`, `last_gpx_update`, `last_user_update`, `user_notes.updated_at`) is naive UTC, so a database means the same on any computer and in any time zone. GSAK writes these dates in the computer's local time; the importer converts them to UTC, and a date without a time is taken as local midnight. The cache list and the date filters convert back to local time (`opensak/utils/timestamps.py`); a migrated GSAK where clause compares `date(<column>, 'localtime')`, GSAK's own value (#1363). Listing-side dates (placed, found, the listing's "changed" date, log dates) are calendar dates and are not converted.
 
 **Added in #1139 (migration 27), filled by the GSAK importer:**
 
@@ -225,8 +225,8 @@ Implemented in `importer/gsak_custom_fields.py`, called by `import_gsak_db()` af
 | --- | --- |
 | GSAK import | Local definitions from `CustomLocal`, global definitions from `CustomGlobal` / `CustomDefs` in `gsak.db3`, values from `Custom` |
 | Define | *Tools → Custom fields…* (`gui/dialogs/custom_fields_dialog.py`): add, rename, change the type (after confirmation; values that don't convert are lost), change the default and the display expression (checked on save with `check_expression()`; a GSAK field's is still read as GSAK SQL), delete (orphaned, values kept) and *Remove data…* (`drop_field()`), local or global |
-| Cache list | One column per field in the column chooser (`custom:<name>`, per database like the other columns; a rename moves the column along). `RefreshWorker` loads the visible fields from `caches_all` off the GUI thread (`load_values()`); display value as above, sorting by the stored value |
-| Cache detail | A read-only *Custom* tab, hidden while the database has no fields |
+| Cache list | One column per field in the column chooser (`custom:<name>`, per database like the other columns; a rename moves the column along). `RefreshWorker` loads the visible fields from `caches_all` off the GUI thread (`load_values()`); display value as above, sorting by the stored value. A boolean field without an expression switches on a single click, like the user flag, and is saved at once (#1241) |
+| Cache detail | A *Custom* tab, hidden while the database has no fields. A boolean field without an expression is a check box that is saved at once (#1241); the other fields are read-only here |
 | Edit cache | A *Custom fields* tab, one input per field by type; only changed fields are written, after the cache is committed |
 | Filter dialog | The Custom tab (#821 item 5): one row per field, operator by type (yes/no; the text operators from #850; the number operators; the date operators without *compare*). `CustomFieldFilter` (by name, with its type) runs on `caches_all`, so untouched caches have the default. A profile's filter on a field the database lacks is kept and matches nothing |
 | Where tab | Runs on `caches_all AS caches` while the view exists, so fields are used by name and `caches.id` sub-selects keep working |

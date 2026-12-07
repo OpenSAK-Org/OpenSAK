@@ -22,19 +22,26 @@ from PySide6.QtWidgets import (
     QButtonGroup, QGroupBox, QProgressBar,
     QTextEdit, QComboBox, QInputDialog, QSizePolicy,
     QCheckBox, QSpinBox, QFormLayout, QLineEdit,
-    QToolButton, QStyle,
+    QToolButton, QStyle, QPlainTextEdit, QScrollArea, QWidget,
 )
 
 from opensak.lang import tr
-from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to_screen
+from opensak.gui.dialogs.widgets import (
+    WorkerGuardMixin, clamp_dialog_height_to_screen, remember_dialog_geometry,
+)
 from opensak.gui.icon import OpenSAKMessageBox as QMessageBox
 from opensak.gui.dialogs import make_progress_cb
+from opensak.utils.cancel import CancelFlag, Cancelled
 from opensak.export.file_export_settings import (
     DEFAULT_FILE_NAME, FileExportProfile, FileExportSettings,
     expand_file_name,
 )
 from opensak.export.file_export import (
-    active_database_name, select_for_export, write_export_file,
+    active_database_name, select_for_export, wpt_counts, write_export_file,
+)
+from opensak.export.gpx_content import DEFAULT_CONTENT, GpxContent
+from opensak.export.special_tags import (
+    DEFAULT_DESCRIPTION, LISTED_TAGS, SUGGESTED_FIRST_LOG,
 )
 
 
@@ -207,30 +214,37 @@ class SavedSettingsDialog(QDialog):
 # ── Background worker ─────────────────────────────────────────────────────────
 
 class _ExportWorker(QThread):
-    finished = Signal(str)        # success message
-    error    = Signal(str)        # error message
-    progress = Signal(int, int)   # (done, total)
+    finished  = Signal(str)        # success message
+    error     = Signal(str)        # error message
+    progress  = Signal(int, int)   # (done, total)
+    cancelled = Signal()           # stopped by cancel; no file was written
 
     def __init__(self, caches: list, output_path: Path, fmt: str,
-                 use_corrected: bool = True):
+                 use_corrected: bool = True,
+                 content: GpxContent = DEFAULT_CONTENT):
         super().__init__()
         self._caches        = caches
         self._output_path   = output_path
         self._fmt           = fmt          # "gpx" | "loc" | "ggz"
         self._use_corrected = use_corrected
+        self.cancel         = CancelFlag()
+        self._content       = content      # #775 GPX/GGZ content options
 
     def run(self) -> None:
         try:
             count = write_export_file(
                 self._caches, self._output_path, self._fmt,
                 use_corrected=self._use_corrected,
-                progress_cb=make_progress_cb(self.progress.emit),
+                progress_cb=make_progress_cb(self.progress.emit, self.cancel),
+                content=self._content,
             )
             self.finished.emit(
                 tr("file_export_done_msg").format(
                     count=count, path=str(self._output_path)
                 )
             )
+        except Cancelled:
+            self.cancelled.emit()
         except Exception as exc:
             import traceback
             self.error.emit(traceback.format_exc())
@@ -252,20 +266,45 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._center_name = center_name   # active centre point ("" = none)
         self._worker: _ExportWorker | None = None
         self._output_path = ""
+        # #775: <wpt> counts per cache for the "waypoints" record limit,
+        # by (format, children, children_only) — counting queries the
+        # database, and the file name preview asks on every change.
+        self._wpt_counts: dict[tuple, list[int]] = {}
         self._setup_ui()
         self._apply_settings(FileExportProfile.load_last_used())
+        self._fit_height_to_content()
+        # #1397: keep the size the user drags it to.
+        remember_dialog_geometry(self, "file_export")
 
     # ── UI ────────────────────────────────────────────────────────────────────
 
     def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setSpacing(10)
 
         # Info label
         count = len([c for c in self._caches if c.latitude is not None])
         info = QLabel(tr("file_export_cache_count").format(count=count))
         info.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(info)
+        outer.addWidget(info)
+
+        # #1397: the option groups below (format, options, content, texts)
+        # together are taller than clamp_dialog_height_to_screen() allows
+        # on most screens, so without scrolling the bottom of the dialog —
+        # including the Export button — was cut off with no way to reach
+        # it. They go in a scroll area; saved settings, log, progress and
+        # buttons stay outside it, in the dialog's own layout, so they are
+        # always visible (same pattern as gps_dialog.py, #811).
+        content = self._scroll_content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
 
         # Format selector
         fmt_group = QGroupBox(tr("file_export_format_label"))
@@ -329,27 +368,54 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._spin_max.setRange(0, 1_000_000)
         self._spin_max.setSpecialValueText(tr("file_export_max_records_all"))
         self._spin_max.setToolTip(tr("file_export_max_records_tip"))
-        opt_layout.addRow(tr("file_export_max_records"), self._spin_max)
+        max_row = QHBoxLayout()
+        max_row.addWidget(self._spin_max)
+        # #775: what the limit counts — caches, or every <wpt> (GSAK).
+        self._combo_max_counts = QComboBox()
+        self._combo_max_counts.addItem(tr("file_export_max_counts_caches"), "caches")
+        self._combo_max_counts.addItem(tr("file_export_max_counts_waypoints"), "waypoints")
+        self._combo_max_counts.setToolTip(tr("file_export_max_counts_tip"))
+        max_row.addWidget(self._combo_max_counts, 1)
+        opt_layout.addRow(tr("file_export_max_records"), max_row)
+        layout.addWidget(opt_group)
+
+        # #775: what a GPX/GGZ file contains per cache.
+        layout.addWidget(self._build_content_group())
+        # #454/#950: names, descriptions and the extra-info log from
+        # special-tag templates.
+        layout.addWidget(self._build_texts_group())
+
         self._edit_folder.textChanged.connect(self._update_file_name_preview)
         self._edit_file_name.textChanged.connect(self._update_file_name_preview)
         self._fmt_grp.buttonToggled.connect(self._update_file_name_preview)
+        self._fmt_grp.buttonToggled.connect(self._update_content_state)
         self._spin_max.valueChanged.connect(self._update_file_name_preview)
-        layout.addWidget(opt_group)
+        self._combo_max_counts.currentIndexChanged.connect(self._update_file_name_preview)
+        self._combo_children.currentIndexChanged.connect(self._update_file_name_preview)
+        self._combo_children.currentIndexChanged.connect(self._update_content_state)
+        self._chk_corrected_final.toggled.connect(self._update_file_name_preview)
+        self._chk_corrected_final.toggled.connect(self._update_content_state)
+        self._chk_children_only.toggled.connect(self._update_file_name_preview)
+        self._spin_max_logs.valueChanged.connect(self._update_content_state)
+
+        layout.addStretch()
+        self._scroll.setWidget(content)
+        outer.addWidget(self._scroll, 1)
 
         # Saved settings
-        layout.addWidget(self._build_settings_group())
+        outer.addWidget(self._build_settings_group())
 
         # Progress / log area
         self._log = QTextEdit()
         self._log.setReadOnly(True)
         self._log.setMaximumHeight(100)
         self._log.setVisible(False)
-        layout.addWidget(self._log)
+        outer.addWidget(self._log)
 
         self._progress = QProgressBar()
         self._progress.setRange(0, 0)   # indeterminate
         self._progress.setVisible(False)
-        layout.addWidget(self._progress)
+        outer.addWidget(self._progress)
 
         # Buttons
         btn_row = QHBoxLayout()
@@ -357,13 +423,190 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._btn_export.setDefault(True)
         self._btn_export.clicked.connect(self._do_export)
 
-        btn_close = QPushButton(tr("close"))
-        btn_close.clicked.connect(self.reject)
+        # #1265: "Cancel" while an export runs (see _set_running).
+        self._btn_close = QPushButton(tr("close"))
+        self._btn_close.clicked.connect(self.reject)
 
         btn_row.addStretch()
         btn_row.addWidget(self._btn_export)
-        btn_row.addWidget(btn_close)
-        layout.addLayout(btn_row)
+        btn_row.addWidget(self._btn_close)
+        outer.addLayout(btn_row)
+
+    def _fit_height_to_content(self) -> None:
+        """#1397: open tall enough to show every option without scrolling
+        when the screen has room, and no taller than the screen cap.
+
+        A QScrollArea's own sizeHint is capped at a modest height, so
+        without this the dialog would open short and scroll even on a
+        big monitor.
+        """
+        wanted = (
+            self.sizeHint().height()
+            - self._scroll.sizeHint().height()
+            + self._scroll_content.sizeHint().height()
+        )
+        self.resize(self.sizeHint().width(), min(wanted, self.maximumHeight()))
+
+    def _build_content_group(self) -> QGroupBox:
+        """#775: child waypoints, logs, user note log and GPX version;
+        #1169: GSAK's own fields; #1303: a Final Location waypoint at the
+        corrected coordinates."""
+        group = QGroupBox(tr("file_export_content_group"))
+        form = QFormLayout(group)
+        self._combo_children = QComboBox()
+        for value, key in (
+            ("all", "file_export_max_records_all"),
+            ("flagged", "file_export_children_flagged"),
+            ("unflagged", "file_export_children_unflagged"),
+            ("none", "file_export_children_none"),
+        ):
+            self._combo_children.addItem(tr(key), value)
+        form.addRow(tr("file_export_children"), self._combo_children)
+        self._chk_corrected_final = QCheckBox(tr("file_export_corrected_final_wp"))
+        self._chk_corrected_final.setToolTip(tr("file_export_corrected_final_wp_tip"))
+        form.addRow(self._chk_corrected_final)
+        self._chk_children_only = QCheckBox(tr("file_export_children_only"))
+        self._chk_children_only.setToolTip(tr("file_export_children_only_tip"))
+        form.addRow(self._chk_children_only)
+        self._spin_max_logs = QSpinBox()
+        self._spin_max_logs.setRange(0, 10_000)
+        self._spin_max_logs.setSpecialValueText(tr("file_export_max_records_all"))
+        self._spin_max_logs.setToolTip(tr("file_export_max_logs_tip"))
+        form.addRow(tr("file_export_max_logs"), self._spin_max_logs)
+        self._chk_my_logs = QCheckBox(tr("file_export_my_logs_always"))
+        self._chk_my_logs.setToolTip(tr("file_export_my_logs_always_tip"))
+        form.addRow(self._chk_my_logs)
+        self._chk_user_note_log = QCheckBox(tr("file_export_user_note_log"))
+        self._chk_user_note_log.setToolTip(tr("file_export_user_note_log_tip"))
+        form.addRow(self._chk_user_note_log)
+        self._combo_gpx_version = QComboBox()
+        self._combo_gpx_version.addItem("GPX 1.0", "1.0")  # i18n: ignore — format name
+        self._combo_gpx_version.addItem("GPX 1.1", "1.1")  # i18n: ignore — format name
+        self._combo_gpx_version.setToolTip(tr("file_export_gpx_version_tip"))
+        form.addRow(tr("file_export_gpx_version"), self._combo_gpx_version)
+        self._chk_gsak_fields = QCheckBox(tr("file_export_gsak_fields"))
+        self._chk_gsak_fields.setToolTip(tr("file_export_gsak_fields_tip"))
+        self._chk_gsak_fields.setChecked(True)
+        form.addRow(self._chk_gsak_fields)
+        self._content_group = group
+        return group
+
+    def _build_texts_group(self) -> QGroupBox:
+        """#454/#950: special-tag templates for the waypoint name and
+        description, characters to remove, and the extra-info first log."""
+        group = QGroupBox(tr("file_export_texts_group"))
+        form = QFormLayout(group)
+
+        name_row = QHBoxLayout()
+        self._edit_name_template = QLineEdit()
+        self._edit_name_template.setPlaceholderText("%code")  # i18n: ignore — special tag
+        self._edit_name_template.setToolTip(tr("file_export_name_template_tip"))
+        name_row.addWidget(self._edit_name_template, 1)
+        name_row.addWidget(QLabel(tr("file_export_name_max_chars")))
+        self._spin_name_max = QSpinBox()
+        self._spin_name_max.setRange(0, 255)
+        self._spin_name_max.setSpecialValueText(tr("file_export_name_max_chars_none"))
+        self._spin_name_max.setToolTip(tr("file_export_name_max_chars_tip"))
+        name_row.addWidget(self._spin_name_max)
+        btn_tags = QToolButton()
+        btn_tags.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation)
+        )
+        btn_tags.setAutoRaise(True)
+        btn_tags.setToolTip(tr("file_export_tags_help_title"))
+        btn_tags.clicked.connect(self._show_tags_help)
+        name_row.addWidget(btn_tags)
+        form.addRow(tr("file_export_name_template"), name_row)
+
+        self._edit_desc_template = QLineEdit()
+        self._edit_desc_template.setPlaceholderText(DEFAULT_DESCRIPTION)
+        self._edit_desc_template.setToolTip(tr("file_export_desc_template_tip"))
+        form.addRow(tr("poi_export_description"), self._edit_desc_template)
+        self._chk_desc_for_name = QCheckBox(tr("file_export_desc_for_cache_name"))
+        self._chk_desc_for_name.setToolTip(tr("file_export_desc_for_cache_name_tip"))
+        form.addRow(self._chk_desc_for_name)
+
+        self._edit_remove_chars = QLineEdit()
+        self._edit_remove_chars.setToolTip(tr("file_export_remove_chars_tip"))
+        form.addRow(tr("file_export_remove_chars"), self._edit_remove_chars)
+
+        self._edit_first_log = QPlainTextEdit()
+        self._edit_first_log.setToolTip(tr("file_export_first_log_tip"))
+        self._edit_first_log.setPlaceholderText(SUGGESTED_FIRST_LOG)
+        line = self._edit_first_log.fontMetrics().lineSpacing()
+        self._edit_first_log.setFixedHeight(line * 4 + 12)
+        first_log_row = QHBoxLayout()
+        first_log_row.addWidget(self._edit_first_log, 1)
+        btn_suggest = QPushButton(tr("file_export_first_log_suggested"))
+        btn_suggest.setAutoDefault(False)
+        btn_suggest.setToolTip(tr("file_export_first_log_suggested_tip"))
+        btn_suggest.clicked.connect(
+            lambda: self._edit_first_log.setPlainText(SUGGESTED_FIRST_LOG))
+        first_log_row.addWidget(btn_suggest, 0, Qt.AlignmentFlag.AlignTop)
+        form.addRow(tr("file_export_first_log"), first_log_row)
+        self._texts_group = group
+        return group
+
+    def _show_tags_help(self) -> None:
+        QMessageBox.information(
+            self, tr("file_export_tags_help_title"),
+            tr("file_export_tags_help", tags="  ".join(LISTED_TAGS)),
+        )
+
+    def _update_content_state(self, *_args) -> None:
+        """Enable the content options that apply to the format: none for
+        LOC; for GGZ everything but "children only" (its index needs the
+        caches)."""
+        fmt = self._current_fmt()
+        self._content_group.setEnabled(fmt != "loc")
+        self._texts_group.setEnabled(fmt != "loc")
+        has_children = (self._combo_children.currentData() != "none"
+                        or self._chk_corrected_final.isChecked())
+        self._chk_children_only.setEnabled(fmt == "gpx" and has_children)
+        self._chk_my_logs.setEnabled(self._spin_max_logs.value() > 0)
+
+    def _content(self) -> GpxContent:
+        """The content options as set in the dialog."""
+        return GpxContent(
+            children=self._combo_children.currentData(),
+            children_only=self._chk_children_only.isChecked(),
+            max_logs=self._spin_max_logs.value(),
+            my_logs_always=self._chk_my_logs.isChecked(),
+            user_note_log=self._chk_user_note_log.isChecked(),
+            version=self._combo_gpx_version.currentData(),
+            gsak_fields=self._chk_gsak_fields.isChecked(),
+            corrected_final_wp=self._chk_corrected_final.isChecked(),
+            **self._template_options(),
+        )
+
+    def _template_options(self) -> dict:
+        """The #454/#950 template options as set in the dialog."""
+        return dict(
+            name_template=self._edit_name_template.text().strip(),
+            name_max_chars=self._spin_name_max.value(),
+            desc_template=self._edit_desc_template.text().strip(),
+            desc_for_cache_name=self._chk_desc_for_name.isChecked(),
+            remove_chars=self._edit_remove_chars.text(),
+            first_log=self._edit_first_log.toPlainText().strip(),
+        )
+
+    def _select(self) -> list:
+        """The caches the export writes with the current options."""
+        fmt = self._current_fmt()
+        max_counts = self._combo_max_counts.currentData()
+        content = self._content()
+        counts = None
+        if max_counts == "waypoints" and self._spin_max.value():
+            effective = content.for_format(fmt)
+            key = (fmt, effective.children, effective.children_only,
+                   effective.corrected_final_wp)
+            if key not in self._wpt_counts:
+                with_coords = [c for c in self._caches if c.latitude is not None]
+                self._wpt_counts[key] = wpt_counts(with_coords, fmt, content)
+            counts = self._wpt_counts[key]
+        return select_for_export(
+            self._caches, self._spin_max.value(), max_counts, fmt, content, counts,
+        )
 
     # ── Settings ──────────────────────────────────────────────────────────────
 
@@ -376,6 +619,16 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
             file_name=self._edit_file_name.text().strip(),
             folder=self._edit_folder.text().strip(),
             if_exists=self._combo_if_exists.currentData(),
+            max_counts=self._combo_max_counts.currentData(),
+            children=self._combo_children.currentData(),
+            children_only=self._chk_children_only.isChecked(),
+            max_logs=self._spin_max_logs.value(),
+            my_logs_always=self._chk_my_logs.isChecked(),
+            user_note_log=self._chk_user_note_log.isChecked(),
+            gpx_version=self._combo_gpx_version.currentData(),
+            gsak_fields=self._chk_gsak_fields.isChecked(),
+            corrected_final_wp=self._chk_corrected_final.isChecked(),
+            **self._template_options(),
         )
 
     def _apply_settings(self, settings: FileExportSettings) -> None:
@@ -392,6 +645,25 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
             max(0, self._combo_if_exists.findData(settings.if_exists))
         )
         self._edit_file_name.setText(settings.file_name)
+        for combo, value in (
+            (self._combo_max_counts, settings.max_counts),
+            (self._combo_children, settings.children),
+            (self._combo_gpx_version, settings.gpx_version),
+        ):
+            combo.setCurrentIndex(max(0, combo.findData(value)))
+        self._chk_children_only.setChecked(settings.children_only)
+        self._chk_corrected_final.setChecked(settings.corrected_final_wp)
+        self._spin_max_logs.setValue(settings.max_logs)
+        self._chk_my_logs.setChecked(settings.my_logs_always)
+        self._chk_user_note_log.setChecked(settings.user_note_log)
+        self._chk_gsak_fields.setChecked(settings.gsak_fields)
+        self._edit_name_template.setText(settings.name_template)
+        self._spin_name_max.setValue(settings.name_max_chars)
+        self._edit_desc_template.setText(settings.desc_template)
+        self._chk_desc_for_name.setChecked(settings.desc_for_cache_name)
+        self._edit_remove_chars.setText(settings.remove_chars)
+        self._edit_first_log.setPlainText(settings.first_log)
+        self._update_content_state()
         self._update_file_name_preview()
 
     # ── File name ─────────────────────────────────────────────────────────────
@@ -403,7 +675,7 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
 
     def _export_count(self) -> int:
         """Number of caches the export will write (with the record limit)."""
-        return len(select_for_export(self._caches, self._spin_max.value()))
+        return len(self._select())
 
     def _expanded_file_name(self) -> str:
         """File name (with extension) the template currently stands for."""
@@ -492,19 +764,33 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._log.setVisible(True)
         self._reset_progress()
         self._progress.setVisible(True)
-        self._btn_export.setEnabled(False)
+        self._set_running(True)
 
         # Only caches with coordinates are exported, so the limit counts those.
-        caches = select_for_export(self._caches, self._spin_max.value())
+        caches = self._select()
 
         self._worker = _ExportWorker(
             caches, output_path, fmt,
             use_corrected=self._chk_corrected.isChecked(),
+            content=self._content(),
         )
         self._worker.finished.connect(self._on_success)
         self._worker.error.connect(self._on_error)
         self._worker.progress.connect(self._on_progress)
+        self._worker.cancelled.connect(self._on_cancelled)
         self._worker.start()
+
+    def _set_running(self, running: bool) -> None:
+        """While the export runs, Close becomes Cancel (#1265)."""
+        self._btn_export.setEnabled(not running)
+        self._btn_close.setText(tr("cancel") if running else tr("close"))
+        self._btn_close.setEnabled(True)
+
+    def _close_while_running(self) -> None:
+        # Cancel, Escape and the window's close button stop the export.
+        if self._worker is not None:
+            self._worker.cancel.set()
+        self._btn_close.setEnabled(False)
 
     def _reset_progress(self) -> None:
         """Reset the bar to the indeterminate "running" state."""
@@ -522,11 +808,16 @@ class FileExportDialog(WorkerGuardMixin, SavedSettingsDialog):
 
     def _on_success(self, msg: str) -> None:
         self._progress.setVisible(False)
-        self._btn_export.setEnabled(True)
+        self._set_running(False)
         self._log.setPlainText("✓ " + msg)
+
+    def _on_cancelled(self) -> None:
+        self._progress.setVisible(False)
+        self._set_running(False)
+        self._log.setPlainText("– " + tr("export_cancelled"))
 
     def _on_error(self, msg: str) -> None:
         self._progress.setVisible(False)
-        self._btn_export.setEnabled(True)
+        self._set_running(False)
         self._log.setPlainText("✗ " + msg)
         QMessageBox.critical(self, tr("file_export_error_title"), msg)

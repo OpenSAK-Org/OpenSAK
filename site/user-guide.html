@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OpenSAK User Guide — v1.22.0</title>
+<title>OpenSAK User Guide — v1.23.0</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Source+Serif+4:ital,wght@0,300;0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap');
 
@@ -473,7 +473,7 @@
 <nav>
   <div class="nav-header">
     <span class="nav-logo">OpenSAK</span>
-    <div class="nav-version">User Guide · v1.22.0</div>
+    <div class="nav-version">User Guide · v1.23.0</div>
   </div>
 
   <div class="nav-section-heading">Getting Started</div>
@@ -538,7 +538,7 @@
     <div class="hero-eyebrow">Complete User Guide</div>
     <h1>OpenSAK</h1>
     <p class="hero-sub">The open-source geocache management tool for Windows, Linux, and macOS.</p>
-    <div class="hero-meta">Version 1.22.0 &nbsp;·&nbsp; MIT Licence &nbsp;·&nbsp; <a href="https://github.com/OpenSAK-Org/opensak">github.com/OpenSAK-Org/opensak</a></div>
+    <div class="hero-meta">Version 1.23.0 &nbsp;·&nbsp; MIT Licence &nbsp;·&nbsp; <a href="https://github.com/OpenSAK-Org/opensak">github.com/OpenSAK-Org/opensak</a></div>
   </div>
 
   <figure class="screenshot" style="margin-top:-0.5rem;">
@@ -606,6 +606,7 @@ python run.py</code></pre>
 
     <h4>Windows — Direct download (alternative)</h4>
     <p>If you prefer not to use the Store, download <code>OpenSAK-…-Windows.zip</code> from the <a href="https://github.com/OpenSAK-Org/OpenSAK/releases">Releases page</a>, unzip it to a folder of your choice, and run <code>OpenSAK.exe</code>. No Python installation required.</p>
+    <div class="callout note"><div class="callout-icon">ℹ️</div><div><strong>This is a portable version.</strong> There is no installer: unzip the folder anywhere you like, and OpenSAK does not appear in <em>Apps &amp; Features</em>. To uninstall, delete the folder. Your settings and databases are kept in <code>%APPDATA%\opensak</code> (or the folders you chose in the Welcome Wizard); <strong>Help → OpenSAK File Locations…</strong> shows them all. For a regular install with automatic updates, use the Microsoft Store version.</div></div>
     <div class="callout warn"><div class="callout-icon">⚠️</div><div><strong>Smart App Control may block the direct download.</strong> Windows 11's Smart App Control is switched on by default on many newer PCs — and can switch itself on — so you may have it without knowing. It blocks programs that aren't signed and that Microsoft hasn't seen before, which can stop the direct download from starting. OpenSAK then shows a <em>"Blocked by Windows Smart App Control"</em> message. The fix is to install OpenSAK from the <a href="https://apps.microsoft.com/detail/9p4nbmm84h2d">Microsoft Store</a> instead. Your databases are not affected either way.</div></div>
     <div class="callout note"><div class="callout-icon">ℹ️</div><div>Windows SmartScreen may also show a warning the first time you run the direct download. Click <strong>More info → Run anyway</strong>. The source code is fully open on GitHub.</div></div>
 
@@ -953,11 +954,17 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <h3>Interactions</h3>
     <ul>
       <li>Click a pin to select that cache — the detail panel and list row update accordingly.</li>
-      <li>Pins cluster automatically when zoomed out; click a cluster to zoom in.</li>
+      <li>Pins close together are grouped into a numbered cluster when zoomed out; click a cluster to zoom in. The <strong>⁂ button</strong> on the map switches clustering on and off, and the map remembers your choice.</li>
+      <li>Selecting a cache centres the map on it at the zoom you chose. A cache inside a cluster is taken out of it and shown at its real position.</li>
+      <li>The <strong>◎ button</strong> switches between the caches around the selected cache and only that cache with its waypoints, fitted to the map.</li>
+      <li>The <strong>◯ button</strong> draws a separation circle around every physical cache and its physical stages and final — useful when you plan a new hide. The circles follow corrected coordinates; Virtuals, EarthCaches, Webcams, events and Labs get none. They appear once you zoom in. Set the radius (default 0.161 km, the geocaching.com minimum distance) under <strong>Settings → Map</strong>.</li>
       <li>Corrected coordinates are shown as a separate pin (📍) linked to the original.</li>
       <li>Use the <strong>⌂ button</strong> in the toolbar to pan the map to your active home point.</li>
       <li>Right-click anywhere on the map to copy that spot's coordinates — <strong>Copy …</strong> uses your preferred format, <strong>Copy as…</strong> offers the others — or to set them as the selected cache's corrected coordinates.</li>
     </ul>
+
+    <h3>Base maps</h3>
+    <p>The layer switcher at the top right of the map changes the map background: OpenStreetMap, OpenTopoMap, CyclOSM, OSM Humanitarian and the national maps of Switzerland, Austria, France, the Netherlands, Germany and the USA — all of them except Germany with aerial imagery too — need no key. Esri and MapTiler (both with worldwide aerial imagery) and Thunderforest maps work with a free API key of your own. Choose which maps the switcher offers, and enter API keys, under <strong>Settings → Map → Base maps</strong>. Keys are kept in your system's keyring, not in the settings file or a backup. Google and Bing maps are not included because their terms don't allow it.</p>
 
     <h3>Drawing a shape</h3>
     <p>The <strong>✎ button</strong> in the map's corner draws a polygon, a line or points for the <a href="#filter-types">Line/Polygon filter</a>. Click on the map to add points and double-click (or press <kbd>Enter</kbd>) to finish; <kbd>Esc</kbd> cancels. Drag a point to move it, click the middle of an edge to add a point there, and right-click a point to remove it. The same button (or a right-click on the map) then offers:</p>
@@ -1125,7 +1132,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
         <tr><td>Child waypoints</td><td>Code, type, name, comment, date, created-by-user, and count — all criteria must hold for the same waypoint</td></tr>
         <tr><td>Line / Polygon / Points</td><td>Caches within a distance of a line (route or track) or of a set of points, or inside a polygon. Enter points by hand, read them from a GPX/KML/TXT/CSV file, or add all user-flagged caches. Can be inverted with <em>Exclude</em></td></tr>
         <tr><td>Text search</td><td>Searches cache descriptions, logs, and personal notes (hint text excluded by default) with any of the 12 text operators. A positive operator matches if any searched field matches; a negated one (e.g. <em>not contains</em>) only if none does. RegEx searches are slower than plain text</td></tr>
-        <tr><td>WHERE clause</td><td>Raw SQLite expression against the caches table</td></tr>
+        <tr><td>WHERE clause</td><td>Raw SQLite expression against the caches table. GSAK's functions work here with GSAK's arguments: <code>g_Distance()</code>, <code>g_Bearing1()</code>, <code>g_Bearing2()</code> and <code>g_Project()</code> to measure from any point without changing the centre, <code>g_RegEx()</code> for regular expressions and <code>g_GcDate()</code> / <code>g_GcDate2()</code> for log dates — so GSAK filters that use them import as working SQL</td></tr>
       </tbody>
     </table>
 
@@ -1186,7 +1193,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
 
     <div class="callout note"><div class="callout-icon">ℹ️</div><div>The active filter profile is saved per database. When you switch databases, the last-used profile for that database is restored automatically.</div></div>
 
-    <p>Profile files are stored in a <code>filters</code> folder inside OpenSAK's installation folder. <strong>Help → OpenSAK File Locations…</strong> shows exactly where that is on your computer.</p>
+    <p>Profile files are stored in a <code>filters</code> folder inside OpenSAK's settings folder. <strong>Help → OpenSAK File Locations…</strong> shows exactly where that is on your computer.</p>
   </section>
 
   <!-- ══════════════════════════════════════════════════════════ -->
@@ -1226,6 +1233,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
       <li><strong>Optimize</strong> refreshes the statistics SQLite uses to find the fastest way to run a filter or draw the map. OpenSAK also does this by itself when a database is opened, closed or switched, and after imports, deletes and moves, so you rarely need it.</li>
       <li><strong>Checkpoint</strong> writes the WAL file (<em>.db-wal</em>) back into the database and empties it.</li>
       <li><strong>Compact…</strong> gives free space inside the file back to the disk. Deleting or moving caches leaves free space behind that the file doesn't release by itself. OpenSAK only compacts when it pays off, shows how much it expects to save, checks there is enough free disk space, and offers to make a backup first (ticked for databases above 100 MB). It takes about as long as copying the file.</li>
+      <li><strong>Repair…</strong> checks the data in the database, like GSAK's Repair/Defrag, without changing anything at first. It looks for rows whose cache no longer exists, broken waypoint links, missing or out-of-range coordinates and ratings, dates in a format OpenSAK doesn't use or that can't be read, GSAK's 1970-01-01 "no date" placeholder, log, waypoint and trackable counts that don't match, and caches with your own found log that aren't marked as found. It lists each problem with examples (<strong>Copy list</strong> copies them for a spreadsheet), and fixes only the problems you tick, after a backup that is ticked by default. Problems marked <em>Report only</em> have no safe automatic fix — check those caches yourself. Afterwards it optimizes the database, and compacts it when that is worth it.</li>
     </ul>
 
     <h3>Backing Up</h3>
@@ -1240,7 +1248,8 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <h3>Backing Up When You Close OpenSAK</h3>
     <p>When you close OpenSAK and something has changed since your last backup, OpenSAK asks whether to back up first. Click <strong>Back Up and Close</strong> to back up all your databases and settings, <strong>Not Now</strong> to close without a backup, or <strong>Cancel</strong> to keep OpenSAK open. If nothing has changed since the last backup, OpenSAK closes without asking.</p>
     <p>A large backup can take a while; a progress window shows how far it has got, and <strong>Cancel</strong> stops it without leaving a half-finished backup behind. If the backup folder is on a drive that isn't connected, choose another folder in the same window, or close without a backup.</p>
-    <p>Tick <strong>Don't ask again</strong> to remember your answer: OpenSAK then always backs up on close, or never asks. You can change this, and how many automatic backups to keep (5 by default), under <strong>Settings → Advanced → Backups</strong>. Only the oldest automatic backups are deleted; backups made with <strong>File → Back up now…</strong> are kept until you delete them yourself.</p>
+    <p>Tick <strong>Don't ask again</strong> to remember your answer: OpenSAK then always backs up on close, or never asks. You can change this, and how many automatic backups to keep (5 by default), under <strong>Settings → Advanced → Backups</strong>.</p>
+    <p>If a backup at every close takes too long, choose <strong>Back up automatically every few days</strong> there instead, and set the number of days (5 by default). OpenSAK then backs up on close without asking, but only when something has changed and the last backup of all your databases is at least that many days old; otherwise it just closes. A backup of all databases with <strong>File → Back up now…</strong> also counts; a backup of only some of them doesn't. If a backup fails or is cancelled, OpenSAK tries again the next time you close it. Only the oldest automatic backups are deleted; backups made with <strong>File → Back up now…</strong> are kept until you delete them yourself.</p>
 
     <h3>Restoring a Backup</h3>
     <p>Use <strong>File → Restore from backup…</strong> to bring a database back. Pick a backup from the list (newest first), tick the databases you want, and click <strong>Restore</strong>. Use <strong>Browse</strong> to open backups stored in another folder.</p>
@@ -1350,12 +1359,14 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <h3>Batch Operations on Flagged Caches</h3>
     <ul>
       <li><strong>Waypoint → 🚩 Delete flagged caches…</strong> — delete all flagged caches in the current filter (with confirmation)</li>
-      <li><strong>Waypoint → 🚩 User flags → Set flag on all caches in filter…</strong> — flag every cache currently shown in the list (with confirmation)</li>
-      <li><strong>Waypoint → 🚩 User flags → Clear flag on all caches in filter…</strong> — remove the flag from every cache currently shown in the list (with confirmation)</li>
-      <li><strong>Waypoint → 🚩 User flags → Clear all flags in database…</strong> — remove all flags from the entire active database, regardless of the filter</li>
+      <li><strong>Waypoint → 🚩 User flags → Set flag on all caches in filter…</strong> (<kbd>Shift+F6</kbd>) — flag every cache currently shown in the list (with confirmation)</li>
+      <li><strong>Waypoint → 🚩 User flags → Clear flag on all caches in filter…</strong> (<kbd>Shift+F7</kbd>) — remove the flag from every cache currently shown in the list (with confirmation)</li>
+      <li><strong>Waypoint → 🚩 User flags → Clear all flags in database…</strong> (<kbd>F7</kbd>) — remove all flags from the entire active database, regardless of the filter</li>
     </ul>
 
-    <p>You can also filter for flagged/unflagged caches using the <em>User flag</em> filter in the filter dialog.</p>
+    <h3>Showing Only Flagged Caches</h3>
+    <p>Press <kbd>F8</kbd>, or choose <strong>Waypoint → 🚩 User flags → Show flagged caches only</strong>, to show only the flagged caches, as with F8 in GSAK. Press <kbd>Esc</kbd> (Clear filter) to see all caches again. You can also filter for flagged or unflagged caches with the <em>User flag</em> filter in the filter dialog.</p>
+    <p>The keys are the same as in GSAK and can be changed in <strong>Help → Keyboard Shortcuts…</strong>. If you already gave a macro one of these keys, the macro keeps it.</p>
   </section>
 
   <!-- ══════════════════════════════════════════════════════════ -->
@@ -1406,7 +1417,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <h3>Export Options</h3>
     <ul>
       <li>Choose GPX or GGZ format</li>
-      <li>Choose how many logs per cache to include</li>
+      <li><strong>Content options from</strong> picks where child waypoints, logs, the user note, the GPX version and corrected coordinates come from: <em>Default</em>, the last file export, or a saved export setting (see <a href="#file-export">File Export</a>). <strong>Edit</strong> changes them. <em>Default</em> exports corrected coordinates, all child waypoints and logs, GPX 1.0, without GSAK fields.</li>
       <li>Corrected coordinates are exported as the primary coordinate (original stored separately)</li>
     </ul>
   </section>
@@ -1428,6 +1439,46 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <p>All exports use the caches currently visible in the list (respecting the active filter). You can limit the export to the first <em>N</em> caches, and choose whether caches with corrected coordinates are exported with those or with their original coordinates.</p>
     <p>Set the <strong>Folder</strong> and <strong>File name</strong> once and later exports go straight there, without a save dialog. The file name can be fixed text or use variables, for example <code>{database}_{date}</code>: <code>{database}</code>, <code>{filter}</code>, <code>{center}</code>, <code>{date}</code>, <code>{time}</code>, <code>{datetime}</code>, <code>{format}</code> and <code>{count}</code>, among others — the info button next to the field lists them all, and a preview shows the exact file that will be written. <strong>If the file exists</strong> decides whether OpenSAK asks, overwrites or skips.</p>
     <p>Save the dialog's settings under a name with <strong>Export settings</strong> and load them again later; OpenSAK also remembers the settings you used last.</p>
+    <p>The <strong>Content (GPX/GGZ)</strong> options decide what goes into each cache:</p>
+    <ul>
+      <li><strong>Child waypoints</strong> — all, only flagged, only unflagged, none, or only the child waypoints without their caches (GPX only). Each child waypoint keeps its own code, unique within its cache.</li>
+      <li><strong>Max. logs per cache</strong> — only the newest <em>N</em> logs (0 = all). <strong>Always include my own logs</strong> keeps yours even when the limit would leave them out.</li>
+      <li><strong>User note as first log</strong> — writes your user note as an extra "Write note" log, as GSAK does, for apps and devices that only show logs.</li>
+      <li><strong>GPX version</strong> — 1.0 is the Pocket Query format that Garmin devices read; 1.1 is the newer standard some apps need.</li>
+      <li><strong>Include GSAK fields</strong> — writes GSAK's own fields too: user flag, lock, DNF, watch, user data 1–4, the coordinates before correction, FTF, favourite points, GC note and custom fields. GSAK and OpenSAK read them back from the file, so they survive a round trip. Turn it off for files meant for other apps and devices.</li>
+      <li>The cache limit can count <strong>caches</strong> or <strong>waypoints</strong> (a cache together with its child waypoints, like GSAK's "max waypoints"). A cache is exported with all its children or not at all.</li>
+    </ul>
+    <p><strong>Final Location waypoint at corrected coordinates</strong> (GPX / GGZ) adds a child waypoint "Final Location" at the corrected coordinates of every cache that has them, also when no other child waypoints are exported. Phone apps that refresh a cache online replace its coordinates with the listing's and lose your solution, but keep its waypoints. A cache that already has a Final Location at the corrected coordinates doesn't get a second one, and OpenSAK skips the added waypoint when the file is imported again.</p>
+
+    <h3>Names and texts (GPX / GGZ)</h3>
+    <p>OpenSAK can build the texts a GPS shows from <strong>special tags</strong>, which are replaced with each cache's values. Send to GPS uses them too, through the export setting it is set to.</p>
+    <ul>
+      <li><strong>Waypoint name</strong> — empty writes the GC code. <code>%drop2%con1</code> turns GC1A2B3 (a micro) into 1A2B3M. <strong>Max. characters</strong> cuts names for devices that need short ones; names that come out the same end in a number, so each stays unique.</li>
+      <li><strong>Description</strong> — empty writes <code>%name by %by (%dif/%ter)</code>. Tick <strong>Also use as the cache name</strong> to show it in the device's list too.</li>
+      <li><strong>Characters to remove</strong> — removed from names and descriptions, e.g. characters a device can't show.</li>
+      <li><strong>Extra info as first log</strong> — written as the first log of every cache, for GPS devices that show logs but no hint. <strong>Suggested</strong> fills in hint, last log, last found and favourite points. A line whose tags all come out empty is left out, so a cache without a hint gets no "Hint:" line. The log doesn't count for <em>Max. logs per cache</em>, and OpenSAK skips it when the file is imported again.</li>
+    </ul>
+    <p>Tags are not case sensitive, and text that is not a tag stays as typed. Most of them have the same names as in GSAK, so a template from GSAK works too. The info button next to <em>Waypoint name</em> lists them all:</p>
+    <table>
+      <thead><tr><th>Tag</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td><code>%code</code>, <code>%drop2</code>, <code>%gcid</code></td><td>GC code, the code without "GC", the geocaching.com cache number</td></tr>
+        <tr><td><code>%name</code>, <code>%by</code>, <code>%ownerName</code>, <code>%ownerID</code></td><td>Cache name, placed by, owner</td></tr>
+        <tr><td><code>%typ</code>, <code>%typ1</code>, <code>%con</code>, <code>%con1</code></td><td>Cache type and container, in full or as one letter</td></tr>
+        <tr><td><code>%dif</code>, <code>%ter</code>, <code>%dif1</code>, <code>%dif1a</code>, …</td><td>Difficulty and terrain, in full or as one character</td></tr>
+        <tr><td><code>%hint</code>, <code>%crypt</code></td><td>The hint, decoded or encoded</td></tr>
+        <tr><td><code>%state</code>, <code>%county</code>, <code>%country</code>, <code>%status</code></td><td>Location and Available / Unavailable / Archived</td></tr>
+        <tr><td><code>%found</code>, <code>%dnf</code>, <code>%flag</code>, <code>%correct</code>, <code>%bug</code></td><td>Y or N; <code>%found=*!</code> writes * or ! instead</td></tr>
+        <tr><td><code>%datepl</code>, <code>%datelf</code>, <code>%foundbyme</code>, <code>%LastLog</code>, <code>%LastFound</code></td><td>Placed, last found, found by me and last log dates (YYYY-MM-DD)</td></tr>
+        <tr><td><code>%FavPoints</code>, <code>%last4</code></td><td>Favourite points; the last four found (F) / not found (N) logs</td></tr>
+        <tr><td><code>%user</code> … <code>%user4</code>, <code>%UserNote</code>, <code>%UserSort</code></td><td>Your user data, user note and user sort</td></tr>
+        <tr><td><code>%lat</code>, <code>%lon</code></td><td>Coordinates; <code>=M</code> or <code>=S</code> for minutes or seconds</td></tr>
+        <tr><td><code>%dist</code>, <code>%database</code>, <code>%centre</code></td><td>Distance from the centre point, the database, the centre point</td></tr>
+        <tr><td><code>%caches_<em>field</em></code></td><td>Any other cache field (<code>%caches_FavPoints</code>) or a custom field, by its name; <code>={Yes|No}</code> for a true/false value</td></tr>
+        <tr><td><code>%notGC</code></td><td>Text before it applies to GC codes, text after it to all others</td></tr>
+      </tbody>
+    </table>
+    <p><code>%tag=nn</code> keeps the first <em>nn</em> characters of a text tag, e.g. <code>%typ=3</code>. Tags for smart names, macros, SQL, UTM coordinates and child waypoints (<code>%smart</code>, <code>%macro</code>, <code>%sqlite</code>, <code>%c_Name</code>, …) are not supported; a macro can pass a function to <code>opensak.export_gpx{}</code> instead.</p>
   </section>
 
   <!-- ══════════════════════════════════════════════════════════ -->
@@ -1537,7 +1588,6 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
   <!-- ══════════════════════════════════════════════════════════ -->
   <section id="macros">
     <h2><span class="section-num">29</span>Macros</h2>
-    <div class="callout note"><div class="callout-icon">ℹ️</div><div><strong>Web sites are still beta-only.</strong> Everything in this section works in stable releases, except that macros can contact web sites (<code>opensak.get_url()</code>) only in beta builds for now. A macro that needs a web site says so in its header (<code>Network:</code>, see below).</div></div>
     <p>Macros let you automate OpenSAK: filter, change and export caches, build reports, or run a whole routine with one click. They are OpenSAK's successor to the GSAK macro language. Macros are written in <a href="https://www.lua.org/">Lua</a>, a small, widely used scripting language, with an <code>opensak.*</code> library for everything geocaching. GSAK macros don't run unchanged; they are ported to Lua.</p>
 
     <h3>The Macros menu</h3>
@@ -1545,9 +1595,9 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
       <thead><tr><th>Menu item</th><th>What it does</th></tr></thead>
       <tbody>
         <tr><td><strong>Run macro (Lua)…</strong></td><td>Opens the macro editor, where you open, write, save and run a macro.</td></tr>
-        <tr><td><strong>Macro manager…</strong></td><td>Lists the macros in your macros folder, to run them, edit them or give them a keyboard shortcut.</td></tr>
+        <tr><td><strong>Macro manager…</strong></td><td>Lists the macros in your macros folder, to run them, edit them, give them a keyboard shortcut or put them on the Macros toolbar.</td></tr>
         <tr><td><strong>Open example</strong></td><td>Copies one of the example macros that come with OpenSAK into your macros folder and opens it in the editor.</td></tr>
-        <tr><td><strong>Find more macros…</strong></td><td>Opens the shared macro repository, OpenSAK-Macros, in your browser (see <a href="#macros-sharing">Finding and sharing macros</a>).</td></tr>
+        <tr><td><strong>Browse and install macros…</strong></td><td>Opens the Macro manager with its Browse dialog, where you install macros from the shared repository, OpenSAK-Macros (see <a href="#macros-sharing">Finding and sharing macros</a>).</td></tr>
       </tbody>
     </table>
 
@@ -1570,6 +1620,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
 -- Permissions: open</code></pre>
     <p>Every line is optional for your own macros. A macro shared in the <a href="#macros-sharing">OpenSAK-Macros</a> repository needs all of them except <code>Network</code>: its checks refuse a macro without <code>Name</code>, <code>Author</code>, <code>Version</code>, <code>Description</code>, <code>Requires-API</code> or <code>Permissions</code> (use <code>none</code> if it needs none). <code>Requires-API</code> is the lowest macro API version the macro needs (see <a href="#macros-api">Macros and new OpenSAK versions</a>); <strong>New macro</strong> fills in the current one. <code>Permissions</code> says what the macro does that you may want to know before running it: <code>write</code> (changes caches or databases), <code>read-files</code> (reads files or folders outside the macros folder and OpenSAK's temp folder; a file you pick in a file dialog doesn't count), <code>write-files</code> (writes, copies, moves or deletes files outside OpenSAK's temp folder, exports included), <code>open</code> (opens a file in its app), <code>run-macros</code> (runs other macros), or <code>none</code> (none of these — not the same as no <code>Permissions</code> line, which means the author didn't say). A <code>Network:</code> line, such as <code>-- Network: api.example.com</code>, lists the web sites the macro contacts, by host name only (no <code>https://</code>, port or path); while web sites are beta-only, a macro with a <code>Network</code> line needs a beta build for that part. Both lines are only the author's statement: OpenSAK still asks before a macro uses any of it (see <a href="#macros-safety">Safety</a>).</p>
     <p>Search the list, run or edit a macro, or click <strong>Shortcut…</strong> to run it from the main window with a key such as <kbd>Ctrl+Alt+F</kbd>. Use Ctrl, Alt or a function key, so that typing in the cache list doesn't start a macro. The output of macros run from here or by shortcut is shown in the Macro manager.</p>
+    <p>Tick <strong>On toolbar</strong> to get a button for the macro on the <strong>Macros toolbar</strong>, at the left of the search fields under the main toolbar. It shows only when it has buttons. Hold <kbd>Shift</kbd> when you click a button for macros that show their options only then. Right-click a button to move it left or right, edit the macro, or remove it from the toolbar. Drag the toolbar by its handle to put it elsewhere, or right-click the toolbar area to hide it; OpenSAK remembers both, and shows it again when you add a macro. A button is greyed out if the macro can't be read or needs a newer macro API (the tooltip says which); a macro you rename or move out of the macros folder loses its button, as it loses its shortcut. The output of a macro run from its button is in the Macro manager too.</p>
 
     <h3>Example macros</h3>
     <table>
@@ -1592,15 +1643,68 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <ul>
       <li><strong>Files and folders.</strong> By default a macro may read your macros folder and use OpenSAK's own temp folder. The first time a macro wants to read or write anywhere else, OpenSAK asks: <em>This time only</em>, <em>Always</em> or <em>Deny</em>. <em>Always</em> allows the folder to <em>this macro</em> only; it is listed with the macro under <strong>Settings → Folder permissions</strong>, where you can see and remove it again. Folders you add there yourself apply to all macros.</li>
       <li><strong>Changing your caches.</strong> Before a macro's first change to your caches, OpenSAK asks whether <em>this macro</em> may change your databases: <em>Deny</em>, <em>Until OpenSAK closes</em> or <em>Always</em>. A macro only ever changes the active database. Macros you allowed always are listed under <strong>Settings → Folder permissions</strong>.</li>
-      <li><strong>Web sites (beta).</strong> A macro that downloads something, for example to check a puzzle answer online, asks before it first contacts a web site: <em>This time only</em>, <em>Always</em> or <em>Deny</em>. The question names the site and says when it is on your local network (your router, a NAS) or the connection is not encrypted. A macro could send data from your databases to the site, so only allow sites you trust. <em>Always</em> allows the site to <em>this macro</em> only; it is listed with the macro under <strong>Settings → Folder permissions</strong>. Macros can never contact geocaching.com or Groundspeak's other sites (coord.info, waymarking.com, wherigo.com).</li>
+      <li><strong>Web sites.</strong> A macro that downloads something, for example to check a puzzle answer online, asks before it first contacts a web site: <em>This time only</em>, <em>Always</em> or <em>Deny</em>. The question names the site and says when it is on your local network (your router, a NAS) or the connection is not encrypted. A macro could send data from your databases to the site, so only allow sites you trust. <em>Always</em> allows the site to <em>this macro</em> only; it is listed with the macro under <strong>Settings → Folder permissions</strong>. Macros can never contact geocaching.com or Groundspeak's other sites (coord.info, waymarking.com, wherigo.com).</li>
       <li><strong>What a macro says it does.</strong> A macro can list in its header what it does, for example that it changes caches or which web sites it contacts. The first time you run such a macro, OpenSAK shows this list and lets you cancel, and shows it again only if a later version lists more. It is the author's own statement: OpenSAK still asks before the macro uses any of it.</li>
       <li><strong>Changed macros.</strong> What you allow a macro always belongs to the macro as it was then. If the file is changed outside OpenSAK's macro editor, for example replaced by a downloaded update, OpenSAK asks once whether the changed macro may have it all again, and shows what changed. Edits you make in OpenSAK's macro editor keep it.</li>
       <li><strong>Runaway macros.</strong> A macro that runs far too long is stopped automatically, and changes it makes inside a transaction are undone if it fails.</li>
     </ul>
     <div class="callout tip"><div class="callout-icon">💡</div><div>Macros you get from other users (forum, Facebook group, GitHub) are plain text files: open them in the editor and have a look before you run them. Take a backup before running a macro that changes many caches.</div></div>
 
+    <h3 id="macros-unattended">Running macros unattended</h3>
+    <p>A macro can also run without a window, for example from your computer's scheduler. Together with <a href="#import-command-line">the command-line import</a>, this lets you import your Pocket Queries each morning and then clean up the database. Use the same command as for the import (see <a href="#import-command-line">Finding the <code>opensak</code> command</a>).</p>
+    <pre><code>opensak run &lt;macro.lua&gt; --db "My Caches" [--arg key=value …] [--yes] [--allow-write] [--allow-folder FOLDER …] [--wait SECONDS]</code></pre>
+    <p>The macro can be a file, or the file name or name of a macro in your macros folder. <code>opensak run --help</code> lists every option. The database you give counts for this run only: OpenSAK still opens the same database next time.</p>
+
+    <h4>When nobody can answer</h4>
+    <p>A run never waits for an answer. If a macro asks something, the answer comes from <code>--arg</code>, from the values a form remembered, or from the defaults with <code>--yes</code>. If there is no answer, the macro stops with exit code 7 and a message saying what it needs. Macro authors can find the details in the <a href="https://github.com/OpenSAK-Org/OpenSAK/blob/beta/docs/macros/api.md#running-without-a-window">API reference</a>.</p>
+
+    <h4>Letting a macro change your data</h4>
+    <p>A macro may only change a database if you allowed that. There are two ways:</p>
+    <table>
+      <thead><tr><th>Way</th><th>When to use it</th></tr></thead>
+      <tbody>
+        <tr><td>Run it once in OpenSAK and choose <strong>Always</strong></td><td>The safer choice. If the macro's code changes later, it stops and needs your approval again, so nobody can change what your scheduler runs without you noticing.</td></tr>
+        <tr><td><code>--allow-write</code></td><td>For a macro whose file only you can change, or when you can't run it in OpenSAK first. It keeps working after the macro is edited: by putting it in your scheduler, you've made that choice.</td></tr>
+      </tbody>
+    </table>
+    <p>Without either, the macro stops at its first write, and that write isn't made. Folders work the same way: approve the folder in OpenSAK, or give it with <code>--allow-folder</code>.</p>
+
+    <h4>Example: import, back up, clean up</h4>
+    <p>The example macro <code>delete_archived.lua</code> deletes the archived caches you haven't found; caches you found, own or locked are kept. Deleted caches only come back from a backup, so make one first. Copy the example into your macros folder through <strong>Macros → Open example</strong>, then try it with <code>--arg dry_run=yes</code>, which only lists what it would delete:</p>
+    <pre><code>opensak run delete_archived.lua --db "Not found" --allow-write --arg dry_run=yes</code></pre>
+    <p>The examples below run it each morning at 07:00, after the import scheduled at 06:30 above. Back up with <code>opensak db backup "Not found"</code> in the same way, for example at 06:45.</p>
+    <p><strong>Windows (Task Scheduler)</strong> — in PowerShell (Store version):</p>
+    <pre><code>$action  = New-ScheduledTaskAction `
+  -Execute "$env:LOCALAPPDATA\Microsoft\WindowsApps\opensak.exe" `
+  -Argument 'run delete_archived.lua --db "Not found" --allow-write --wait 600 --quiet'
+$trigger = New-ScheduledTaskTrigger -Daily -At 7:00
+Register-ScheduledTask -TaskName "OpenSAK clean-up" -Action $action -Trigger $trigger</code></pre>
+    <p><strong>macOS (launchd)</strong> — use the <a href="#import-command-line">property list of the import</a> with its own label and these arguments, and <code>Hour</code> 7, <code>Minute</code> 0:</p>
+    <pre><code>&lt;string&gt;/Applications/OpenSAK.app/Contents/MacOS/opensak&lt;/string&gt;
+&lt;string&gt;run&lt;/string&gt;&lt;string&gt;delete_archived.lua&lt;/string&gt;
+&lt;string&gt;--db&lt;/string&gt;&lt;string&gt;Not found&lt;/string&gt;
+&lt;string&gt;--allow-write&lt;/string&gt;
+&lt;string&gt;--wait&lt;/string&gt;&lt;string&gt;600&lt;/string&gt;
+&lt;string&gt;--quiet&lt;/string&gt;</code></pre>
+    <p><strong>Linux (cron)</strong>:</p>
+    <pre><code>0 7 * * * $HOME/.local/bin/OpenSAK.AppImage run delete_archived.lua --db "Not found" --allow-write --wait 600 --quiet</code></pre>
+    <p><strong>Linux (systemd timer)</strong> — use the <a href="#import-command-line">service and timer of the import</a> under their own names, with this line and <code>OnCalendar=*-*-* 07:00</code>:</p>
+    <pre><code>ExecStart=%h/.local/bin/OpenSAK.AppImage run delete_archived.lua --db "Not found" --allow-write --wait 600 --quiet</code></pre>
+
+    <h4>Other commands</h4>
+    <table>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>opensak export gpx --db NAME --filter "Saved filter" --out FILE</code></td><td>Exports the caches of a saved filter as GPX, the same way OpenSAK does. If no cache matches, no file is written.</td></tr>
+        <tr><td><code>opensak db list</code></td><td>Lists your databases.</td></tr>
+        <tr><td><code>opensak db backup NAME [--out FOLDER]</code></td><td>Backs up the database with its custom fields, your settings and your macros, like a backup in OpenSAK.</td></tr>
+        <tr><td><code>opensak db check NAME</code></td><td>Checks that the database isn't damaged. The exit code is 1 if it finds a problem.</td></tr>
+      </tbody>
+    </table>
+    <p>The exit codes are those of <a href="#import-command-line">the command-line import</a>, plus <code>7</code>: the macro needs an answer or an approval it didn't get. A macro can also set its own with <code>opensak.exit()</code>. <code>--json</code> writes the result for your own scripts, and <code>--log-file FILE</code> keeps a macro's output in a file of its own.</p>
+
     <h3 id="macros-sharing">Finding and sharing macros</h3>
-    <p>Macros written by other users are collected in the <a href="https://github.com/OpenSAK-Org/OpenSAK-Macros">OpenSAK-Macros</a> repository on GitHub, one folder per macro with a short description. <strong>Macros → Find more macros…</strong> opens it, and so does the link in an empty Macro manager.</p>
+    <p>Macros written by other users are collected in the <a href="https://github.com/OpenSAK-Org/OpenSAK-Macros">OpenSAK-Macros</a> repository on GitHub, one folder per macro with a short description. <strong>Macros → Browse and install macros…</strong> lists them and installs the one you pick; its <strong>Open OpenSAK-Macros on GitHub</strong> link, and the link in an empty Macro manager, open the repository with each macro's README and author.</p>
     <ul>
       <li><strong>Installing a macro.</strong> Open the macro's folder in the repository, download its <code>.lua</code> file (and any other files in the folder), and put them in your macros folder: click <strong>Open macros folder</strong> in the Macro manager and save them there. Click <strong>Reload</strong>, and the macro appears in the list.</li>
       <li><strong>What it may do.</strong> The <code>Permissions</code> and <code>Network</code> lines in a macro's header are the author's own statement of what it does. OpenSAK still asks before the macro first changes your caches, uses a folder or contacts a web site (see above), and asks again when an update of the macro changes it.</li>
@@ -1652,7 +1756,8 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     </table>
 
     <h3>Map Tab</h3>
-    <p>Turn the map on or off, limit how many caches the map shows (nearest to your active home point first — much faster on large databases), and set the radius and cache limit for the split-screen map around the selected cache.</p>
+    <p>Turn the map on or off, limit how many caches the map shows (nearest to your active home point first — much faster on large databases), and set the radius and cache limit for the split-screen map around the selected cache. <strong>Map tile cache</strong> sets how much disk space map tiles you have viewed may use (default 200 MB, <em>Off</em> to keep none; <strong>Clear cache</strong> empties it at once): areas you viewed online show again without an internet connection for about a week. Where no tiles are available, the map says <em>Offline – map tiles unavailable</em>, and the cache pins still work. Changes take effect after a restart.</p>
+    <p><strong>Cluster radius</strong> sets how close pins must be, in screen pixels, to be grouped into a cluster (smaller values show more single pins). <strong>Cache labels</strong> writes each cache's name or GC code under its pin once you zoom in. <strong>Separation circle radius</strong> sets the circles drawn by the ◯ button on the map (<em>Off</em> hides the button). <strong>Base maps</strong> chooses which maps the map's layer switcher offers, with a field for each provider's API key where one is needed.</p>
 
     <h3>Geocaching.com Tab</h3>
     <table>
@@ -1669,13 +1774,13 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <h3>Advanced Tab</h3>
 
     <h4>Folders</h4>
-    <p>Shows the current installation folder (read-only), the database folder and the backup folder. The database and backup folders can be changed directly here — no need to go through the setup wizard again.</p>
+    <p>Shows the current settings and log folder (read-only), the database folder and the backup folder. The database and backup folders can be changed directly here — no need to go through the setup wizard again.</p>
     <table>
       <thead><tr><th>Setting</th><th>Description</th></tr></thead>
       <tbody>
         <tr><td>Database folder</td><td>Change where new and existing databases are stored. If existing databases are found in the old location, you're asked whether to move them along (keep originals, delete originals, or leave them and only use the new folder for future databases)</td></tr>
         <tr><td>Backup folder</td><td>Where backups are stored (see <a href="#databases">Backing Up</a>). OpenSAK refuses its own data or database folder itself, and warns before using a folder inside one of them. Changing it doesn't move existing backups, and no restart is needed</td></tr>
-        <tr><td>Run setup wizard again</td><td>Re-opens the first-run welcome wizard at any time, e.g. to change language, installation folder or backup folder</td></tr>
+        <tr><td>Run setup wizard again</td><td>Re-opens the first-run welcome wizard at any time, e.g. to change language, settings folder or backup folder</td></tr>
       </tbody>
     </table>
 
@@ -1705,7 +1810,10 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
   <!-- ══════════════════════════════════════════════════════════ -->
   <section id="columns">
     <h2><span class="section-num">31</span>Choosing Columns</h2>
-    <p>Go to <strong>View → Choose columns…</strong> to select which columns appear in the cache list and in what order. Drag rows to reorder, check/uncheck to show or hide.</p>
+    <p>Go to <strong>View → Choose columns…</strong> to select which columns appear in the cache list. The columns are listed alphabetically; check or uncheck them to show or hide. To change the order of the columns, drag their headers in the cache list.</p>
+
+    <h3>Row Number</h3>
+    <p>The optional <strong>Row number</strong> column (header <strong>#</strong>) numbers the caches 1, 2, 3 … in the order the list is filtered and sorted right now, as in GSAK. When you choose it, it is added as the first column on the left. Use it to find, for example, your 100th find within a filter: sort by found date and scroll to row 100. The numbers follow every new sort and filter. The column itself can't be sorted, and nothing is stored in the database.</p>
 
     <figure class="screenshot">
       <img src="assets/screenshots/column-chooser.png" alt="Column chooser dialog with a checklist of available columns and a container size display option">
@@ -1808,6 +1916,21 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
       <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
       <tbody>
         <tr><td><kbd>Ctrl+F</kbd></td><td>Open filter dialog</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Clear filter</td></tr>
+        <tr><td><kbd>Ctrl+Alt+W</kbd></td><td>Auto-fit column widths</td></tr>
+        <tr><td><kbd>F11</kbd></td><td>Maximize map</td></tr>
+        <tr><td><kbd>Ctrl+Shift+M</kbd></td><td>Pop out map</td></tr>
+      </tbody>
+    </table>
+
+    <h3>User Flags</h3>
+    <table>
+      <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr><td><kbd>F8</kbd></td><td>Show flagged caches only</td></tr>
+        <tr><td><kbd>Shift+F6</kbd></td><td>Set flag on all caches in filter</td></tr>
+        <tr><td><kbd>Shift+F7</kbd></td><td>Clear flag on all caches in filter</td></tr>
+        <tr><td><kbd>F7</kbd></td><td>Clear all flags in database</td></tr>
       </tbody>
     </table>
 
@@ -1848,13 +1971,18 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <h3>File Locations</h3>
     <p><strong>Help → OpenSAK File Locations…</strong> shows every place OpenSAK keeps files on your computer: settings and application data, the startup configuration, your database folder, databases opened from other locations, the saved PQ Email password, and (on Linux) the application menu files. Each row shows whether the location exists and how much space it uses, with an <strong>Open folder</strong> button. <strong>Copy all to clipboard</strong> gives you a text summary to paste into a bug report. This window only shows information — it never deletes anything.</p>
 
+    <h3>Community</h3>
+    <p><strong>Help → Community</strong> opens the places where other OpenSAK users are, in your browser: the OpenSAK group on Facebook, GitHub Discussions, the OpenSAK section of the GSAK forum, and the page for reporting a bug or requesting a feature. Use whichever you already use — they are all followed.</p>
+
     <table>
       <thead><tr><th>Resource</th><th>Link</th></tr></thead>
       <tbody>
         <tr><td>Bug reports &amp; feature requests</td><td><a href="https://github.com/OpenSAK-Org/opensak/issues">github.com/OpenSAK-Org/opensak/issues</a></td></tr>
-        <tr><td>Community discussion</td><td><a href="https://www.facebook.com/groups/opensak">Facebook group: OpenSAK</a></td></tr>
+        <tr><td>Community discussion</td><td><a href="https://www.facebook.com/groups/2062154441232996">Facebook group: OpenSAK</a></td></tr>
+        <tr><td>Questions and ideas on GitHub</td><td><a href="https://github.com/OpenSAK-Org/OpenSAK/discussions">GitHub Discussions</a></td></tr>
+        <tr><td>GSAK forum</td><td><a href="https://forum.gsak.net/index.php?showforum=52">OpenSAK section of the GSAK forum</a></td></tr>
         <tr><td>Releases &amp; downloads</td><td><a href="https://github.com/OpenSAK-Org/opensak/releases">github.com/OpenSAK-Org/opensak/releases</a></td></tr>
-        <tr><td>Changelog</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/v1.22.0/CHANGELOG.md">CHANGELOG.md on GitHub</a></td></tr>
+        <tr><td>Changelog</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/v1.23.0/CHANGELOG.md">CHANGELOG.md on GitHub</a></td></tr>
         <tr><td>Contributing</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/main/CONTRIBUTING.md">CONTRIBUTING.md on GitHub</a></td></tr>
         <tr><td>Support the project</td><td><a href="https://opencollective.com/opensak">opencollective.com/opensak</a></td></tr>
         <tr><td>Website</td><td><a href="https://opensak.com">opensak.com</a></td></tr>
@@ -1864,7 +1992,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <div class="callout tip"><div class="callout-icon">💡</div><div>OpenSAK is free and open-source software released under the MIT licence. Contributions of any kind — code, translations, documentation, or testing — are very welcome.</div></div>
 
     <p style="margin-top:2rem;color:var(--ink-light);font-size:0.85rem;font-style:italic;">
-      This guide was generated from the OpenSAK source code (v1.22.0). Last updated November 2026.
+      This guide was generated from the OpenSAK source code (v1.23.0). Last updated December 2026.
     </p>
   </section>
 

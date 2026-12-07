@@ -102,6 +102,17 @@ class TestFileExportProfile:
             "fmt": "loc", "output_path": "",
             "use_corrected_coords": True, "max_records": 0, "file_name": "",
             "folder": "", "if_exists": "ask",
+            # #775
+            "max_counts": "caches", "children": "all", "children_only": False,
+            "max_logs": 0, "my_logs_always": False, "user_note_log": False,
+            "gpx_version": "1.0",
+            # #1169
+            "gsak_fields": True,
+            # #1303
+            "corrected_final_wp": False,
+            # #454 / #950
+            "name_template": "", "name_max_chars": 0, "desc_template": "",
+            "desc_for_cache_name": False, "remove_chars": "", "first_log": "",
         }}
 
 
@@ -154,6 +165,20 @@ class TestExpandFileName:
         assert self._expand("") == "opensak_export"
         assert self._expand("{database}", database="") == "opensak_export"
         assert self._expand(" .. ") == "opensak_export"
+
+    @pytest.mark.parametrize("template, expected", [
+        ("{filter}", "_COM3"),        # a filter labelled "COM3"
+        ("nul", "_nul"),
+        ("COM3.gpx", "_COM3"),        # extension dropped, then still a device
+        ("Con.backup", "_Con.backup"),
+        ("LPT¹", "_LPT¹"),
+        ("COM30", "COM30"),
+        ("CONSOLE", "CONSOLE"),
+        ("my_COM3", "my_COM3"),
+    ])
+    def test_windows_device_names_get_a_prefix(self, template, expected):
+        # "COM3.gpx" would be opened as the serial port on Windows.
+        assert self._expand(template, filter_name="COM3", fmt="gpx") == expected
 
     def test_uses_current_time_by_default(self):
         assert expand_file_name("{year}") == datetime.now().strftime("%Y")

@@ -49,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from opensak.db.sql_functions import GEO_FUNCTIONS
 from opensak.filters.engine import (
     DATE_COMPARE_OPS,
     DATE_UNITS,
@@ -131,9 +132,8 @@ GSAK_TYPE_LABEL_TO_OSAK: dict[str, Optional[str]] = {
 }
 
 # GSAK container checkbox key → OpenSAK CONTAINER_SIZES value.
-# Virtual/Unknown are GSAK placeholders for "no physical container" and both
-# collapse to "Not chosen" on import (GSAK_CONTAINER_MAP in gsak_importer.py),
-# so selecting either in GSAK cannot be reproduced exactly.
+# GSAK's "Unknown" collapses to "Not chosen" on import (GSAK_CONTAINER_MAP in
+# gsak_importer.py), so selecting it in GSAK cannot be reproduced exactly.
 GSAK_CONTAINER_KEYS: dict[str, str] = {
     "cbxMicro":     "Micro",
     "cbxSmall":     "Small",
@@ -141,10 +141,10 @@ GSAK_CONTAINER_KEYS: dict[str, str] = {
     "cbxLarge":     "Large",
     "cbxOther":     "Other",
     "cbxNotChosen": "Not chosen",
-    "cbxVirtual":   "Not chosen",   # collapses — see above
+    "cbxVirtual":   "Virtual",
     "chkUnknown":   "Not chosen",   # collapses — see above
 }
-_COLLAPSED_CONTAINERS = {"cbxVirtual", "chkUnknown"}
+_COLLAPSED_CONTAINERS = {"chkUnknown"}
 
 # Text-comparison combo (cbxDesc/Geocache-Name, cbxOwnerName/Owner-Name,
 # cbxCountry/Land, …). Item order read off the GSAK dialog (German UI):
@@ -511,6 +511,13 @@ def _rewrite_custom_code(sql: str) -> str:
     sql = _CUSTOM_CCODE_RES[0].sub(lambda m: f"{m.group(1)}Code{m.group(2)}", sql)
     return _CUSTOM_CCODE_RES[1].sub("custom.Code", sql)
 
+# #1363: GSAK keeps these as local dates (YYYY-MM-DD); their OpenSAK columns
+# hold naive UTC timestamps (#1097), which for a GSAK date is local midnight,
+# i.e. the previous day in UTC east of Greenwich. The bare column would shift
+# every comparison and date difference, so the translation compares the local
+# date instead, which is GSAK's value again.
+WHERE_LOCAL_DATE_COLUMNS = frozenset({"lastgpxdate", "created", "lastuserdate"})
+
 # GSAK columns whose OpenSAK counterpart carries the opposite meaning.
 WHERE_INVERTED: dict[str, str] = {
     "tempdisabled": "(NOT available)",
@@ -521,16 +528,16 @@ WHERE_INVERTED: dict[str, str] = {
 WHERE_SOFT_NOTES: dict[str, str] = {
     "lastgpxdate": "GSAK's LastGPXDate (last GPX/API refresh) became OpenSAK's last_gpx_update — "
                    "GSAK's own date for caches imported from GSAK, the time of the import pass "
-                   "for caches OpenSAK imported itself; stored in UTC",
+                   "for caches OpenSAK imported itself; compared as its local date, as in GSAK",
     "changed": "GSAK's Changed (the GC.com-side listing change date) became OpenSAK's "
                "last_updated, which the GSAK importer fills from exactly that column",
     "created": "GSAK's Created (record-creation date) became OpenSAK's imported_at — GSAK's own "
                "date for caches imported from GSAK, otherwise when this OpenSAK database first "
-               "saw the cache; stored in UTC",
+               "saw the cache; compared as its local date, as in GSAK",
     "foundbymedate": "GSAK's FoundByMeDate became OpenSAK's found_date",
     "lastuserdate": "GSAK's LastUserDate became OpenSAK's last_user_update — GSAK's own date "
                     "for caches imported from GSAK, stamped by OpenSAK when you change a user "
-                    "field after that; stored in UTC",
+                    "field after that; compared as its local date, as in GSAK",
     "isowner": "GSAK's IsOwner became OpenSAK's is_owner, which follows the geocaching.com "
                "account set in Settings (GSAK's own value when no account is set)",
     "userdata": "GSAK's UserData became OpenSAK's user_data_1",
@@ -596,11 +603,13 @@ _STATUS_SQL: dict[str, str] = {
 }
 _STATUS_CMP_RE = re.compile(r"\bstatus\b\s*(=|<>|!=)\s*'([ATX])'", re.IGNORECASE)
 
-# GSAK macro globals and macro functions (%g_… / $g_… / g_Distance(…)) that can
+# GSAK macro globals and macro functions (%g_… / $g_… / g_FoundLog(…)) that can
 # appear in a saved where clause and only resolve while a GSAK macro is running.
 # GSAK's kBeforeLat/kAfterLon and friends are NOT listed here: inside a where
 # clause they are columns of the Corrected table, and are mapped as such.
 _MACRO_GLOBAL_RE = re.compile(r"^g_", re.IGNORECASE)
+# …except the geo functions, which OpenSAK's SQL has too (#917).
+_GEO_FUNCTION_NAMES = frozenset(name.lower() for name in GEO_FUNCTIONS)
 
 # GSAK one-letter cache-type codes as used inside where clauses.
 GSAK_CODE_TO_OSAK: dict[str, Optional[str]] = {
@@ -1029,6 +1038,8 @@ def translate_where(sql: str, custom_columns: Optional[list[str]] = None,
                     f"available in this build"
                 )
                 return prefix + word
+            if low in _GEO_FUNCTION_NAMES:
+                return prefix + word
             if _MACRO_GLOBAL_RE.match(word):
                 warnings.append(
                     f"where: '{word}' is a GSAK macro variable resolved at run time — "
@@ -1049,6 +1060,8 @@ def translate_where(sql: str, custom_columns: Optional[list[str]] = None,
             if mapped is not None:
                 if low in WHERE_SOFT_NOTES:
                     notes.append("where: " + WHERE_SOFT_NOTES[low])
+                if low in WHERE_LOCAL_DATE_COLUMNS:
+                    return f"date({_keep(mapped)}, 'localtime')"
                 return _keep(mapped)
             if low in _OSAK_COLUMNS:
                 return prefix + word   # already an OpenSAK column

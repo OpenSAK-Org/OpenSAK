@@ -40,6 +40,7 @@ import json
 import locale
 import logging
 import os
+import queue
 import sqlite3
 import threading
 import time
@@ -116,6 +117,9 @@ from opensak.db.manager import DatabaseInfo, get_db_manager
 from opensak.db.transfer import IF_EXISTS, transfer_caches
 from opensak.export.cache_text import ExportText
 from opensak.export.file_export import EXPORT_FORMATS, select_for_export, write_export_file
+from opensak.export.gpx_content import (
+    CHILDREN_CHOICES, GPX_VERSIONS, MAX_COUNTS_CHOICES, GpxContent,
+)
 from opensak.export.file_export_settings import (
     FileExportProfile,
     FileExportSettings,
@@ -134,6 +138,8 @@ from opensak.importer.gpx_import_settings import (
 from opensak.hint_detect import rot13
 from opensak.macro import forms as macro_forms
 from opensak.macro import helpers
+from opensak.macro import inspect_text
+from opensak.macro import json_codec
 from opensak.macro import settings as macro_settings
 from opensak.macro.errors import MacroError
 from opensak.db.database import get_session, optimize_database
@@ -188,6 +194,7 @@ from opensak.macro.permissions import (
     load_permissions,
     macros_dir,
     protected_reason,
+    resolve_macro_path,
     resolve_path,
     safe_copy,
     safe_delete,
@@ -212,6 +219,7 @@ from opensak.stats import html as report_html
 from opensak.stats import maps as report_maps
 from opensak.stats import tables as stats_tables
 from opensak.utils import flags
+from opensak.utils.cancel import Cancelled
 from opensak.utils.constants import (
     ATTRIBUTES,
     CACHE_TYPES,
@@ -225,18 +233,24 @@ logger = logging.getLogger(__name__)
 # A runaway `while true do end` would freeze the GUI thread, so the script is
 # aborted after this many Lua VM instructions.
 DEFAULT_INSTRUCTION_LIMIT = 50_000_000
+# The instruction-count hook runs every min(limit, 1000) instructions and
+# calls MacroRuntime._tick() every TICK_HOOKS of its runs (#1398).
+TICK_HOOKS = 20
+# While Lua code (_tick) or an SQL statement (_sql_tick) runs, the windows
+# are kept alive at most every this many seconds (#1398).
+KEEP_ALIVE_INTERVAL_S = 0.05
 # Upper bound for the Lua heap, so e.g. string.rep("x", 1e10) cannot exhaust RAM.
 DEFAULT_MEMORY_LIMIT = 256 * 1024 * 1024
 # opensak.choose_file(): longest accepted title / file type filter
 MAX_CHOOSE_FILE_TEXT = 200
 # opensak.message() / input() / choose() texts
 MAX_UI_TEXT = 100_000
+# opensak.set_clipboard() / get_clipboard(): longest text
+MAX_CLIPBOARD_TEXT = 10_000_000
 # A form image (file or base64 data)
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-# Where opensak.form{ remember = true } keeps the last values: a folder of
-# the macros' settings folder. normalize_name() strips leading dots, so no
-# macro subfolder can have this name.
-FORM_MEMORY_DIRNAME = ".forms"
+# Where opensak.form{ remember = true } keeps the last values.
+FORM_MEMORY_DIRNAME = macro_settings.FORM_MEMORY_DIRNAME
 # opensak.read_csv() refuses larger files — it is meant for small lists
 # (solved puzzles, corrections), not for bulk imports.
 MAX_CSV_BYTES = 10 * 1024 * 1024
@@ -256,6 +270,16 @@ _COMPANION_TABLE_KEYS = ("name", "linked", "code_column", "description")
 EXPORT_KEYS = frozenset({
     "path", "format", "corrected", "max", "rename", "description", "pois",
     "if_exists", "target", "device",
+    # #775: GPX/GGZ content options (see export.gpx_content.GpxContent)
+    "max_counts", "children", "children_only", "max_logs", "my_logs_always",
+    "user_note_log", "version",
+    # #1169: GSAK's own fields
+    "gsak_fields",
+    # #454/#950: special-tag templates; first_log may also be a function
+    "name_template", "name_max_chars", "desc_template", "desc_for_cache_name",
+    "remove_chars", "first_log",
+    # #1303: a Final Location waypoint at the corrected coordinates
+    "corrected_final_wp",
 })
 EXPORT_IF_EXISTS = ("overwrite", "skip", "ask")
 # opensak.import_gsak(): the keys of its options table, and how many cache
@@ -288,8 +312,44 @@ OPEN_SUFFIXES = (".html", ".htm", ".svg", ".txt", ".csv", ".tsv", ".md", ".json"
                  ".gpx", ".kml", ".pdf")
 MAX_OPENS_PER_RUN = 5
 # opensak.get_url(): the keys of its options table (Lua name → Python name)
+JSON_ENCODE_OPTIONS = {"null": "null", "empty": "empty", "indent": "indent"}
+JSON_DECODE_OPTIONS = {"null": "null"}
+INSPECT_OPTIONS = {"depth": "depth", "indent": "indent"}
+# opensak.log_vars() (#1276): tables are written on one line, this deep.
+LOG_VARS_OPTIONS = {"depth": "depth", "globals": "globals"}
+LOG_VARS_DEPTH = 2
 GET_URL_OPTIONS = {"timeout": "timeout", "caption": "caption", "binary": "binary",
                    "max_bytes": "max_bytes"}
+# opensak.get_url() (#1391) and opensak.sleep() (#1398) wait in steps of
+# this many seconds, keeping the windows alive in between.
+_WAIT_STEP_S = 0.05
+# opensak.export_file() / export_gpx(): their progress window is updated at
+# most every this many seconds (#1398).
+_EXPORT_PROGRESS_S = 0.05
+
+
+class _Call:
+    """A function a worker thread has the GUI thread run (#1391): the
+    worker waits for *done*, then takes result()."""
+
+    def __init__(self, func: Callable[[], Any]):
+        self._func = func
+        self.done = threading.Event()
+        self._value: Any = None
+        self._error: Optional[BaseException] = None
+
+    def run(self) -> None:
+        try:
+            self._value = self._func()
+        except BaseException as exc:
+            self._error = exc
+        finally:
+            self.done.set()
+
+    def result(self) -> Any:
+        if self._error is not None:
+            raise self._error
+        return self._value
 
 # opensak.html.*: the keys of their option tables (Lua name → Python keyword).
 HTML_OPTIONS = {
@@ -573,6 +633,11 @@ FILTER_KEY_DOCS: tuple[FilterKeyDoc, ...] = (
 #   * The budget is shared by all threads, so spreading the work over many
 #     coroutines does not multiply it.
 #
+# The hook also calls tick() every TICK_HOOKS runs (#1398), so that a long
+# Lua loop on the GUI thread keeps the windows painted and can be cancelled.
+# What tick() returns stops the run like stop() does (nil: go on); it is not
+# called once the run is stopped or out of budget.
+#
 # The chunk returns four functions for the runtime:
 #   * stop(msg) makes the hook sticky with *msg* right away — opensak.exit()
 #     and a cancelled run end the macro this way, so pcall cannot catch it.
@@ -583,17 +648,28 @@ FILTER_KEY_DOCS: tuple[FilterKeyDoc, ...] = (
 #     errors do (luaL_where; level 3 = where, the API function, its caller).
 #   * line(level) returns the chunk name and line at *level* the same way,
 #     ("macro", 12), or ("", -1) if there is none: for deprecation warnings.
-#   * make_loader() returns the loader opensak.run_macro() compiles other
-#     macros with (see below).
+#   * make_loader(main) returns the loader opensak.run_macro() compiles other
+#     macros with (see below); *main* is the chunk name of the macro itself.
+#   * variables(level, globals) returns the variables in scope at *level*
+#     for opensak.log_vars() (#1276), or nil if *level* is not the macro's
+#     own code (see below).
 _SANDBOX_SETUP = """
-local limit = ...
+local limit, tick, tick_hooks = ...
 local sethook, getinfo = debug.sethook, debug.getinfo
 local co_create, co_resume = coroutine.create, coroutine.resume
 local pack, unpack = table.pack, table.unpack
 local main = coroutine.running()
 local step = math.min(limit, 1000)
 local used, tripped, stopped = 0, false, nil
+local ticks = 0
 local function hook()
+  if not (stopped or tripped) then
+    ticks = ticks + 1
+    if ticks >= tick_hooks then
+      ticks = 0
+      stopped = tick()
+    end
+  end
   if stopped then
     sethook(hook, "", 1)
     sethook(main, hook, "", 1)
@@ -640,6 +716,8 @@ end
 local os_time, os_date, os_clock = os.time, os.date, os.clock
 os = { time = os_time, date = os_date, clock = os_clock }
 local raw_load, next = load, next
+local getlocal, getupvalue, rawequal = debug.getlocal, debug.getupvalue, rawequal
+local type, sub = type, string.sub
 io, debug, package, require, dofile, loadfile, load, collectgarbage, python = nil
 local function stop(msg)
   stopped = msg
@@ -664,18 +742,96 @@ end
 -- takes a snapshot of the globals and returns a loader that compiles another
 -- macro as text only (never bytecode) in a fresh copy of that snapshot, so
 -- macros share nothing but what they pass as arguments and return values.
-local function make_loader()
-  local base = {}
+-- envs maps the chunk name of every macro to its globals, for variables().
+local base, envs = {}, {}
+local function make_loader(main)
   for k, v in next, _G do base[k] = v end
+  envs[main] = _G
   return function(source, name)
     local env = {}
     for k, v in next, base do env[k] = v end
     env._G = env
     local fn, err = raw_load(source, name, "t", env)
+    if fn then envs[name] = env end
     return fn, err
   end
 end
-return stop, where, line, make_loader
+-- For opensak.log_vars() (#1276): the locals, varargs and upvalues of the
+-- function at *level* and, if *globals*, the globals it changed or added
+-- (compared with the snapshot of make_loader). Only a function of a macro
+-- is read: called through pcall, a coroutine, a library function or this
+-- sandbox, the function at *level* is not the macro's, and its variables
+-- (here e.g. raw_load) must not reach the macro.
+local function variables(level, globals)
+  local info = getinfo(level + 1, "Slf")
+  if not info or info.what == "C" or envs[info.source] == nil then return nil end
+  level = level + 1
+  local env, locals, upvalues = nil, {}, {}
+  local i = 1
+  while true do
+    local name, value = getlocal(level, i)
+    if name == nil then break end
+    if name == "_ENV" then
+      env = value
+    elseif sub(name, 1, 1) ~= "(" then
+      locals[#locals + 1] = { name, value }
+    end
+    i = i + 1
+  end
+  local varargs = { n = 0 }
+  i = -1
+  while true do
+    local name, value = getlocal(level, i)
+    if name == nil then break end
+    varargs.n = -i
+    varargs[-i] = value
+    i = i - 1
+  end
+  i = 1
+  while true do
+    local name, value = getupvalue(info.func, i)
+    if name == nil then break end
+    if name == "_ENV" then
+      if env == nil then env = value end
+    elseif name ~= "" then
+      upvalues[#upvalues + 1] = { name, value }
+    end
+    i = i + 1
+  end
+  local changed
+  if globals then
+    env = env or envs[info.source]
+    if type(env) == "table" then
+      changed = {}
+      for k, v in next, env do
+        if not rawequal(base[k], v) and not rawequal(v, env) then
+          changed[#changed + 1] = { k, v }
+        end
+      end
+    end
+  end
+  return { where = info.short_src .. ":" .. info.currentline, locals = locals,
+           varargs = varargs, upvalues = upvalues, globals = changed }
+end
+return stop, where, line, make_loader, variables
+"""
+
+# opensak.log_vars() (#1276), written in Lua so that it reads the variables
+# of the function calling it on the thread it runs on: a Lua function called
+# from Python runs on the main thread, even inside a coroutine. variables is
+# the sandbox's; emit is MacroRuntime._log_vars, wrapped. emit returns its
+# error message rather than raising it, so that error() here names the macro
+# line: an error raised in Python would name this chunk's line.
+_LOG_VARS_LUA = """
+local variables, emit = ...
+local type, rawget, error = type, rawget, error
+return function(options)
+  local globals = type(options) == "table" and rawget(options, "globals") == true
+  local frame = variables(2, globals)
+  local message = emit(frame, options)
+  -- Not called from macro code: no line of the sandbox in the message.
+  if message then error(message, frame and 2 or 0) end
+end
 """
 
 # opensak.transaction(fn), written in Lua: an error raised by fn passes
@@ -940,6 +1096,12 @@ class MacroHost(Protocol):
         """Let the user pick a folder in OpenSAK's folder dialog; None if
         cancelled."""
 
+    def set_clipboard(self, text: str) -> None:
+        """Put *text* on the system clipboard."""
+
+    def get_clipboard(self) -> str:
+        """The text on the system clipboard, "" if it holds no text."""
+
     def show_form(
         self, form: macro_forms.Form, events: macro_forms.FormEvents
     ) -> Optional[tuple[dict[str, Any], str]]:
@@ -962,6 +1124,12 @@ class MacroHost(Protocol):
 
     def refresh(self) -> None:
         """Apply the refreshes deferred so far and redraw the grid now."""
+
+    def keep_alive(self) -> None:
+        """Process window events for a moment while the macro waits, e.g.
+        for a web site (opensak.get_url without a caption, #1391), so the
+        windows keep painting and the desktop doesn't call OpenSAK frozen.
+        Must leave user input until the macro goes on. Optional."""
 
     # Optional too: told after opensak.import_gsak() changed OpenSAK's user
     # locations or filter profiles, so lists showing them can reload.
@@ -1544,6 +1712,89 @@ def _to_lua(lua, value: Any) -> Any:
     return value
 
 
+def _lua_describe(lua) -> Any:
+    """The *describe* function of settings.to_json(): type() and a table's
+    address, captured before the macro could replace them: lupa gives no
+    stable Python identity for tables."""
+    return lua.eval('(function(type, fmt) return function(v) local t = type(v) '
+                    'if t == "table" then return t, fmt("%p", v) end return t end '
+                    'end)(type, string.format)')
+
+
+def _lua_list(table: Any) -> list:
+    """The entries 1..#table of a Lua table built by the sandbox."""
+    return [table[i] for i in range(1, len(table) + 1)]
+
+
+def _unique(entries: list) -> list[tuple[Any, Any]]:
+    """(name, value) of the sandbox's { name, value } entries; of several
+    with one name only the last, the one the code sees."""
+    last: dict[Any, Any] = {}
+    for entry in entries:
+        last.pop(entry[1], None)
+        last[entry[1]] = entry[2]
+    return list(last.items())
+
+
+def _variable_lines(frame: Any, describe: Any, depth: int, globals_: bool) -> list[str]:
+    """The lines opensak.log_vars() writes for *frame* (#1276): a header,
+    then the locals in the order they were declared, the varargs, the
+    upvalues the locals do not hide and, if *globals_*, the globals the
+    macro added or changed, sorted. All values together are at most
+    MAX_INSPECT_TEXT characters, like the text of opensak.inspect()."""
+    left = inspect_text.MAX_INSPECT_TEXT
+    body: list[str] = []
+
+    def add(line: str) -> None:
+        nonlocal left
+        left -= len(line)
+        body.append(line)
+
+    def show(value: Any) -> str:
+        return inspect_text.inspect(value, describe, depth=depth, indent=0,
+                                    limit=max(left, 1))
+
+    def name_text(name: Any) -> str:
+        if inspect_text.is_name(name):
+            return name
+        return "[" + inspect_text.inspect(name, describe, depth=1, indent=0) + "]"
+
+    locals_ = _unique(_lua_list(frame["locals"]))
+    hidden = {name for name, _ in locals_}
+    upvalues = [(name, value) for name, value in _unique(_lua_list(frame["upvalues"]))
+                if name not in hidden]
+    varargs = frame["varargs"]
+    count = int(varargs["n"])
+    globals_found = None if frame["globals"] is None else sorted(
+        ((entry[1], entry[2]) for entry in _lua_list(frame["globals"])),
+        key=lambda pair: inspect_text.key_order(pair[0]))
+
+    for name, value in locals_:
+        if left > 0:
+            add(f"{name} = {show(value)}")
+    if count and left > 0:
+        add("... = " + ", ".join(show(varargs[i]) for i in range(1, count + 1)))
+    if upvalues and left > 0:
+        body.append("-- upvalues")
+        for name, value in upvalues:
+            if left > 0:
+                add(f"{name} = {show(value)}")
+    if globals_ and left > 0:
+        if globals_found is None:
+            body.append("-- globals: not known in this function")
+        elif globals_found:
+            body.append("-- globals")
+            for name, value in globals_found:
+                if left > 0:
+                    add(f"{name_text(name)} = {show(value)}")
+    header = f"-- variables at {frame['where']}"
+    if left <= 0:
+        body.append(inspect_text.TRUNCATED.lstrip("\n"))
+    elif not body:
+        header += ": none"
+    return [header] + body
+
+
 def _ui_text(func: str, name: str, value: Any, optional: bool = False) -> str:
     """A text argument of a UI function; numbers are accepted, nil only
     when *optional* (→ "")."""
@@ -1582,6 +1833,8 @@ class MacroRuntime:
         folder_permissions: Optional[list[FolderPermission]] = None,
         settings_dir: Optional[Path] = None,
         external_editor: bool = False,
+        headless: bool = False,
+        macro_args: Optional[dict[str, str]] = None,
     ):
         """*folder_permissions* limits which folders file functions may
         touch; None means the list saved in Settings, read at every run so
@@ -1591,6 +1844,8 @@ class MacroRuntime:
         None means the settings/ folder of the macros folder.
         *external_editor*: the macros come from an external editor
         (`opensak --run-macro`), so "while I edit it" may approve them.
+        *headless*: a run of `opensak run` (opensak.is_headless()), with
+        *macro_args* from its --arg (opensak.args).
 
         print() goes to *output*; opensak.log() to *log* (default: *output*)
         and to OpenSAK's log file."""
@@ -1605,6 +1860,8 @@ class MacroRuntime:
         self._memory_limit = memory_limit
         self._folder_permissions = folder_permissions
         self._settings_dir = settings_dir
+        self._headless = headless
+        self._macro_args = dict(macro_args or {})
         self._base_dir: Optional[Path] = None
         # The running macro's file — switched by opensak.run_macro() so that
         # per-macro state (saved settings, #983) belongs to the called macro,
@@ -1652,7 +1909,13 @@ class MacroRuntime:
         # the ones opensak.open() shows without asking.
         self._written: set[Path] = set()
         self._opened = 0
+        # Macro files the user let read the clipboard in this run (None: an
+        # unsaved macro).
+        self._clipboard_readers: set[Optional[Path]] = set()
         self._cancelled = threading.Event()
+        # When _keep_windows_alive() last ran (time.monotonic()); -inf so
+        # the first call always repaints, however near 0 monotonic() starts.
+        self._kept_alive = float("-inf")
         # opensak.progress() windows still open; closed after the run.
         self._progress_windows: list[ProgressHandle] = []
         # Per-run state, reset by run()
@@ -1662,6 +1925,8 @@ class MacroRuntime:
         # The sandbox's where() and line(), set while a run is in progress
         self._where: Optional[Callable[[], str]] = None
         self._line: Optional[Callable[[int], tuple[str, int]]] = None
+        # The sandbox's variables(), for opensak.log_vars() (#1276)
+        self._variables: Any = None
         # Deprecation warnings printed in this run: (macro file, name), so
         # each macro gets each one once (#1185)
         self._warned: set[tuple[Optional[Path], str]] = set()
@@ -1700,6 +1965,9 @@ class MacroRuntime:
         # _run) and the number of macros currently running inside this one
         self._load_macro: Optional[Callable] = None
         self._macro_depth = 0
+        # opensak.shift_key(): Shift was held when the user started the
+        # macro (#1038); False inside a macro started by opensak.run_macro().
+        self._shift = False
 
     def cancel(self) -> None:
         """Ask the running macro to stop. Safe to call from another thread;
@@ -1714,6 +1982,15 @@ class MacroRuntime:
             if self._stop is not None:
                 self._stop("macro cancelled")
             raise MacroError("macro cancelled")
+
+    def stop_run(self, code: int, message: str) -> None:
+        """End the running macro with exit code *code*, as opensak.exit()
+        does, so pcall cannot catch it. For a host that can't go on
+        (`opensak run`, #1203); call it while the macro is running."""
+        self._exit_code = code
+        if self._stop is not None:
+            self._stop(message)
+        raise MacroError(message)
 
     # -- API functions exposed to Lua -----------------------------------------
 
@@ -1812,6 +2089,9 @@ class MacroRuntime:
         macro = self._macro_path
         if self._write_approved():
             return
+        # `opensak run --allow-write`: for this run only, nothing is stored.
+        if getattr(self._host, "allow_write", False):
+            return
         if macro not in self._write_denied and self._reconfirm(lambda r: r.write) is not False:
             if self._write_approved():
                 return
@@ -1838,6 +2118,22 @@ class MacroRuntime:
     def _macro_info(self):
         """The header of the running macro's code."""
         return parse_header(self._macro_source, self._macro_path or Path("macro.lua"))
+
+    def _macro_info_table(self, lua) -> Any:
+        """opensak.macro_info(): the running macro's header as a Lua table
+        (#1351). Inside opensak.run_macro() it is the called macro's."""
+        info = self._macro_info()
+        return lua.table_from({
+            "name": info.name,
+            "author": info.author,
+            "version": info.version,
+            "requires_api": info.requires_api,
+            "description": info.description,
+            "headless": info.runs_headless,
+            "permissions": lua.table_from(info.permissions + info.unknown_permissions),
+            "network": lua.table_from(info.network),
+            "file": str(self._macro_path) if self._macro_path is not None else None,
+        })
 
     def _show_declarations(self) -> None:
         """Before a macro file first runs with a Permissions or Network
@@ -2178,6 +2474,7 @@ class MacroRuntime:
                 Path(get_engine().url.database or ""),
                 companion_owner=self._companion_owner,
                 companion_owner_name=self._companion_owner_name,
+                tick=self._sql_tick,
             )
             # Attached again after opensak.switch_database().
             active = self._active_db_path()
@@ -2211,6 +2508,7 @@ class MacroRuntime:
     def _attach(self, name=None, schema=None) -> str:
         func = "opensak.attach"
         db = self._require_database(name, func)
+        self._lock_database(db)
         if schema is None:
             schema = default_schema_name(db.name)
         elif not isinstance(schema, str):
@@ -2549,9 +2847,20 @@ class MacroRuntime:
     def _sql(self, db: Optional[DatabaseInfo] = None) -> ReadOnlyDatabase:
         if db is not None:
             if db.path not in self._other_sql:
-                self._other_sql[db.path] = ReadOnlyDatabase(db.path)
+                self._other_sql[db.path] = ReadOnlyDatabase(db.path, tick=self._sql_tick)
             return self._other_sql[db.path]
         return self._writable_db().reader()
+
+    def _sql_tick(self) -> bool:
+        """Called while an SQL statement of the macro runs (sql.Tick,
+        #1398). The macro runs on the GUI thread, so a long statement would
+        freeze the windows: this keeps them alive at most every
+        KEEP_ALIVE_INTERVAL_S (_keep_windows_alive). True once the run is
+        cancelled, which stops the statement; _wrap() then ends the run."""
+        if self._cancelled.is_set():
+            return True
+        self._keep_windows_alive(KEEP_ALIVE_INTERVAL_S)
+        return False
 
     def _query(self, lua, query=None, params=None, options=None):
         query, params = _sql_args("opensak.sql", query, params)
@@ -2740,6 +3049,14 @@ class MacroRuntime:
     def _find_database(name: str) -> Optional[DatabaseInfo]:
         return next((db for db in get_db_manager().databases if db.name == name), None)
 
+    def _lock_database(self, db: DatabaseInfo) -> None:
+        """Before using a database other than the active one: `opensak run`
+        (#1203) holds its lock, as it does the active one's. Without a host
+        function for it (the GUI) nothing happens."""
+        lock = getattr(self._host, "lock_database", None)
+        if lock is not None and db.path != get_db_manager().active_path:
+            lock(db)
+
     def _require_database(self, name: Any, func: str) -> DatabaseInfo:
         db = self._find_database(_db_name(name, func))
         if db is None:
@@ -2864,6 +3181,7 @@ class MacroRuntime:
             raise MacroError(f"{func}: {db.name!r} is the active database")
         if not db.exists:
             raise MacroError(f"{func}: the file of database {db.name!r} is missing: {db.path}")
+        self._lock_database(db)
         if options is not None and not hasattr(options, "items"):
             raise MacroError(f'{func}: options must be a table, e.g. {{ if_exists = "skip" }}')
         opts = dict(options.items()) if options is not None else {}
@@ -2905,6 +3223,12 @@ class MacroRuntime:
         quiet = bool(opts.pop("quiet", False))
         settings = service.GsakImportOptions(**opts)
         self._require_write(func)
+        # The targets it names; one named after a GSAK database found in the
+        # source is only known to the importer.
+        for name in {settings.target, *settings.targets.values(), *(settings.databases or [])}:
+            target = self._find_database(name) if name else None
+            if target is not None:
+                self._lock_database(target)
 
         # %APPDATA%\gsak, $HOME/... — as the folder permissions expand them.
         path = expand_path(source.strip())
@@ -3002,6 +3326,7 @@ class MacroRuntime:
         if not db.exists:
             raise MacroError(f"{func}: the file of database {db.name!r} is missing: {db.path}")
         self._require_write(func)
+        self._lock_database(db)
 
         # The files to import, each once. Files and folders of a setting
         # that were moved or deleted since are left out, as in the dialog,
@@ -3313,9 +3638,9 @@ class MacroRuntime:
             file = (self._base_dir or macros_dir()) / file
         # Refused before the user is asked to approve the folder.
         try:
-            reason = write_denied_reason(resolve_path(file), WRITE_TEXT_SUFFIXES)
-        except (OSError, RuntimeError) as exc:
-            raise MacroError(f"cannot resolve {file}: {exc}") from None
+            reason = write_denied_reason(resolve_macro_path(file, "write"), WRITE_TEXT_SUFFIXES)
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
         if reason is not None:
             raise MacroError(f"{func}: macros may not write {file} — {reason}")
         target = self._check_access(file, write=True)
@@ -3351,9 +3676,9 @@ class MacroRuntime:
         if not file.is_absolute():
             file = (self._base_dir or macros_dir()) / file
         try:
-            target = resolve_path(file)
-        except (OSError, RuntimeError) as exc:
-            raise MacroError(f"cannot resolve {file}: {exc}") from None
+            target = resolve_macro_path(file, "open")
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
         # A ":" would name an NTFS alternate data stream ("a.html:x.bat").
         if ":" in target.name or target.suffix.lower() not in OPEN_SUFFIXES:
             raise MacroError(f"{func}: only these file types can be opened: "
@@ -3412,20 +3737,8 @@ class MacroRuntime:
         if caption is not None:
             handle = self._ui("progress", func)(caption, 100)
             self._progress_windows.append(handle)
-
-        def progress(done: int, total: Optional[int]) -> None:
-            self._check_cancelled()
-            if handle is None:
-                return
-            percent = done * 100 // total if total else None
-            if not handle.update(percent, f"{done // 1024} KB"):
-                raise MacroError(f"{func}: cancelled by the user: {target.url}")
-
         try:
-            response = net_access.fetch(
-                target.url, lambda t, local: self._require_host(func, t, local),
-                timeout=timeout, max_bytes=max_bytes, progress=progress,
-            )
+            response = self._fetch_waiting(func, target, timeout, max_bytes, handle)
         except net_access.NetError as exc:
             raise MacroError(f"{func}: {exc}") from None
         finally:
@@ -3439,6 +3752,77 @@ class MacroRuntime:
             "url": response.url,
         })
         return (response.body if binary else response.text()), info
+
+    def _fetch_waiting(
+        self, func: str, target: net_access.Target, timeout: float, max_bytes: int,
+        handle: Optional["ProgressHandle"],
+    ) -> net_access.Response:
+        """net_access.fetch() in a worker thread (#1391). The macro runs on
+        the GUI thread, which meanwhile keeps the windows alive: it updates
+        the progress window *handle* (or, without one, lets the host keep
+        its windows painted), asks the user the web site questions the
+        request raises, and on Cancel stops waiting at once. A request left
+        behind ends by itself, at the latest after *timeout*."""
+        calls: queue.Queue[Optional[_Call]] = queue.Queue()
+        abandoned = threading.Event()   # the macro stopped waiting
+        finished = threading.Event()
+        read: list[tuple[int, Optional[int]]] = []    # (bytes read, in all)
+        outcome: list[Any] = []                       # response or exception
+
+        def approve(t: net_access.Target, local: bool) -> None:
+            # The question and the runtime's state belong to the GUI thread.
+            call = _Call(lambda: self._require_host(func, t, local))
+            calls.put(call)
+            while not call.done.wait(_WAIT_STEP_S):
+                if abandoned.is_set():
+                    raise net_access.NetError("no longer waited for")
+            call.result()
+
+        def progress(done: int, total: Optional[int]) -> None:
+            if abandoned.is_set():
+                raise net_access.NetError("no longer waited for")
+            read.append((done, total))
+
+        def work() -> None:
+            try:
+                outcome.append(net_access.fetch(
+                    target.url, approve, timeout=timeout, max_bytes=max_bytes,
+                    progress=progress))
+            except BaseException as exc:            # handed to the GUI thread
+                outcome.append(exc)
+            finally:
+                finished.set()
+                calls.put(None)                     # wake the GUI thread
+
+        def show() -> None:
+            if handle is None:
+                return
+            done, total = read[-1] if read else (0, None)
+            percent = done * 100 // total if total else None
+            if not handle.update(percent, f"{done // 1024} KB" if read else ""):
+                raise MacroError(f"{func}: cancelled by the user: {target.url}")
+
+        keep_alive = getattr(self._host, "keep_alive", None) if handle is None else None
+        threading.Thread(target=work, name=func, daemon=True).start()
+        try:
+            while not finished.is_set():
+                try:
+                    call = calls.get(timeout=_WAIT_STEP_S)
+                except queue.Empty:
+                    call = None
+                if call is not None:
+                    call.run()
+                self._check_cancelled()
+                show()
+                if keep_alive is not None:
+                    keep_alive()
+        finally:
+            abandoned.set()
+        show()
+        [result] = outcome
+        if isinstance(result, BaseException):
+            raise result
+        return result
 
     @staticmethod
     def _number_option(func: str, opts: dict, key: str, default: float,
@@ -3457,8 +3841,8 @@ class MacroRuntime:
         if last is None:
             return
         wait = net_access.MIN_INTERVAL_S - (time.monotonic() - last)
-        if wait > 0 and self._cancelled.wait(wait):
-            raise MacroError("macro cancelled")
+        if wait > 0:
+            self._wait(wait)
 
     def _host_list(self) -> list[net_access.HostPermission]:
         """The web sites the running macro may contact: those allowed this
@@ -3971,9 +4355,9 @@ class MacroRuntime:
         if not path.is_absolute():
             path = (self._base_dir or macros_dir()) / path
         try:
-            resolved = resolve_path(path)
-        except (OSError, RuntimeError) as exc:
-            raise MacroError(f"cannot resolve {path}: {exc}") from None
+            resolved = resolve_macro_path(path, "read")
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
         # Listing a folder reads its entries: the permission (or the user's
         # approval) is for the folder itself, as for a file in it.
         self._check_access(resolved / "_", write=False)
@@ -4028,9 +4412,9 @@ class MacroRuntime:
         safe_write() and friends. A file type or location that is never
         allowed is refused before the user is asked."""
         try:
-            reason = write_denied_reason(resolve_path(file), suffixes)
-        except (OSError, RuntimeError) as exc:
-            raise MacroError(f"cannot resolve {file}: {exc}") from None
+            reason = write_denied_reason(resolve_macro_path(file, kind), suffixes)
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
         if reason is not None:
             raise MacroError(f"{func}: macros may not {kind} {file} — {reason}")
         target = self._check_access(file, write=True)
@@ -4299,12 +4683,14 @@ class MacroRuntime:
         # Relative paths in the called macro are its own folder's, and its
         # per-macro state is its own file's.
         previous = (self._base_dir, self._macro_path, self._macro_source,
-                    self._macro_hash, self._edited_from, self._editing)
+                    self._macro_hash, self._edited_from, self._editing, self._shift)
         caller_dbs = self._macro_db_path, dict(self._attachments)
         self._base_dir, self._macro_path = file.parent, file
         # Its own code: only the file as read now counts for its approval.
         self._macro_source, self._macro_hash = source, source_hash(source)
         self._edited_from, self._editing = frozenset(), False
+        # Started by a macro, not by the user: it runs with its saved settings.
+        self._shift = False
         self._macro_depth += 1
         try:
             self._show_declarations()
@@ -4319,7 +4705,7 @@ class MacroRuntime:
     def _end_called_macro(self, previous, caller_dbs, failed: bool) -> None:
         self._macro_depth -= 1
         (self._base_dir, self._macro_path, self._macro_source,
-         self._macro_hash, self._edited_from, self._editing) = previous
+         self._macro_hash, self._edited_from, self._editing, self._shift) = previous
         # The called macro may have switched `macro` to its own file, and
         # attached or detached databases.
         caller_db, caller_attachments = caller_dbs
@@ -4345,10 +4731,49 @@ class MacroRuntime:
         assert self._stop is not None
         self._stop("opensak.exit")
 
-    def _lua_log(self, *args) -> None:
-        text = "\t".join(helpers.lua_tostring(a) for a in args)
+    def _lua_log(self, describe, *args) -> None:
+        # A table is written out (#1275): its address alone tells nothing.
+        text = "\t".join(inspect_text.inspect(a, describe) if _is_lua_table(a)
+                         else helpers.lua_tostring(a) for a in args)
         logger.info("macro: %s", text)
         self._log(text)
+
+    def _log_vars(self, describe, frame=None, options=None) -> Optional[str]:
+        """opensak.log_vars() (#1276): *frame* is what the sandbox's
+        variables() found at the calling line, nil if that is not macro
+        code. One `name = value` line per variable goes to the log. Returns
+        the error message, if any, for _LOG_VARS_LUA to raise."""
+        func = "opensak.log_vars"
+        try:
+            # First: a library function passes its own arguments as options.
+            if frame is None:
+                raise MacroError(
+                    f"{func} must be called from the macro's own code, not "
+                    "passed to pcall(), coroutine.wrap() or another function")
+            opts = self._options(func, LOG_VARS_OPTIONS, options)
+            depth = int(self._number_option(func, opts, "depth", LOG_VARS_DEPTH,
+                                            1, macro_settings.MAX_DEPTH))
+            globals_ = opts.get("globals", False)
+            if not isinstance(globals_, bool):
+                raise MacroError(f"{func}: globals must be true or false, "
+                                 f"got {helpers.lua_tostring(globals_)}")
+        except MacroError as exc:
+            return str(exc)
+        text = "\n".join(_variable_lines(frame, describe, depth, globals_))
+        logger.info("macro: %s", text)
+        self._log(text)
+        return None
+
+    def _inspect(self, lua, describe, value=None, options=None) -> str:
+        func = "opensak.inspect"
+        opts = self._options(func, INSPECT_OPTIONS, options)
+        depth = int(self._number_option(func, opts, "depth", inspect_text.DEFAULT_DEPTH,
+                                        1, macro_settings.MAX_DEPTH))
+        indent = int(self._number_option(func, opts, "indent", inspect_text.DEFAULT_INDENT,
+                                         0, 8))
+        text = inspect_text.inspect(value, describe, depth=depth, indent=indent)
+        json_codec.check_memory(lua, json_codec.string_cost(text), func)
+        return text
 
     def _sleep(self, ms=None) -> None:
         value = _number(ms)
@@ -4360,8 +4785,39 @@ class MacroRuntime:
                 f"opensak.sleep: a macro may sleep at most {SLEEP_BUDGET_S:g} s in total"
             )
         self._slept += seconds
-        if self._cancelled.wait(seconds):
-            raise MacroError("macro cancelled")
+        self._wait(seconds)
+
+    def _wait(self, seconds: float) -> None:
+        """Wait *seconds* on the GUI thread, which runs the macro (#1398),
+        in steps of _WAIT_STEP_S, keeping the windows alive in between
+        (_keep_windows_alive). A cancelled macro stops at once."""
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            if self._cancelled.wait(min(left, _WAIT_STEP_S)):
+                raise MacroError("macro cancelled")
+            self._keep_windows_alive()
+
+    def _keep_windows_alive(self, every: float = 0.0) -> None:
+        """Let the windows paint while the macro, which runs on the GUI
+        thread, waits or works (#1398): repaint the macro's open progress
+        window (its Cancel stays clickable; the macro sees it at its next
+        p:update), otherwise let the host keep its windows painted
+        (keep_alive). With *every*, at most once in that many seconds. A
+        failing repaint is only logged: it must never end the macro, or
+        reach its pcall."""
+        if every and time.monotonic() - self._kept_alive < every:
+            return
+        try:
+            if self._progress_windows:
+                self._progress_windows[-1].update(None, "")
+            else:
+                keep_alive = getattr(self._host, "keep_alive", None)
+                if keep_alive is not None:
+                    keep_alive()
+        except Exception:
+            logger.exception("keeping the windows alive failed")
+        # Measured after the repaint, which itself may take a while.
+        self._kept_alive = time.monotonic()
 
     # -- opensak.coords --------------------------------------------------------
 
@@ -4385,13 +4841,29 @@ class MacroRuntime:
         return helpers.format_coordinate(*point, rest[0] if rest else None)
 
     @staticmethod
+    def _geo_method(func: str, value: Any) -> bool:
+        """The optional method of the coords functions: True for
+        "vincenty", False for "haversine" (the default)."""
+        if value is None or value == "haversine":
+            return False
+        if value == "vincenty":
+            return True
+        raise MacroError(f'{func}: method must be "haversine" or "vincenty", got {value!r}')
+
+    @staticmethod
     def _coords_distance(*args) -> float:
-        (a, b), _ = take_points(args, 2, "opensak.coords.distance")
+        func = "opensak.coords.distance"
+        (a, b), rest = take_points(args, 2, func)
+        if MacroRuntime._geo_method(func, rest[0] if rest else None):
+            return geodesy.vincenty_inverse(*a, *b)[0]
         return geodesy.distance_km(*a, *b)
 
     @staticmethod
     def _coords_bearing(*args) -> float:
-        (a, b), _ = take_points(args, 2, "opensak.coords.bearing")
+        func = "opensak.coords.bearing"
+        (a, b), rest = take_points(args, 2, func)
+        if MacroRuntime._geo_method(func, rest[0] if rest else None):
+            return geodesy.vincenty_inverse(*a, *b)[1]
         return geodesy.bearing(*a, *b)
 
     @staticmethod
@@ -4401,6 +4873,8 @@ class MacroRuntime:
         brng, km = (_number(v) for v in (rest + [None, None])[:2])
         if brng is None or km is None:
             raise MacroError(f"{func} expects a point, a bearing in degrees and a distance in km")
+        if MacroRuntime._geo_method(func, rest[2] if len(rest) > 2 else None):
+            return geodesy.vincenty_direct(*point, brng, km)
         return geodesy.project(*point, brng, km)
 
     @staticmethod
@@ -4474,7 +4948,10 @@ class MacroRuntime:
                 f"export setting {name!r} has no folder — choose one in the "
                 "export dialog and save the setting again, or pass a folder"
             )
-        caches = select_for_export(self._host.filtered_caches(), settings.max_records)
+        caches = select_for_export(
+            self._host.filtered_caches(), settings.max_records, settings.max_counts,
+            settings.fmt, settings.content(),
+        )
         if not caches:
             return None
         file_name = expand_file_name(
@@ -4498,11 +4975,14 @@ class MacroRuntime:
                 if not self._host.confirm(tr("file_export_overwrite_msg", path=str(target))):
                     return None
         try:
-            count = write_export_file(
-                caches, target, settings.fmt,
-                use_corrected=settings.use_corrected_coords,
-                save=self._safe_saver(target),
-            )
+            with self._export_progress("opensak.export_file", target) as progress:
+                count = write_export_file(
+                    caches, target, settings.fmt,
+                    use_corrected=settings.use_corrected_coords,
+                    progress_cb=progress,
+                    save=self._safe_saver(target),
+                    content=settings.content(),
+                )
         except FolderAccessDenied as exc:
             raise MacroError(str(exc)) from None
         except OSError as exc:
@@ -4553,7 +5033,23 @@ class MacroRuntime:
             )
         rename = self._lua_function(func, "rename", opts.get("rename"))
         describe = self._lua_function(func, "description", opts.get("description"))
+        # #454: first_log is a special-tag template, or a function(c)
+        # returning the log text (nil: no extra-info log for that cache).
+        first_log = opts.get("first_log")
+        first_log_fn = None
+        if first_log is not None and not isinstance(first_log, str):
+            first_log_fn = self._lua_function(func, "first_log", first_log)
+            opts["first_log"] = ""
         attributes, child_waypoints = self._export_pois(func, opts.get("pois"))
+        max_counts, content = self._export_content(
+            func, opts, gsak_fields=target != "device",
+        )
+        if not child_waypoints:
+            # pois.child_waypoints = false: no children, also in the count;
+            # that includes the Final Location of corrected_final_wp.
+            import dataclasses
+            content = dataclasses.replace(content, children="none", children_only=False,
+                                          corrected_final_wp=False)
         if target == "device":
             folder = self._garmin_folder(func, opts.get("device"), fmt)
         else:
@@ -4563,7 +5059,9 @@ class MacroRuntime:
             if not folder.is_absolute():
                 folder = (self._base_dir or macros_dir()) / folder
 
-        caches = select_for_export(self._host.filtered_caches(), int(max_records))
+        caches = select_for_export(
+            self._host.filtered_caches(), int(max_records), max_counts, fmt, content,
+        )
         if not caches:
             return None
         file_name = expand_file_name(
@@ -4583,18 +5081,72 @@ class MacroRuntime:
 
                 if not self._host.confirm(tr("file_export_overwrite_msg", path=str(output))):
                     return None
-        text = self._export_text(lua, func, caches, rename, describe)
         try:
-            count = write_export_file(
-                caches, output, fmt, use_corrected=corrected, text=text,
-                attributes=attributes, child_waypoints=child_waypoints,
-                save=self._safe_saver(output),
-            )
+            with self._export_progress(func, output) as progress:
+                text = self._export_text(lua, func, caches, rename, describe, first_log_fn,
+                                         progress)
+                count = write_export_file(
+                    caches, output, fmt, use_corrected=corrected, text=text,
+                    attributes=attributes, child_waypoints=child_waypoints,
+                    progress_cb=progress,
+                    save=self._safe_saver(output), content=content,
+                )
         except FolderAccessDenied as exc:
             raise MacroError(str(exc)) from None
         except OSError as exc:
             raise MacroError(f"cannot write {output}: {exc}") from None
         return str(output), count
+
+    @contextmanager
+    def _export_progress(self, func: str, output: Path) -> Iterator[Callable[[int, int], None]]:
+        """A progress window for an export into *output* (#1398), and the
+        progress_cb(done, total) for write_export_file(). The macro runs on
+        the GUI thread, so without it a large export froze the windows. The
+        callback updates the window at most every _EXPORT_PROGRESS_S and
+        raises Cancelled once the user presses Cancel or the macro is
+        cancelled; the run then ends with "<func>: cancelled by the user"
+        or, through the sandbox's stop(), "macro cancelled". The export
+        writes into a temporary file (safe_write_stream), so a cancelled
+        export leaves no file behind and an older file at *output* as it
+        was. Without a user interface (a headless run) only the cancel is
+        checked."""
+        handle = None
+        if callable(getattr(self._host, "progress", None)):
+            from opensak.lang import tr
+
+            handle = self._host.progress(tr("file_export_dialog_title"), 100)
+            self._progress_windows.append(handle)
+        # When the window was last updated; None until the first update,
+        # which is always shown (time.monotonic() may start near 0).
+        shown: Optional[float] = None
+        by_user = False
+
+        def progress(done: int, total: int) -> None:
+            nonlocal shown, by_user
+            if self._cancelled.is_set():
+                raise Cancelled()
+            now = time.monotonic()
+            if handle is None or (
+                shown is not None and now - shown < _EXPORT_PROGRESS_S and done != total
+            ):
+                return
+            shown = now
+            # The file name only: a headless host prints every new text.
+            if not handle.update(done * 100 // total if total else None, output.name):
+                by_user = True
+                raise Cancelled()
+
+        try:
+            yield progress
+        except Cancelled:
+            if by_user:
+                raise MacroError(f"{func}: cancelled by the user: {output}") from None
+            self._check_cancelled()     # a stop that pcall cannot catch
+            raise MacroError("macro cancelled") from None
+        finally:
+            if handle is not None:
+                handle.close()
+                self._progress_windows.remove(handle)
 
     @staticmethod
     def _lua_function(func: str, key: str, value: Any) -> Optional[Any]:
@@ -4605,6 +5157,65 @@ class MacroRuntime:
         if lua_type(value) != "function":
             raise MacroError(f"{func}: {key} must be a function(c), got {value!r}")
         return value
+
+    @staticmethod
+    def _export_content(
+        func: str, opts: dict, gsak_fields: bool = True,
+    ) -> tuple[str, GpxContent]:
+        """The #775 keys of an export_gpx table → (max_counts, content).
+        *gsak_fields* is the default of the gsak_fields key: off for a
+        device, as in Send to GPS (#1169)."""
+        def _choice(key: str, choices: tuple, default: str) -> str:
+            value = opts.get(key, default)
+            if value not in choices:
+                raise MacroError(
+                    f"{func}: {key} must be one of {', '.join(choices)}, got {value!r}"
+                )
+            return value
+
+        def _flag(key: str, default: bool = False) -> bool:
+            value = opts.get(key, default)
+            if not isinstance(value, bool):
+                raise MacroError(f"{func}: {key} must be true or false, got {value!r}")
+            return value
+
+        def _count(key: str) -> int:
+            value = opts.get(key, 0)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or value < 0 or value != int(value):
+                raise MacroError(f"{func}: {key} must be a whole number >= 0, got {value!r}")
+            return int(value)
+
+        def _string(key: str) -> str:
+            value = opts.get(key, "")
+            if not isinstance(value, str):
+                raise MacroError(f"{func}: {key} must be a string, got {value!r}")
+            return value
+
+        max_logs = _count("max_logs")
+        version = opts.get("version", "1.0")
+        if isinstance(version, (int, float)) and not isinstance(version, bool):
+            version = f"{float(version):.1f}"   # Lua 1.1 → "1.1"
+        if version not in GPX_VERSIONS:
+            raise MacroError(
+                f"{func}: version must be one of {', '.join(GPX_VERSIONS)}, got {version!r}"
+            )
+        return _choice("max_counts", MAX_COUNTS_CHOICES, "caches"), GpxContent(
+            children=_choice("children", CHILDREN_CHOICES, "all"),
+            children_only=_flag("children_only"),
+            max_logs=max_logs,
+            my_logs_always=_flag("my_logs_always"),
+            user_note_log=_flag("user_note_log"),
+            version=version,
+            gsak_fields=_flag("gsak_fields", gsak_fields),
+            corrected_final_wp=_flag("corrected_final_wp"),
+            name_template=_string("name_template"),
+            name_max_chars=_count("name_max_chars"),
+            desc_template=_string("desc_template"),
+            desc_for_cache_name=_flag("desc_for_cache_name"),
+            remove_chars=_string("remove_chars"),
+            first_log=_string("first_log"),
+        )
 
     @staticmethod
     def _export_pois(func: str, value: Any) -> tuple[bool, bool]:
@@ -4627,18 +5238,26 @@ class MacroRuntime:
             result.append(on)
         return result[0], result[1]
 
-    def _export_text(self, lua, func: str, caches: list, rename, describe) -> ExportText:
-        """Call the macro's rename / description functions once per cache,
-        with the cache table (see Cache fields)."""
-        if rename is None and describe is None:
+    def _export_text(self, lua, func: str, caches: list, rename, describe,
+                     first_log=None,
+                     progress: Optional[Callable[[int, int], None]] = None) -> ExportText:
+        """Call the macro's rename / description / first_log functions once
+        per cache, with the cache table (see Cache fields). *progress* (see
+        _export_progress) is called before each cache, with no total: the
+        bar fills while the file is written."""
+        if rename is None and describe is None and first_log is None:
             return ExportText()
         names: dict[str, str] = {}
         descriptions: dict[str, str] = {}
+        first_logs: dict[str, str] = {}
         codes = [c.gc_code for c in caches]
         for record in iter_records(get_session, codes, resolve_fields(None), self._db_file(None)):
+            if progress is not None:
+                progress(0, 0)
             table = lua.table_from(record, recursive=True)
             for fn, key, result in ((rename, "rename", names),
-                                    (describe, "description", descriptions)):
+                                    (describe, "description", descriptions),
+                                    (first_log, "first_log", first_logs)):
                 if fn is None:
                     continue
                 value = fn(table)
@@ -4650,7 +5269,7 @@ class MacroRuntime:
                         f"default), got {value!r} for {record['code']}"
                     )
                 result[record["code"]] = str(value)
-        return ExportText(names, descriptions)
+        return ExportText(names, descriptions, first_logs)
 
     def _garmin_folder(self, func: str, device: Any, fmt: str) -> Path:
         """The GPX or GGZ folder of the connected Garmin device (the one
@@ -4738,6 +5357,37 @@ class MacroRuntime:
             return None
         return str(self._pick_folder(chosen, func))
 
+    def _set_clipboard(self, text=None) -> None:
+        func = "opensak.set_clipboard"
+        if isinstance(text, (int, float)) and not isinstance(text, bool):
+            text = macro_forms.format_number(text)
+        elif isinstance(text, bytes):       # e.g. opensak.get_url{ binary = true }
+            text = text.decode("utf-8", "replace")
+        if not isinstance(text, str):
+            raise MacroError(f"{func}: text must be a string, got {_lua_kind(text) or repr(text)}")
+        if len(text) > MAX_CLIPBOARD_TEXT:
+            raise MacroError(f"{func}: text is longer than {MAX_CLIPBOARD_TEXT:,} characters")
+        self._ui("set_clipboard", func)(text)
+
+    def _get_clipboard(self, lua) -> str:
+        func = "opensak.get_clipboard"
+        read = self._ui("get_clipboard", func)
+        # The clipboard may hold anything the user copied, passwords too, and
+        # a macro with web access could send it on: put to the user once per
+        # macro file and run.
+        if self._macro_path not in self._clipboard_readers:
+            if not self._host.confirm(
+                    "The macro wants to read the text on the clipboard, which may be "
+                    "private (e.g. a password you copied).\n\nAllow it for this run?"):
+                raise MacroError(f"{func}: the user did not allow reading the clipboard")
+            self._clipboard_readers.add(self._macro_path)
+        text = read()
+        if len(text) > MAX_CLIPBOARD_TEXT:
+            raise MacroError(f"{func}: the clipboard holds more than "
+                             f"{MAX_CLIPBOARD_TEXT:,} characters")
+        json_codec.check_memory(lua, json_codec.string_cost(text), func)
+        return text
+
     def _form(self, lua, spec=None):
         func = "opensak.form"
         show = self._ui("show_form", func)
@@ -4758,6 +5408,7 @@ class MacroRuntime:
             stored = self._load_form_memory(memory).get(key)
             if isinstance(stored, dict):
                 restored = macro_forms.apply_remembered(form, stored, func)
+                form.remembered = {f.id for f in restored if f.id}
 
         session = _FormSession(self, lua, form, restored)
         result = show(form, session.dispatch)
@@ -4908,6 +5559,27 @@ class MacroRuntime:
         data = macro_settings.to_json(value, describe, func)
         macro_settings.save_settings(self._settings_file(func), data, func)
 
+    def _json_encode(self, lua, describe, value=None, options=None) -> str:
+        func = "opensak.json.encode"
+        if value is None:
+            raise MacroError(f"{func} expects a value, got nil")
+        opts = self._options(func, JSON_ENCODE_OPTIONS, options)
+        empty = opts.get("empty", "array")
+        if empty not in ("array", "object"):
+            raise MacroError(f'{func}: empty must be "array" or "object"')
+        indent = int(self._number_option(func, opts, "indent", 0, 0, 8))
+        return json_codec.encode(
+            lua, macro_settings.to_json(value, describe, func, "encode"), func,
+            null=opts.get("null", json_codec.NO_NULL), empty_object=empty == "object",
+            indent=indent,
+        )
+
+    def _json_decode(self, lua, text=None, options=None) -> Any:
+        func = "opensak.json.decode"
+        opts = self._options(func, JSON_DECODE_OPTIONS, options)
+        return json_codec.to_lua(lua, json_codec.decode(text, func), func,
+                                 null=opts.get("null", json_codec.NO_NULL))
+
     def _settings_clear(self) -> None:
         func = "opensak.settings.clear"
         macro_settings.clear_settings(self._settings_file(func), func)
@@ -4979,6 +5651,7 @@ class MacroRuntime:
     def run(
         self, source: str, chunk_name: str = "macro", base_dir: Optional[Path] = None,
         macro_path: Optional[Path] = None, edited_from: Iterable[str] = (),
+        shift: bool = False,
     ) -> int:
         """Execute *source* and return its exit code: the one passed to
         opensak.exit(), 0 otherwise. Raises MacroError on any failure, and
@@ -4991,18 +5664,22 @@ class MacroRuntime:
         *edited_from*: from OpenSAK's macro editor, the hashes
         (db_access.source_hash) of the versions of *source* it loaded,
         saved or ran, so an approval of those still counts.
+        *shift*: Shift was held when the user started the macro, which
+        opensak.shift_key() reports (#1038).
         """
         if not _RUN_LOCK.acquire(blocking=False):
             raise MacroBusy("another macro is still running")
         try:
             with _c_locale():
-                return self._run(source, chunk_name, base_dir, macro_path, edited_from)
+                return self._run(source, chunk_name, base_dir, macro_path, edited_from,
+                                 shift)
         finally:
             _RUN_LOCK.release()
 
     def _run(
         self, source: str, chunk_name: str, base_dir: Optional[Path],
         macro_path: Optional[Path] = None, edited_from: Iterable[str] = (),
+        shift: bool = False,
     ) -> int:
         self._base_dir = base_dir
         self._macro_path = macro_path
@@ -5034,11 +5711,13 @@ class MacroRuntime:
         self._picked = set()
         self._written = set()
         self._opened = 0
+        self._clipboard_readers = set()
         self._cancelled.clear()
         self._exit_code = None
         self._slept = 0.0
         self._polygons = {}
         self._macro_depth = 0
+        self._shift = shift
         self._warned = set()
         self._removed = None
         try:
@@ -5057,8 +5736,8 @@ class MacroRuntime:
             # script only gets the plain functions in the opensak table.
             attribute_filter=self._deny_attribute,
         )
-        self._stop, self._where, self._line, make_loader = lua.execute(
-            _SANDBOX_SETUP, self._instruction_limit
+        self._stop, self._where, self._line, make_loader, self._variables = lua.execute(
+            _SANDBOX_SETUP, self._instruction_limit, self._tick, TICK_HOOKS
         )
 
         g = lua.globals()
@@ -5077,6 +5756,9 @@ class MacroRuntime:
             for ns in namespaces:
                 table = table.setdefault(ns, {})
             bound = func.bind(self, lua)
+            if func.value:
+                table[name] = bound
+                continue
             # A Lua function (opensak.transaction) must not be called through
             # Python: errors passing through lose their value.
             if lua_type(bound) == "function":
@@ -5090,7 +5772,7 @@ class MacroRuntime:
                 table[name] = self._api_function(bound)
         g.opensak = lua.table_from(api, recursive=True)
         self._install_removed(lua, g.opensak)
-        self._load_macro = make_loader()
+        self._load_macro = make_loader(f"={chunk_name}")
 
         try:
             self._show_declarations()
@@ -5119,7 +5801,7 @@ class MacroRuntime:
             # attribute_filter) propagates as itself, not as a LuaError.
             raise MacroError(f"{type(exc).__name__}: {exc}") from exc
         finally:
-            self._stop = self._where = self._line = None
+            self._stop = self._where = self._line = self._variables = None
             if self._boundaries is not None:
                 self._boundaries[0].close()
                 self._boundaries = None
@@ -5134,6 +5816,19 @@ class MacroRuntime:
             self._load_macro = None
             self._close_progress_windows()
             self._host.end_macro()
+
+    def _tick(self) -> Optional[str]:
+        """Called by the instruction-count hook while Lua code runs (#1398).
+        The macro runs on the GUI thread, so a long Lua loop would freeze
+        the windows: this keeps them alive at most every
+        KEEP_ALIVE_INTERVAL_S (_keep_windows_alive). Returns "macro
+        cancelled" once the run is cancelled, which the hook turns into a
+        stop that pcall cannot catch. Work inside a single C call is not
+        covered: the hook does not run during it."""
+        if self._cancelled.is_set():
+            return "macro cancelled"
+        self._keep_windows_alive(KEEP_ALIVE_INTERVAL_S)
+        return None
 
     def _api_function(self, func: Callable) -> Any:
         """*func* as a function for Lua: MacroError becomes a Lua error
@@ -5248,6 +5943,11 @@ class MacroRuntime:
                 self._check_cancelled()
                 return result
             except MacroError as exc:
+                if self._cancelled.is_set() and self._stop is not None:
+                    # Cancelled during the call, e.g. an SQL statement the
+                    # cancel stopped (#1398): end the run, so that pcall
+                    # cannot catch it.
+                    self._stop("macro cancelled")
                 message = str(exc)
                 if self._where is not None and not self._cancelled.is_set():
                     where = self._where()
@@ -5454,7 +6154,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 4
+API_VERSION = 5
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
@@ -5463,7 +6163,7 @@ API_VERSION = 4
 # is too (api_baseline.removal_allowed()). Add the API version when a stable
 # release ships it, and update the baseline then:
 #   python scripts/update_macro_api_baseline.py
-API_STABLE: dict[int, str] = {4: "1.22.0"}
+API_STABLE: dict[int, str] = {4: "1.22.0", 5: "1.23.0"}
 
 
 @dataclass(frozen=True)
@@ -5510,8 +6210,11 @@ class ApiFunction:
     # Only registered with the companion-db feature flag (opensak.companion)
     companion: bool = False
     # Contacts web sites: only registered with the lua-macro-net feature
-    # flag (beta builds), see utils/flags.py.
+    # flag (on in every build since v1.23.0), see utils/flags.py.
     net: bool = False
+    # Not a function: *bind* gives the value of opensak.<name> (opensak.args)
+    # and *returns* its type and description.
+    value: bool = False
     # (API version, what to use instead) once the function is deprecated;
     # it is removed no earlier than one stable release later (API_STABLE),
     # and then goes to REMOVED. Its first call in a run prints a warning.
@@ -5531,6 +6234,8 @@ class ApiFunction:
     @property
     def signatures(self) -> list[str]:
         """E.g. ["opensak.read_csv(path [, sep])"]."""
+        if self.value:
+            return [f"opensak.{self.name}"]
         result = []
         for params in (self.params, *self.overloads):
             text = ""
@@ -5560,6 +6265,10 @@ _TWO_POINT_STRINGS = (
 )
 _BEARING = Param("bearing", "number", "Direction in degrees, 0 = North, clockwise.")
 _DIST = Param("km", "number", "Distance in km.")
+_GEO_METHOD = Param("method", "string",
+                    '`"haversine"` (great circle, the default) or `"vincenty"` '
+                    "(WGS-84 ellipsoid, accurate to the millimetre).",
+                    optional=True)
 _POLYGON = Param("polygon", "string|table", "Polygon file path, or a table of points.")
 _TEXT = Param("text", "string", "The text.")
 _PATTERN = Param("pattern", "string", "Regular expression (Python syntax); a "
@@ -6316,7 +7025,8 @@ API: tuple[ApiFunction, ...] = (
                     "active database are recalculated and stored, so the "
                     "macro needs permission to change the database, and it "
                     "cannot be used inside opensak.transaction(). The "
-                    "centre stays when the macro ends.",
+                    "centre stays when the macro ends; in `opensak run` it "
+                    "lasts for that run only (see Macros without a window).",
         example='opensak.set_center("★ Home")\n'
                 'local c = opensak.cache("GC12345")\n'
                 'opensak.set_center(c.lat, c.lon, c.code)',
@@ -6505,11 +7215,18 @@ API: tuple[ApiFunction, ...] = (
                     "Locked caches can be changed too: the lock only protects "
                     "from imports. `custom` changes custom fields: a table "
                     "of field name → value (see Custom fields). "
+                    "`description` changes the listing description: a table "
+                    "like the one `opensak.description()` returns, where keys "
+                    "left out stay, `html` applies to both texts and `false` "
+                    "clears it all. An import replaces the description and "
+                    "`changed_date` unless the cache is locked. "
                     "Before a macro's first change, OpenSAK asks the user to "
                     "allow that macro (see Changing caches). To change many "
                     "caches, run the loop inside opensak.transaction(): much "
                     "faster, and undone completely on an error.",
         example='opensak.update("GC12345", { user_flag = true, user_data = { [2] = "solved" } })\n'
+                'opensak.update("GC12345", { description = { long = "<p>Solved</p>", html = true },\n'
+                '                            changed_date = "2026-10-31" })\n'
                 'for c in opensak.caches{ found = true, fields = {"color"} } do\n'
                 '    if not c.color then opensak.update(c.code, { color = "#00AA00" }) end\nend',
         since=3,
@@ -6517,7 +7234,8 @@ API: tuple[ApiFunction, ...] = (
         params=(_CODE, Param("fields", "opensak.CacheUpdate", "The fields to change.")),
         returns=("boolean", "false if the cache is not in the database."),
         write=True,
-        changed=((4, "`custom` changes custom fields"),),
+        changed=((4, "`custom` changes custom fields"),
+                 (5, "`description` and `changed_date` can be written"),),
     ),
     ApiFunction(
         name="macro_flag",
@@ -6557,7 +7275,8 @@ API: tuple[ApiFunction, ...] = (
         params=(Param("fields", "opensak.CacheInsert", "The new cache's fields."),),
         returns=("string", "The cache code as stored (upper case)."),
         write=True,
-        changed=((4, "`custom` sets custom fields"),),
+        changed=((4, "`custom` sets custom fields"),
+                 (5, "`description` and `changed_date` can be set"),),
     ),
     ApiFunction(
         name="delete",
@@ -7046,11 +7765,30 @@ API: tuple[ApiFunction, ...] = (
                     "the file name; MTP devices are not supported yet). "
                     "Nothing is written when no cache with coordinates is "
                     "shown, or when the file exists and `if_exists` says "
-                    "skip (or ask, and the user answers No).",
+                    "skip (or ask, and the user answers No). The content "
+                    "keys `children`, `children_only`, `max_logs`, "
+                    "`my_logs_always`, `user_note_log`, `version`, "
+                    "`gsak_fields` and `max_counts` are the options of the "
+                    "export dialog (GPX/GGZ), as are its special-tag "
+                    "templates `name_template`, `name_max_chars`, "
+                    "`desc_template`, `desc_for_cache_name`, `remove_chars` "
+                    "and `first_log` (GSAK's tags, e.g. \"%drop2%con1\"). "
+                    "`first_log` may also be a function(c) returning the "
+                    "text of the extra-info first log (nil: none). `rename` "
+                    "and `description` win over the templates. `gsak_fields` "
+                    "is off by default with `target = \"device\"`, as in "
+                    "Send to GPS. `corrected_final_wp = true` adds a Final "
+                    "Location waypoint at the corrected coordinates of each "
+                    "corrected cache, whatever `children` says (not with "
+                    "`pois.child_waypoints = false`), so an app that "
+                    "refreshes the cache online keeps the solution.",
         example='local path, n = opensak.export_gpx{\n'
                 '  path = opensak.temp_dir() .. "/{database}_{filter}.gpx",\n'
                 '  rename = function(c) return c.difficulty .. "/" .. c.terrain .. " " .. c.name end,\n'
-                '  pois = { child_waypoints = false },\n'
+                '  children = "flagged", max_logs = 2, user_note_log = true,\n'
+                '  name_template = "%drop2%con1", name_max_chars = 8,\n'
+                '  first_log = "Hint: %hint\\nFavorite Points: %FavPoints",\n'
+                '  max = 7000, max_counts = "waypoints",\n'
                 '}\n'
                 'if path then print(n .. " caches → " .. path) end',
         since=2,
@@ -7139,6 +7877,33 @@ API: tuple[ApiFunction, ...] = (
         bind=lambda rt, lua: rt._choose_folder,
         params=(Param("title", "string", "Dialog title.", optional=True),),
         returns=("string?", "Full path of the folder, or nil if cancelled."),
+    ),
+    ApiFunction(
+        name="set_clipboard",
+        description="Put text on the system clipboard, replacing what is "
+                    "there (GSAK's Clip), e.g. to paste a downloaded page "
+                    "into a regex tester. At most "
+                    f"{MAX_CLIPBOARD_TEXT:,} characters. Needs the user "
+                    "interface.",
+        example='opensak.set_clipboard("Copied by a macro")',
+        since=5,
+        bind=lambda rt, lua: rt._set_clipboard,
+        params=(Param("text", "string", "The text."),),
+    ),
+    ApiFunction(
+        name="get_clipboard",
+        description="The text on the system clipboard (GSAK's GetClipText), "
+                    "e.g. to try a macro on different texts by copying them. "
+                    "The clipboard may hold private text, so the user is "
+                    "asked first, once per run; if they say no, the macro "
+                    "stops with an error. A macro that reads it should "
+                    "declare `read-clipboard` in its `Permissions` header. "
+                    "Needs the user interface.",
+        example='local text = opensak.get_clipboard()\n'
+                'print(#text .. " bytes")',
+        since=5,
+        bind=lambda rt, lua: functools.partial(rt._get_clipboard, lua),
+        returns=("string", 'The text, "" if the clipboard holds no text.'),
     ),
     ApiFunction(
         name="message",
@@ -7332,6 +8097,22 @@ API: tuple[ApiFunction, ...] = (
         returns=("string", 'Version, e.g. "1.21.0-beta.3".'),
     ),
     ApiFunction(
+        name="macro_info",
+        description="The header of the running macro (see Macro header), so a "
+                    "macro can show its own name or version without repeating "
+                    "it in the code. The values are the text as written, e.g. "
+                    'version "1.10" stays "1.10"; a key the header does not '
+                    'set gives "", and `name` falls back to the file name. '
+                    "In a macro started with opensak.run_macro() it is that "
+                    "macro's header. From the editor it is the header of the "
+                    "code as it runs, saved or not.",
+        example='local info = opensak.macro_info()\n'
+                'print("This is version " .. info.version .. " of " .. info.name)',
+        since=5,
+        bind=lambda rt, lua: lambda: rt._macro_info_table(lua),
+        returns=("opensak.MacroInfo", "The header values."),
+    ),
+    ApiFunction(
         name="run_macro",
         description="Run another macro and wait until it has finished, e.g. to "
                     "chain several macros from one control macro. A relative "
@@ -7358,6 +8139,52 @@ API: tuple[ApiFunction, ...] = (
         returns=("any...", "What the macro returns."),
     ),
     ApiFunction(
+        name="is_headless",
+        description="Whether the macro runs without a window, under `opensak run`, "
+                    "so it can skip its dialogs. False in OpenSAK and with "
+                    "`opensak --run-macro`.",
+        example='local name = opensak.is_headless() and opensak.args.name\n'
+                '    or opensak.input("Name?")',
+        since=5,
+        bind=lambda rt, lua: lambda: rt._headless,
+        returns=("boolean", "True under `opensak run`."),
+    ),
+    ApiFunction(
+        name="args",
+        description="The `--arg key=value` pairs of `opensak run`, with the values "
+                    "as strings. Empty in OpenSAK and with `opensak --run-macro`. "
+                    "A table, not a function.",
+        example='local days = tonumber(opensak.args.days) or 30',
+        since=5,
+        bind=lambda rt, lua: lua.table_from(rt._macro_args),
+        returns=("table<string, string>", "The values by key."),
+        value=True,
+    ),
+    ApiFunction(
+        name="shift_key",
+        description="Whether Shift was held when the user started the macro "
+                    "(GSAK's `$_ShiftKey`), e.g. to show the macro's options "
+                    "only then and otherwise run unattended with the saved "
+                    "ones (`opensak.settings`). Read when the macro is "
+                    "started — with Run in the Macro manager, the macro's "
+                    "shortcut, or Run (F5 or Shift+F5) in the editor — so "
+                    "Shift can be let go at once. Always false in a macro "
+                    "started with `opensak.run_macro()`, `opensak --run-macro` "
+                    "or `opensak run`, and for a macro whose own "
+                    "shortcut includes Shift. See the example "
+                    "`quick_filter.lua`.",
+        example='local s = opensak.settings.load()\n'
+                'if opensak.shift_key() or s.name == nil then\n'
+                '  s.name = opensak.input("Your name", s.name or "")\n'
+                '  if not s.name then return end  -- cancelled\n'
+                '  opensak.settings.save(s)\n'
+                'end\n'
+                'print("Hello " .. s.name)',
+        since=5,
+        bind=lambda rt, lua: lambda: rt._shift,
+        returns=("boolean", "true if Shift was held."),
+    ),
+    ApiFunction(
         name="sleep",
         description=f"Pause the macro. One pause lasts at most {MAX_SLEEP_MS // 1000} s "
                     f"and all pauses of a run together at most {SLEEP_BUDGET_S:g} s; "
@@ -7371,11 +8198,73 @@ API: tuple[ApiFunction, ...] = (
         name="log",
         description="Write a message to OpenSAK's log file and the macro "
                     "output. Run with `opensak --run-macro`, it goes to "
-                    "stderr while print() goes to stdout.",
-        example='opensak.log("checked " .. opensak.count() .. " caches")',
+                    "stderr while print() goes to stdout. A table is written "
+                    "out with its contents, as `opensak.inspect()` does.",
+        example='opensak.log("checked " .. opensak.count() .. " caches")\n'
+                'opensak.log("cache:", opensak.cache("GC12345"))',
         since=3,
-        bind=lambda rt, lua: rt._lua_log,
+        bind=lambda rt, lua: functools.partial(rt._lua_log, _lua_describe(lua)),
         params=(Param("...", "any", "Values, joined with tabs like print()."),),
+    ),
+    ApiFunction(
+        name="inspect",
+        description="Any value as readable text, e.g. to see what a table "
+                    "holds while writing a macro: print() only shows a "
+                    "table's address. The list part comes first, then the "
+                    "other keys sorted, so the same table always gives the "
+                    "same text. Strings are quoted. A table nested deeper "
+                    "than `depth` shows as `{...}`, a table inside itself as "
+                    "`<cycle>`, a function as `<function>`; metatables are "
+                    "ignored. Short tables stay on one line. Text longer "
+                    f"than {inspect_text.MAX_INSPECT_TEXT:,} characters is cut "
+                    "off and ends with `... (truncated)`.",
+        example='print(opensak.inspect({ 10, 20, name = "Hut", tags = { "a", "b" } }))\n'
+                '-- { 10, 20, name = "Hut", tags = { "a", "b" } }\n'
+                'opensak.log(opensak.inspect(opensak.cache("GC12345"), { depth = 1 }))',
+        since=5,
+        bind=lambda rt, lua: functools.partial(rt._inspect, lua, _lua_describe(lua)),
+        params=(
+            Param("value", "any", "The value to show."),
+            Param("options", "{ depth?: integer, indent?: integer }",
+                  "`depth`: how many levels of nested tables to write out, "
+                  f"1 to {macro_settings.MAX_DEPTH} (default "
+                  f"{inspect_text.DEFAULT_DEPTH}). `indent`: 0 to 8 spaces per "
+                  f"level (default {inspect_text.DEFAULT_INDENT}); 0 writes "
+                  "everything on one line.", optional=True),
+        ),
+        returns=("string", "The text."),
+    ),
+    ApiFunction(
+        name="log_vars",
+        description="For debugging: write the variables in scope at this "
+                    "line to the log, one `name = value` line each, as "
+                    "`opensak.log()` does. The locals come first, in the "
+                    "order they were declared, then the arguments passed as "
+                    "`...`, then the upvalues (locals of an enclosing "
+                    "function that the code uses). With `globals = true` "
+                    "the globals the macro added or changed follow, sorted. "
+                    "Values are written as `opensak.inspect()` does, a table "
+                    "on one line. Call it from the macro's code: passed to "
+                    "`pcall()`, `coroutine.wrap()` or another library "
+                    "function, it raises an error.",
+        example='local name, tags = "Hut", { "a", "b" }\n'
+                'opensak.log_vars()\n'
+                '-- -- variables at macro:2\n'
+                '-- name = "Hut"\n'
+                '-- tags = { "a", "b" }\n'
+                'opensak.log_vars({ globals = true, depth = 1 })',
+        since=5,
+        bind=lambda rt, lua: lua.execute(
+            _LOG_VARS_LUA, rt._variables,
+            rt._wrap(functools.partial(rt._log_vars, _lua_describe(lua)))),
+        params=(
+            Param("options", "{ depth?: integer, globals?: boolean }",
+                  "`depth`: how many levels of nested tables to write out, "
+                  f"1 to {macro_settings.MAX_DEPTH} (default {LOG_VARS_DEPTH}); "
+                  "deeper ones show as `{...}`. `globals`: also write the "
+                  "globals the macro added or changed (default false).",
+                  optional=True),
+        ),
     ),
     ApiFunction(
         name="exit",
@@ -7455,14 +8344,17 @@ API: tuple[ApiFunction, ...] = (
     ),
     ApiFunction(
         name="coords.distance",
-        description="Great-circle distance between two points.",
+        description="Distance between two points: along the great circle, or "
+                    "on the WGS-84 ellipsoid with `\"vincenty\"`.",
         example='local km = opensak.coords.distance("N47 22.123 E008 32.456",\n'
-                '                                   "N47 23.000 E008 33.000")',
+                '                                   "N47 23.000 E008 33.000")\n'
+                'local exact = opensak.coords.distance(47.36872, 8.54093, 46.948, 7.4474, "vincenty")',
         since=2,
         bind=lambda rt, lua: rt._coords_distance,
-        params=_TWO_POINTS,
-        overloads=(_TWO_POINT_STRINGS,),
+        params=(*_TWO_POINTS, _GEO_METHOD),
+        overloads=((*_TWO_POINT_STRINGS, _GEO_METHOD),),
         returns=("number", "Distance in km."),
+        changed=((5, "added `method`"),),
     ),
     ApiFunction(
         name="coords.bearing",
@@ -7470,9 +8362,10 @@ API: tuple[ApiFunction, ...] = (
         example='local deg = opensak.coords.bearing(47.36872, 8.54093, 47.38333, 8.55)',
         since=2,
         bind=lambda rt, lua: rt._coords_bearing,
-        params=_TWO_POINTS,
-        overloads=(_TWO_POINT_STRINGS,),
+        params=(*_TWO_POINTS, _GEO_METHOD),
+        overloads=((*_TWO_POINT_STRINGS, _GEO_METHOD),),
         returns=("number", "Degrees, 0 = North, clockwise."),
+        changed=((5, "added `method`"),),
     ),
     ApiFunction(
         name="coords.project",
@@ -7482,9 +8375,10 @@ API: tuple[ApiFunction, ...] = (
                 "print(opensak.coords.format(lat, lon))",
         since=2,
         bind=lambda rt, lua: rt._coords_project,
-        params=(_LAT, _LON, _BEARING, _DIST),
-        overloads=((_COORDS, _BEARING, _DIST),),
+        params=(_LAT, _LON, _BEARING, _DIST, _GEO_METHOD),
+        overloads=((_COORDS, _BEARING, _DIST, _GEO_METHOD),),
         returns=("number, number", "Latitude and longitude of the projected point."),
+        changed=((5, "added `method`"),),
     ),
     ApiFunction(
         name="coords.midpoint",
@@ -7603,6 +8497,62 @@ API: tuple[ApiFunction, ...] = (
         bind=lambda rt, lua: helpers.re_escape,
         params=(_TEXT,),
         returns=("string", "The escaped text."),
+    ),
+
+    # -- opensak.json ---------------------------------------------------------
+    ApiFunction(
+        name="json.decode",
+        description="Turn JSON text into Lua values, e.g. what "
+                    "`opensak.get_url()` downloaded: an object becomes a table "
+                    "with string keys, an array a list starting at 1. Invalid "
+                    "JSON is an error. A Lua table cannot hold nil, so by "
+                    "default a null member is simply absent (it reads as nil) "
+                    "and a null array item leaves a gap, where `#` and "
+                    "`ipairs` are unreliable. With the option `null`, a "
+                    "string, number or boolean of your choice stands in for "
+                    "every null. At most "
+                    f"{json_codec.MAX_JSON_TEXT:,} characters.",
+        example='local q = opensak.json.decode(\'{"Name": "Hut", "MultiChoiceOptions": null}\')\n'
+                'print(q.Name)                -- Hut\n'
+                'print(q.MultiChoiceOptions)  -- nil\n'
+                'local a = opensak.json.decode("[1, null, 3]", { null = false })\n'
+                'print(#a, a[2])              -- 3   false',
+        since=5,
+        bind=lambda rt, lua: functools.partial(rt._json_decode, lua),
+        params=(
+            Param("text", "string", "The JSON text."),
+            Param("options", "{ null?: string|number|boolean }",
+                  "`null`: the value to use for every null.", optional=True),
+        ),
+        returns=("any", "The value; nil if the text is just null."),
+    ),
+    ApiFunction(
+        name="json.encode",
+        description="Turn a Lua value into JSON text. Strings, numbers, "
+                    "booleans and nested tables can be encoded, following the "
+                    "same rules as `opensak.settings.save()`: a table needs "
+                    "string keys, or 1, 2, 3, … for an array. Functions, "
+                    "cyclic tables and infinite numbers are refused. Object "
+                    "keys are sorted, so the same table always gives the same "
+                    "text. An empty table becomes `[]`, or `{}` with the "
+                    "option `empty = \"object\"`. Since a table cannot hold "
+                    "nil, write null with the option `null`: every value equal "
+                    "to it becomes null, also the one `opensak.json.decode()` "
+                    "put in. `indent`: spaces per level for readable text.",
+        example='print(opensak.json.encode({ name = "Hut", tags = {"a", "b"} }))\n'
+                '-- {"name":"Hut","tags":["a","b"]}\n'
+                'print(opensak.json.encode({ note = "<null>" }, { null = "<null>" }))\n'
+                '-- {"note":null}',
+        since=5,
+        bind=lambda rt, lua: functools.partial(rt._json_encode, lua, _lua_describe(lua)),
+        params=(
+            Param("value", "any", "The value to encode."),
+            Param("options",
+                  '{ null?: string|number|boolean, empty?: "array"|"object", indent?: integer }',
+                  "`null`: the value to write as null. `empty`: what an empty "
+                  "table becomes. `indent`: 0 to 8 spaces per level.", optional=True),
+        ),
+        returns=("string", "The JSON text."),
     ),
 
     # -- opensak.text ---------------------------------------------------------
@@ -8427,14 +9377,7 @@ API: tuple[ApiFunction, ...] = (
                 's.types = {"Traditional", "Multi"}\n'
                 'opensak.settings.save(s)',
         since=3,
-        bind=lambda rt, lua: functools.partial(
-            rt._settings_save,
-            # type() and a table's address, captured before the macro could
-            # replace them: lupa gives no stable Python identity for tables.
-            lua.eval('(function(type, fmt) return function(v) local t = type(v) '
-                     'if t == "table" then return t, fmt("%p", v) end return t end '
-                     'end)(type, string.format)'),
-        ),
+        bind=lambda rt, lua: functools.partial(rt._settings_save, _lua_describe(lua)),
         params=(Param("settings", "table", "The settings to save."),),
     ),
     ApiFunction(

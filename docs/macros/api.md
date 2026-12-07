@@ -2,7 +2,7 @@
 
 # OpenSAK Lua macro API
 
-API version: **4** (`opensak.api_version()`).
+API version: **5** (`opensak.api_version()`).
 
 Macros are Lua 5.4 scripts run in a sandbox. They talk to OpenSAK through the global `opensak` table. File access is limited to the folders listed in Settings → Folder permissions. When a macro needs a file in another folder, OpenSAK asks the user whether to allow that folder for this run only or always, or to deny it; reading and writing are asked separately. Both belong to this macro alone: another macro, also one started with `opensak.run_macro()`, is asked on its own, and a macro changed outside OpenSAK's macro editor is asked once whether it may have its folders again. An unsaved macro can be allowed a folder for one run only. OpenSAK's own settings and database files are never accessible.
 
@@ -10,7 +10,13 @@ Within an API version, functions, parameters, cache fields and header keys are o
 
 See [Example macros](#example-macros) for complete scripts and [Editor support](#editor-support) for autocompletion in VS Code, Notepad++ and UltraEdit.
 
-Macros shared by other users are in the [OpenSAK-Macros](https://github.com/OpenSAK-Org/OpenSAK-Macros) repository, one folder per macro; its README explains how to install one and how to share your own.
+Macros shared by other users are in the [OpenSAK-Macros](https://github.com/OpenSAK-Org/OpenSAK-Macros) repository, one folder per macro; its README explains how to share your own.
+
+The **OpenSAK-Macros** button of the Macro manager installs and updates them. *Browse and install…* lists every published macro with its description, permissions, web sites and changes; *Install* puts all its files into a folder of its own in the macros folder. *Check for updates* reads the repository's list of macros, and the OpenSAK-Macros column then shows for each local macro whether it is up to date, has an update, needs a newer OpenSAK, was changed locally or was withdrawn. *Update* (or *Update all*) shows the changes and any new permissions or web sites first; every download is checked against its SHA-256 before anything is written, and the replaced files are kept in the hidden `.previous` folder next to them. A withdrawn macro is marked and can be removed, but it isn't blocked. Removing a macro keeps its companion database (`<name>.db3`) unless you tick *Also delete its data*. An updated macro asks again for its write, folder and web site approvals.
+
+A macro counts as one from OpenSAK-Macros only when it was installed from there or its file is byte for byte a published version; a matching name or folder is not enough, so your own macros are never touched, and nothing about them is sent anywhere. Right-click → *Stop tracking* keeps a macro from being compared again (for your own working copy of a published macro); *Track again* undoes it.
+
+With **Settings → Advanced → Check for macro updates at startup** on (the default), OpenSAK checks once a day when it starts and says in the status bar how many macros have an update or were withdrawn. Nothing is installed without asking. Turned off, it checks only when you click *Check for updates*.
 
 ## Functions
 
@@ -60,9 +66,9 @@ Macros shared by other users are in the [OpenSAK-Macros](https://github.com/Open
 | [`opensak.import_gpx`](#opensakimportgpx) | 3 |
 | [`opensak.set_corrected`](#opensaksetcorrected) | 1 |
 | [`opensak.clear_corrected`](#opensakclearcorrected) | 1 |
-| [`opensak.update`](#opensakupdate) | 3, changed in 4 |
+| [`opensak.update`](#opensakupdate) | 3, changed in 4, changed in 5 |
 | [`opensak.macro_flag`](#opensakmacroflag) | 4 |
-| [`opensak.insert`](#opensakinsert) | 3, changed in 4 |
+| [`opensak.insert`](#opensakinsert) | 3, changed in 4, changed in 5 |
 | [`opensak.delete`](#opensakdelete) | 3 |
 | [`opensak.logs`](#opensaklogs) | 3 |
 | [`opensak.insert_log`](#opensakinsertlog) | 3 |
@@ -104,6 +110,8 @@ Macros shared by other users are in the [OpenSAK-Macros](https://github.com/Open
 | [`opensak.confirm`](#opensakconfirm) | 1 |
 | [`opensak.choose_file`](#opensakchoosefile) | 2 |
 | [`opensak.choose_folder`](#opensakchoosefolder) | 3 |
+| [`opensak.set_clipboard`](#opensaksetclipboard) | 5 |
+| [`opensak.get_clipboard`](#opensakgetclipboard) | 5 |
 | [`opensak.message`](#opensakmessage) | 3 |
 | [`opensak.input`](#opensakinput) | 3 |
 | [`opensak.choose`](#opensakchoose) | 3 |
@@ -118,15 +126,21 @@ Macros shared by other users are in the [OpenSAK-Macros](https://github.com/Open
 | [`opensak.waypoint_types`](#opensakwaypointtypes) | 3 |
 | [`opensak.waypoint_type`](#opensakwaypointtype) | 3 |
 | [`opensak.version`](#opensakversion) | 2 |
+| [`opensak.macro_info`](#opensakmacroinfo) | 5 |
 | [`opensak.run_macro`](#opensakrunmacro) | 3 |
+| [`opensak.is_headless`](#opensakisheadless) | 5 |
+| [`opensak.args`](#opensakargs) | 5 |
+| [`opensak.shift_key`](#opensakshiftkey) | 5 |
 | [`opensak.sleep`](#opensaksleep) | 2 |
 | [`opensak.log`](#opensaklog) | 3 |
+| [`opensak.inspect`](#opensakinspect) | 5 |
+| [`opensak.log_vars`](#opensaklogvars) | 5 |
 | [`opensak.exit`](#opensakexit) | 3 |
 | [`opensak.coords.parse`](#opensakcoordsparse) | 2, changed in 3 |
 | [`opensak.coords.format`](#opensakcoordsformat) | 2, changed in 3 |
-| [`opensak.coords.distance`](#opensakcoordsdistance) | 2 |
-| [`opensak.coords.bearing`](#opensakcoordsbearing) | 2 |
-| [`opensak.coords.project`](#opensakcoordsproject) | 2 |
+| [`opensak.coords.distance`](#opensakcoordsdistance) | 2, changed in 5 |
+| [`opensak.coords.bearing`](#opensakcoordsbearing) | 2, changed in 5 |
+| [`opensak.coords.project`](#opensakcoordsproject) | 2, changed in 5 |
 | [`opensak.coords.midpoint`](#opensakcoordsmidpoint) | 2 |
 | [`opensak.coords.inside`](#opensakcoordsinside) | 2 |
 | [`opensak.coords.location`](#opensakcoordslocation) | 2 |
@@ -136,6 +150,8 @@ Macros shared by other users are in the [OpenSAK-Macros](https://github.com/Open
 | [`opensak.re.replace`](#opensakrereplace) | 2 |
 | [`opensak.re.split`](#opensakresplit) | 2 |
 | [`opensak.re.escape`](#opensakreescape) | 3 |
+| [`opensak.json.decode`](#opensakjsondecode) | 5 |
+| [`opensak.json.encode`](#opensakjsonencode) | 5 |
 | [`opensak.text.html_to_text`](#opensaktexthtmltotext) | 2 |
 | [`opensak.text.rot13`](#opensaktextrot13) | 2 |
 | [`opensak.text.digit_sum`](#opensaktextdigitsum) | 2 |
@@ -976,7 +992,7 @@ opensak.set_center(lat, lon [, name])
 opensak.set_center(coords [, name])
 ```
 
-Change the active centre point, like the centre drop-down in the toolbar (GSAK's Centre): a saved centre point by name, or coordinates with an optional name to show. Coordinates are not saved as a user location. Distance and bearing of every cache in the active database are recalculated and stored, so the macro needs permission to change the database, and it cannot be used inside opensak.transaction(). The centre stays when the macro ends.
+Change the active centre point, like the centre drop-down in the toolbar (GSAK's Centre): a saved centre point by name, or coordinates with an optional name to show. Coordinates are not saved as a user location. Distance and bearing of every cache in the active database are recalculated and stored, so the macro needs permission to change the database, and it cannot be used inside opensak.transaction(). The centre stays when the macro ends; in `opensak run` it lasts for that run only (see Macros without a window).
 
 Parameters:
 
@@ -1175,7 +1191,7 @@ opensak.clear_corrected("GC12345")
 opensak.update(code, fields)
 ```
 
-Change fields of a cache in the active database. The keys are cache field names (see Changing caches); only the given fields change. `false` clears a field that is not a boolean. Fields OpenSAK maintains itself, such as `code`, `distance` or `log_count`, cannot be written. Locked caches can be changed too: the lock only protects from imports. `custom` changes custom fields: a table of field name → value (see Custom fields). Before a macro's first change, OpenSAK asks the user to allow that macro (see Changing caches). To change many caches, run the loop inside opensak.transaction(): much faster, and undone completely on an error.
+Change fields of a cache in the active database. The keys are cache field names (see Changing caches); only the given fields change. `false` clears a field that is not a boolean. Fields OpenSAK maintains itself, such as `code`, `distance` or `log_count`, cannot be written. Locked caches can be changed too: the lock only protects from imports. `custom` changes custom fields: a table of field name → value (see Custom fields). `description` changes the listing description: a table like the one `opensak.description()` returns, where keys left out stay, `html` applies to both texts and `false` clears it all. An import replaces the description and `changed_date` unless the cache is locked. Before a macro's first change, OpenSAK asks the user to allow that macro (see Changing caches). To change many caches, run the loop inside opensak.transaction(): much faster, and undone completely on an error.
 
 Parameters:
 
@@ -1184,12 +1200,14 @@ Parameters:
 
 Returns `boolean` — false if the cache is not in the database.
 
-Since API version 3. Changed in API version 4: `custom` changes custom fields.
+Since API version 3. Changed in API version 4: `custom` changes custom fields. Changed in API version 5: `description` and `changed_date` can be written.
 
 Example:
 
 ```lua
 opensak.update("GC12345", { user_flag = true, user_data = { [2] = "solved" } })
+opensak.update("GC12345", { description = { long = "<p>Solved</p>", html = true },
+                            changed_date = "2026-10-31" })
 for c in opensak.caches{ found = true, fields = {"color"} } do
     if not c.color then opensak.update(c.code, { color = "#00AA00" }) end
 end
@@ -1236,7 +1254,7 @@ Parameters:
 
 Returns `string` — The cache code as stored (upper case).
 
-Since API version 3. Changed in API version 4: `custom` sets custom fields.
+Since API version 3. Changed in API version 4: `custom` sets custom fields. Changed in API version 5: `description` and `changed_date` can be set.
 
 Example:
 
@@ -1861,8 +1879,6 @@ Returns `string, opensak.UrlInfo` — The body, as text decoded with the charset
 
 Since API version 3.
 
-Beta: only available while the `lua-macro-net` feature flag is on, as it is in beta builds; check with `if opensak.get_url then`. Each web site needs the user's approval, given per macro (see Web sites).
-
 Example:
 
 ```lua
@@ -2144,7 +2160,7 @@ if path then print(n .. " caches → " .. path) end
 opensak.export_gpx(spec)
 ```
 
-Export the caches of the active filter without a saved export setting. `path` is the file to write; its name may use the variables of the export dialog ({database}, {filter}, {center}, {date}, {count}, ...), and a relative path is resolved against the macro file's folder. Its folder needs write permission, like opensak.export_file(). `rename(c)` and `description(c)` are called with each cache table (see Cache fields) and return the name and the waypoint description to write (nil keeps the default). With `target = "device"`, the file goes into the GPX or GGZ folder of the connected Garmin device instead (`path` is then only the file name; MTP devices are not supported yet). Nothing is written when no cache with coordinates is shown, or when the file exists and `if_exists` says skip (or ask, and the user answers No).
+Export the caches of the active filter without a saved export setting. `path` is the file to write; its name may use the variables of the export dialog ({database}, {filter}, {center}, {date}, {count}, ...), and a relative path is resolved against the macro file's folder. Its folder needs write permission, like opensak.export_file(). `rename(c)` and `description(c)` are called with each cache table (see Cache fields) and return the name and the waypoint description to write (nil keeps the default). With `target = "device"`, the file goes into the GPX or GGZ folder of the connected Garmin device instead (`path` is then only the file name; MTP devices are not supported yet). Nothing is written when no cache with coordinates is shown, or when the file exists and `if_exists` says skip (or ask, and the user answers No). The content keys `children`, `children_only`, `max_logs`, `my_logs_always`, `user_note_log`, `version`, `gsak_fields` and `max_counts` are the options of the export dialog (GPX/GGZ), as are its special-tag templates `name_template`, `name_max_chars`, `desc_template`, `desc_for_cache_name`, `remove_chars` and `first_log` (GSAK's tags, e.g. "%drop2%con1"). `first_log` may also be a function(c) returning the text of the extra-info first log (nil: none). `rename` and `description` win over the templates. `gsak_fields` is off by default with `target = "device"`, as in Send to GPS. `corrected_final_wp = true` adds a Final Location waypoint at the corrected coordinates of each corrected cache, whatever `children` says (not with `pois.child_waypoints = false`), so an app that refreshes the cache online keeps the solution.
 
 Parameters:
 
@@ -2160,7 +2176,10 @@ Example:
 local path, n = opensak.export_gpx{
   path = opensak.temp_dir() .. "/{database}_{filter}.gpx",
   rename = function(c) return c.difficulty .. "/" .. c.terrain .. " " .. c.name end,
-  pois = { child_waypoints = false },
+  children = "flagged", max_logs = 2, user_note_log = true,
+  name_template = "%drop2%con1", name_max_chars = 8,
+  first_log = "Hint: %hint\nFavorite Points: %FavPoints",
+  max = 7000, max_counts = "waypoints",
 }
 if path then print(n .. " caches → " .. path) end
 ```
@@ -2261,6 +2280,45 @@ Example:
 local folder = opensak.choose_folder("Export to")
 if not folder then return end      -- cancelled
 opensak.export_gpx{ path = folder .. "/{filter}.gpx" }
+```
+
+### opensak.set_clipboard
+
+```lua
+opensak.set_clipboard(text)
+```
+
+Put text on the system clipboard, replacing what is there (GSAK's Clip), e.g. to paste a downloaded page into a regex tester. At most 10,000,000 characters. Needs the user interface.
+
+Parameters:
+
+- `text` (`string`) — The text.
+
+Since API version 5.
+
+Example:
+
+```lua
+opensak.set_clipboard("Copied by a macro")
+```
+
+### opensak.get_clipboard
+
+```lua
+opensak.get_clipboard()
+```
+
+The text on the system clipboard (GSAK's GetClipText), e.g. to try a macro on different texts by copying them. The clipboard may hold private text, so the user is asked first, once per run; if they say no, the macro stops with an error. A macro that reads it should declare `read-clipboard` in its `Permissions` header. Needs the user interface.
+
+Returns `string` — The text, "" if the clipboard holds no text.
+
+Since API version 5.
+
+Example:
+
+```lua
+local text = opensak.get_clipboard()
+print(#text .. " bytes")
 ```
 
 ### opensak.message
@@ -2575,6 +2633,25 @@ Example:
 print("Running in OpenSAK " .. opensak.version())
 ```
 
+### opensak.macro_info
+
+```lua
+opensak.macro_info()
+```
+
+The header of the running macro (see Macro header), so a macro can show its own name or version without repeating it in the code. The values are the text as written, e.g. version "1.10" stays "1.10"; a key the header does not set gives "", and `name` falls back to the file name. In a macro started with opensak.run_macro() it is that macro's header. From the editor it is the header of the code as it runs, saved or not.
+
+Returns `opensak.MacroInfo` — The header values.
+
+Since API version 5.
+
+Example:
+
+```lua
+local info = opensak.macro_info()
+print("This is version " .. info.version .. " of " .. info.name)
+```
+
 ### opensak.run_macro
 
 ```lua
@@ -2600,6 +2677,67 @@ local count = opensak.run_macro("lib/count_unfound.lua", "Zürich")
 -- lib/count_unfound.lua:
 --   local area = ...
 --   return opensak.filter{ found = false, state = area }
+```
+
+### opensak.is_headless
+
+```lua
+opensak.is_headless()
+```
+
+Whether the macro runs without a window, under `opensak run`, so it can skip its dialogs. False in OpenSAK and with `opensak --run-macro`.
+
+Returns `boolean` — True under `opensak run`.
+
+Since API version 5.
+
+Example:
+
+```lua
+local name = opensak.is_headless() and opensak.args.name
+    or opensak.input("Name?")
+```
+
+### opensak.args
+
+```lua
+opensak.args
+```
+
+The `--arg key=value` pairs of `opensak run`, with the values as strings. Empty in OpenSAK and with `opensak --run-macro`. A table, not a function.
+
+Type `table<string, string>` — The values by key.
+
+Since API version 5.
+
+Example:
+
+```lua
+local days = tonumber(opensak.args.days) or 30
+```
+
+### opensak.shift_key
+
+```lua
+opensak.shift_key()
+```
+
+Whether Shift was held when the user started the macro (GSAK's `$_ShiftKey`), e.g. to show the macro's options only then and otherwise run unattended with the saved ones (`opensak.settings`). Read when the macro is started — with Run in the Macro manager, the macro's shortcut, or Run (F5 or Shift+F5) in the editor — so Shift can be let go at once. Always false in a macro started with `opensak.run_macro()`, `opensak --run-macro` or `opensak run`, and for a macro whose own shortcut includes Shift. See the example `quick_filter.lua`.
+
+Returns `boolean` — true if Shift was held.
+
+Since API version 5.
+
+Example:
+
+```lua
+local s = opensak.settings.load()
+if opensak.shift_key() or s.name == nil then
+  s.name = opensak.input("Your name", s.name or "")
+  if not s.name then return end  -- cancelled
+  opensak.settings.save(s)
+end
+print("Hello " .. s.name)
 ```
 
 ### opensak.sleep
@@ -2628,7 +2766,7 @@ opensak.sleep(500)
 opensak.log(...)
 ```
 
-Write a message to OpenSAK's log file and the macro output. Run with `opensak --run-macro`, it goes to stderr while print() goes to stdout.
+Write a message to OpenSAK's log file and the macro output. Run with `opensak --run-macro`, it goes to stderr while print() goes to stdout. A table is written out with its contents, as `opensak.inspect()` does.
 
 Parameters:
 
@@ -2640,6 +2778,57 @@ Example:
 
 ```lua
 opensak.log("checked " .. opensak.count() .. " caches")
+opensak.log("cache:", opensak.cache("GC12345"))
+```
+
+### opensak.inspect
+
+```lua
+opensak.inspect(value [, options])
+```
+
+Any value as readable text, e.g. to see what a table holds while writing a macro: print() only shows a table's address. The list part comes first, then the other keys sorted, so the same table always gives the same text. Strings are quoted. A table nested deeper than `depth` shows as `{...}`, a table inside itself as `<cycle>`, a function as `<function>`; metatables are ignored. Short tables stay on one line. Text longer than 1,000,000 characters is cut off and ends with `... (truncated)`.
+
+Parameters:
+
+- `value` (`any`) — The value to show.
+- `options` (`{ depth?: integer, indent?: integer }`, optional) — `depth`: how many levels of nested tables to write out, 1 to 100 (default 10). `indent`: 0 to 8 spaces per level (default 2); 0 writes everything on one line.
+
+Returns `string` — The text.
+
+Since API version 5.
+
+Example:
+
+```lua
+print(opensak.inspect({ 10, 20, name = "Hut", tags = { "a", "b" } }))
+-- { 10, 20, name = "Hut", tags = { "a", "b" } }
+opensak.log(opensak.inspect(opensak.cache("GC12345"), { depth = 1 }))
+```
+
+### opensak.log_vars
+
+```lua
+opensak.log_vars([options])
+```
+
+For debugging: write the variables in scope at this line to the log, one `name = value` line each, as `opensak.log()` does. The locals come first, in the order they were declared, then the arguments passed as `...`, then the upvalues (locals of an enclosing function that the code uses). With `globals = true` the globals the macro added or changed follow, sorted. Values are written as `opensak.inspect()` does, a table on one line. Call it from the macro's code: passed to `pcall()`, `coroutine.wrap()` or another library function, it raises an error.
+
+Parameters:
+
+- `options` (`{ depth?: integer, globals?: boolean }`, optional) — `depth`: how many levels of nested tables to write out, 1 to 100 (default 2); deeper ones show as `{...}`. `globals`: also write the globals the macro added or changed (default false).
+
+Since API version 5.
+
+Example:
+
+```lua
+local name, tags = "Hut", { "a", "b" }
+opensak.log_vars()
+-- -- variables at macro:2
+-- name = "Hut"
+-- tags = { "a", "b" }
+opensak.log_vars({ globals = true, depth = 1 })
 ```
 
 ### opensak.exit
@@ -2723,11 +2912,11 @@ print(opensak.coords.format(51.50072, -0.12462, "osgb"))
 ### opensak.coords.distance
 
 ```lua
-opensak.coords.distance(lat1, lon1, lat2, lon2)
-opensak.coords.distance(a, b)
+opensak.coords.distance(lat1, lon1, lat2, lon2 [, method])
+opensak.coords.distance(a, b [, method])
 ```
 
-Great-circle distance between two points.
+Distance between two points: along the great circle, or on the WGS-84 ellipsoid with `"vincenty"`.
 
 Parameters:
 
@@ -2735,25 +2924,27 @@ Parameters:
 - `lon1` (`number`) — Longitude of the first point.
 - `lat2` (`number`) — Latitude of the second point.
 - `lon2` (`number`) — Longitude of the second point.
+- `method` (`string`, optional) — `"haversine"` (great circle, the default) or `"vincenty"` (WGS-84 ellipsoid, accurate to the millimetre).
 - `a` (`string`) — First point as a coordinate string.
 - `b` (`string`) — Second point as a coordinate string.
 
 Returns `number` — Distance in km.
 
-Since API version 2.
+Since API version 2. Changed in API version 5: added `method`.
 
 Example:
 
 ```lua
 local km = opensak.coords.distance("N47 22.123 E008 32.456",
                                    "N47 23.000 E008 33.000")
+local exact = opensak.coords.distance(47.36872, 8.54093, 46.948, 7.4474, "vincenty")
 ```
 
 ### opensak.coords.bearing
 
 ```lua
-opensak.coords.bearing(lat1, lon1, lat2, lon2)
-opensak.coords.bearing(a, b)
+opensak.coords.bearing(lat1, lon1, lat2, lon2 [, method])
+opensak.coords.bearing(a, b [, method])
 ```
 
 Initial bearing from the first point to the second.
@@ -2764,12 +2955,13 @@ Parameters:
 - `lon1` (`number`) — Longitude of the first point.
 - `lat2` (`number`) — Latitude of the second point.
 - `lon2` (`number`) — Longitude of the second point.
+- `method` (`string`, optional) — `"haversine"` (great circle, the default) or `"vincenty"` (WGS-84 ellipsoid, accurate to the millimetre).
 - `a` (`string`) — First point as a coordinate string.
 - `b` (`string`) — Second point as a coordinate string.
 
 Returns `number` — Degrees, 0 = North, clockwise.
 
-Since API version 2.
+Since API version 2. Changed in API version 5: added `method`.
 
 Example:
 
@@ -2780,8 +2972,8 @@ local deg = opensak.coords.bearing(47.36872, 8.54093, 47.38333, 8.55)
 ### opensak.coords.project
 
 ```lua
-opensak.coords.project(lat, lon, bearing, km)
-opensak.coords.project(coords, bearing, km)
+opensak.coords.project(lat, lon, bearing, km [, method])
+opensak.coords.project(coords, bearing, km [, method])
 ```
 
 Waypoint projection: the point a given distance away in a given direction.
@@ -2792,11 +2984,12 @@ Parameters:
 - `lon` (`number`) — Longitude in decimal degrees.
 - `bearing` (`number`) — Direction in degrees, 0 = North, clockwise.
 - `km` (`number`) — Distance in km.
+- `method` (`string`, optional) — `"haversine"` (great circle, the default) or `"vincenty"` (WGS-84 ellipsoid, accurate to the millimetre).
 - `coords` (`string`) — Coordinates, e.g. "N47 22.123 E008 32.456".
 
 Returns `number, number` — Latitude and longitude of the projected point.
 
-Since API version 2.
+Since API version 2. Changed in API version 5: added `method`.
 
 Example:
 
@@ -3028,6 +3221,59 @@ Example:
 ```lua
 local pattern = "^" .. opensak.re.escape("Bonus (1/3)") .. "$"
 print(opensak.re.match("Bonus (1/3)", pattern))  -- true
+```
+
+### opensak.json.decode
+
+```lua
+opensak.json.decode(text [, options])
+```
+
+Turn JSON text into Lua values, e.g. what `opensak.get_url()` downloaded: an object becomes a table with string keys, an array a list starting at 1. Invalid JSON is an error. A Lua table cannot hold nil, so by default a null member is simply absent (it reads as nil) and a null array item leaves a gap, where `#` and `ipairs` are unreliable. With the option `null`, a string, number or boolean of your choice stands in for every null. At most 20,000,000 characters.
+
+Parameters:
+
+- `text` (`string`) — The JSON text.
+- `options` (`{ null?: string|number|boolean }`, optional) — `null`: the value to use for every null.
+
+Returns `any` — The value; nil if the text is just null.
+
+Since API version 5.
+
+Example:
+
+```lua
+local q = opensak.json.decode('{"Name": "Hut", "MultiChoiceOptions": null}')
+print(q.Name)                -- Hut
+print(q.MultiChoiceOptions)  -- nil
+local a = opensak.json.decode("[1, null, 3]", { null = false })
+print(#a, a[2])              -- 3   false
+```
+
+### opensak.json.encode
+
+```lua
+opensak.json.encode(value [, options])
+```
+
+Turn a Lua value into JSON text. Strings, numbers, booleans and nested tables can be encoded, following the same rules as `opensak.settings.save()`: a table needs string keys, or 1, 2, 3, … for an array. Functions, cyclic tables and infinite numbers are refused. Object keys are sorted, so the same table always gives the same text. An empty table becomes `[]`, or `{}` with the option `empty = "object"`. Since a table cannot hold nil, write null with the option `null`: every value equal to it becomes null, also the one `opensak.json.decode()` put in. `indent`: spaces per level for readable text.
+
+Parameters:
+
+- `value` (`any`) — The value to encode.
+- `options` (`{ null?: string|number|boolean, empty?: "array"|"object", indent?: integer }`, optional) — `null`: the value to write as null. `empty`: what an empty table becomes. `indent`: 0 to 8 spaces per level.
+
+Returns `string` — The JSON text.
+
+Since API version 5.
+
+Example:
+
+```lua
+print(opensak.json.encode({ name = "Hut", tags = {"a", "b"} }))
+-- {"name":"Hut","tags":["a","b"]}
+print(opensak.json.encode({ note = "<null>" }, { null = "<null>" }))
+-- {"note":null}
 ```
 
 ### opensak.text.html_to_text
@@ -4434,6 +4680,7 @@ Keys of the table returned by `opensak.cache()`, `opensak.current()` and `opensa
 | `last_log_date` | `string?` | Date of the latest log, "YYYY-MM-DD". |
 | `last_gpx_update` | `string?` | When an import last touched the cache, "YYYY-MM-DDTHH:MM:SS" in UTC; finds caches the latest Pocket Query did not refresh. |
 | `last_user_update` | `string?` | When a user field (user flag, user sort, user data, lock, note or correction) last changed, "YYYY-MM-DDTHH:MM:SS" in UTC (GSAK's LastUserDate). |
+| `changed_date` | `string?` | When the listing last changed, as the import file says, "YYYY-MM-DDTHH:MM:SS". |
 | `custom` | `table<string, any>` | The cache's custom fields, name → value: a boolean as true/false, numbers as numbers, text and dates ("YYYY-MM-DD") as strings; a field nobody set has its default. Changed with opensak.update(code, { custom = { … } }). |
 
 ## Database tables for macros
@@ -4465,7 +4712,7 @@ A column is NULL (`nil` in Lua) where nothing is known. *Field* names the same v
 | metres | A height in metres above sea level. |
 | degrees 0 – 360 | A compass bearing in degrees, 0 = north, 90 = east. |
 | cache type | One of "Traditional Cache", "Multi-cache", "Unknown Cache", "Letterbox Hybrid", "Wherigo Cache", "Earthcache", "Virtual Cache", "Webcam Cache", "Event Cache", "Cache In Trash Out Event", "Mega-Event Cache", "Giga-Event Cache", "Community Celebration Event", "Geocaching HQ Celebration", "Geocaching HQ Block Party", "Geocaching HQ Cache", "GPS Adventures Maze", "Lab Cache", "Project A.P.E. Cache", "Locationless (Reverse) Cache", "Waypoint", "Hotel/POI". |
-| container | One of "Micro", "Small", "Regular", "Large", "Other", "Not chosen". |
+| container | One of "Micro", "Small", "Regular", "Large", "Other", "Virtual", "Not chosen". |
 | log type | geocaching.com's log type: "Announcement", "Archive", "Attended", "Didn't find it", "Enable Listing", "Found it", "Needs Archived", "Needs Maintenance", "Owner Maintenance", "Post Reviewer Note", "Publish Listing", "Retract Listing", "Temporarily Disable Listing", "Unarchive", "Update Coordinates", "Webcam Photo Taken", "Will Attend", "Write note". A log imported from elsewhere may have another type. |
 
 ### Table `caches`
@@ -4487,7 +4734,7 @@ One row per cache (and per custom waypoint, see `parent_gc_code`).
 | `owner_name` | text | `owner` | Owner's geocaching.com name. |
 | `owner_id` | text |  | Owner's geocaching.com member id. |
 | `hidden_date` | date and time | `hidden` | Hidden (placed) date. |
-| `last_updated` | date and time |  | When the listing last changed, as the import file says. |
+| `last_updated` | date and time | `changed_date` | When the listing last changed, as the import file says. |
 | `available` | 0 / 1 | `available` | 1 = not disabled. |
 | `archived` | 0 / 1 | `archived` | 1 = archived. |
 | `premium_only` | 0 / 1 | `premium` | 1 = premium-member only. |
@@ -4632,7 +4879,7 @@ Which function to use:
 
 Start with the dedicated functions: they take Lua values, check each field (type, range, date format) with a clear error message, and need no knowledge of the database schema. `opensak.sql_write()` only refuses protected columns and what SQLite itself rejects; it works with the tables and columns of [Database tables for macros](#database-tables-for-macros), but what it may change is not part of that promise.
 
-Writable cache fields: `name`, `type`, `container`, `lat`, `lon`, `difficulty`, `terrain`, `owner`, `placed_by`, `hidden`, `found`, `found_date`, `dnf`, `dnf_date`, `ftf`, `available`, `archived`, `premium`, `country`, `state`, `county`, `elevation`, `favorite_points`, `find_count`, `user_flag`, `user_sort`, `user_data`, `color`, `locked`, `watch`, `macro_flag`, `macro_sort`, `note`, `gc_note`, `hint`, `url`, `symbol`, `corrected`. `false` clears a field that is not a boolean, and "" clears a text field. `user_data` takes the slots to change, e.g. `{ [2] = "solved" }`; `corrected` takes `{ lat = .., lon = .. }` or a coordinate string. Dates are `"YYYY-MM-DD"`. `opensak.insert{}` also needs `code`, and `name`, `type`, `lat`, `lon`.
+Writable cache fields: `name`, `type`, `container`, `lat`, `lon`, `difficulty`, `terrain`, `owner`, `placed_by`, `hidden`, `found`, `found_date`, `dnf`, `dnf_date`, `ftf`, `available`, `archived`, `premium`, `country`, `state`, `county`, `elevation`, `favorite_points`, `find_count`, `user_flag`, `user_sort`, `user_data`, `color`, `locked`, `watch`, `macro_flag`, `macro_sort`, `note`, `gc_note`, `hint`, `description`, `changed_date`, `url`, `symbol`, `corrected`. `false` clears a field that is not a boolean, and "" clears a text field. `user_data` takes the slots to change, e.g. `{ [2] = "solved" }`; `corrected` takes `{ lat = .., lon = .. }` or a coordinate string. Dates are `"YYYY-MM-DD"`. `opensak.insert{}` also needs `code`, and `name`, `type`, `lat`, `lon`.
 
 These fields cannot be written:
 
@@ -4731,13 +4978,40 @@ The rows belonging to a cache are read with `opensak.logs()`, `opensak.waypoints
 
 ## Web sites
 
-Beta: `opensak.get_url()` is only available while the `lua-macro-net` feature flag is on, as it is in beta builds.
-
 A macro can read everything in your databases, so a macro that contacts a web site could also send your data there. Before a macro first contacts a web site (host), OpenSAK therefore asks whether this macro may: **This time only** (for this run), **Always** or **Deny** (not asked again during this run). The question names the host, says when the connection is not encrypted (`http:`) and when the macro's `Network:` header does not list the host. A host on the local network (your router, a NAS) is asked about on its own, also when it was allowed as an internet address: OpenSAK checks the address it actually connects to. A redirect to another host is asked about like the first one. Groundspeak's sites (`geocaching.com`, `coord.info`, `geocachinghq.com`, `groundspeak.com`, `groundspeak.net`, `groundspeak.org`, `groundspeak.info`, `geocaching.net`, `geocaching.org`, `geocaching.us`, `geocaching.eu`, `geocaching.co`, `geocaching.mobi`, `waymarking.com`, `waymarking.net`, `waymarking.org`, `wherigo.com`, `wherigo.net` and `wherigo.org`, with their subdomains) can never be contacted: their terms of use don't allow automated access outside their API.
 
 Like folders, the answer belongs to this macro and its code: web sites allowed always are listed with the macro in Settings → Folder permissions, and a macro changed outside OpenSAK's macro editor is asked once whether it may have them again. A macro started with `opensak.run_macro()` is asked on its own. An unsaved macro can be allowed a web site for one run only. A run asks about at most 5 web sites; after that, the ones not allowed fail without asking.
 
 Requests are GET only, with the User-Agent `OpenSAK-Macro/<version>` and without cookies. The system's proxy settings apply.
+
+## Running without a window
+
+`opensak run <macro.lua> --db NAME` runs a macro with no window and no display, e.g. from a scheduler. `opensak run --help` lists the options; the User Guide has examples for each operating system. `opensak.is_headless()` tells a macro it runs this way, `opensak.args` holds the `--arg key=value` pairs, and the header `Headless: no` makes `opensak run` refuse the macro.
+
+Nothing ever waits for an answer. What a macro asks is answered from the command line, otherwise the run stops with exit code 7, which `pcall` can't catch:
+
+| Function | Without a window |
+|---|---|
+| `filter`, `sort`, `count`, ... | The filter is kept in memory and evaluated against the database. |
+| `current`, `selected` | `nil`, and an empty list. |
+| `select` | Returns `false`. |
+| `print`, `message`, `log` | Written to stdout, the log file and `--log-file`. |
+| `progress` | Written to stderr, the log file and `--log-file`. |
+| `confirm` | `--arg` with the message as key (`yes` or `no`), else yes with `--yes`. |
+| `input` | `--arg` with the prompt as key, else the default with `--yes`. |
+| `choose` | `--arg` with the prompt as key, else the default with `--yes`, if there is one. |
+| `form` | `--arg` with the field id as key, then the values remembered with `remember = true`, then the defaults with `--yes`. It closes as with its default button. |
+| `choose_file`, `choose_folder` | Only `--arg` with the title as key. |
+| `open`, `refresh` | Do nothing. A file the macro didn't write needs `--yes`, as `open` asks about it first. |
+| `set_center` | For this run only: distance and bearing are recalculated and stored, so sorting by distance and distance filters work, and the database's centre and distances are set back when the run ends. Needs a write approval or `--allow-write`. |
+| `run_macro` | The called macro runs under the same rules. |
+| `switch_database`, `attach`, `copy_caches`, `move_caches`, the targets an import names | Take the database's lock until the run ends; a database in use stops the run with exit code 6. `switch_database` lasts for this run only. |
+
+**Writes** need an "Always" approval for the macro's current code, or `--allow-write`, which stores nothing. A macro edited since its approval counts as not approved. Otherwise its first write stops the run with exit code 7, and that write isn't made.
+
+**Folders** need to be approved for the macro's current code, listed in Settings, or given with `--allow-folder DIR`, for this run only. Otherwise the run stops with exit code 7. OpenSAK's own data is never available.
+
+**Web sites** follow the same rule as in OpenSAK, but a site that isn't approved yet fails, as nobody can be asked. The declaration of `Permissions` and `Network` isn't shown.
 
 ## Example macros
 
@@ -4746,6 +5020,9 @@ Ready-to-use scripts to copy and adapt are in [`macros/examples/`](../../macros/
 - [`corrected_coords_form.lua`](../../macros/examples/corrected_coords_form.lua) — Enter or remove the corrected coordinates of the selected cache
 - [`corrected_coords_from_csv.lua`](../../macros/examples/corrected_coords_from_csv.lua) — Set corrected coordinates from a CSV file
 - [`database_statistics.lua`](../../macros/examples/database_statistics.lua) — Write an HTML page with statistics and maps of all caches in the database
+- [`debugging_a_macro.lua`](../../macros/examples/debugging_a_macro.lua) — See what a macro works with: opensak.log() with tables, opensak.inspect() and opensak.log_vars()
+- [`delete_archived.lua`](../../macros/examples/delete_archived.lua) — Delete the archived caches you haven't found from the active database
+- [`distance_bearing.lua`](../../macros/examples/distance_bearing.lua) — List the caches around any point with distance and compass direction (GSAK's g_Distance, g_Bearing1/2 and g_Project in SQL)
 - [`dnf_alert.lua`](../../macros/examples/dnf_alert.lua) — Filter the unfound caches with several DNFs since their last find, from dnf_stats.lua's data
 - [`dnf_stats.lua`](../../macros/examples/dnf_stats.lua) — Count the DNF logs of every cache into the companion database, for other macros
 - [`export_filters_to_gpx.lua`](../../macros/examples/export_filters_to_gpx.lua) — One GPX file per filter
@@ -4756,6 +5033,7 @@ Ready-to-use scripts to copy and adapt are in [`macros/examples/`](../../macros/
 - [`new_since_last_run.lua`](../../macros/examples/new_since_last_run.lua) — Show the unfound caches updated since the last run
 - [`owned_statistics.lua`](../../macros/examples/owned_statistics.lua) — Write an HTML page with statistics of the caches you own and the finds they received
 - [`puzzle_helper.lua`](../../macros/examples/puzzle_helper.lua) — Coordinates, formulas and numbers from a mystery listing; ROT13, digit sum, word value
+- [`quick_filter.lua`](../../macros/examples/quick_filter.lua) — Filter the cache list with saved options; hold Shift to change them
 - [`refile_by_country.lua`](../../macros/examples/refile_by_country.lua) — Move caches to a database per country or state
 - [`region_coverage.lua`](../../macros/examples/region_coverage.lua) — Write an HTML page of the states (or countries) you have found a cache in, and where to go next
 - [`sql_report.lua`](../../macros/examples/sql_report.lua) — Run an SQL query and show its result as an HTML table (GSAK's SqlToHtml)
@@ -4769,12 +5047,14 @@ Ready-to-use scripts to copy and adapt are in [`macros/examples/`](../../macros/
 -- Name: Find easy traditionals
 -- Author: Jane Doe
 -- Version: 1.0
--- Requires-API: 4
+-- Requires-API: 5
 -- Description: Filters for unfound traditional caches with low difficulty.
 -- Permissions: none
 ```
 
-Every line is optional, and the keys are not case-sensitive. Without a `Name` the file name is shown. `Requires-API` is the lowest `opensak.api_version()` the macro works with: the manager marks a macro that needs a newer one and asks before running it. Only the comment lines before the first line of code are read.
+Every line is optional, and the keys are not case-sensitive. Without a `Name` the file name is shown. `Requires-API` is the lowest `opensak.api_version()` the macro works with: the manager marks a macro that needs a newer one and asks before running it. Only the comment lines before the first line of code are read. A macro reads its own header with `opensak.macro_info()`, e.g. to print its `Version` without repeating it in the code.
+
+`Headless: no` says the macro can't run without a window: `opensak run` refuses it before it starts, with exit code 7. Without the key, or with any other value, it counts as `yes`. A macro that can do without its dialogs can check `opensak.is_headless()`.
 
 From the manager, **Shortcut…** gives a macro a key (with Ctrl or Alt, or a function key) that runs it from the main window. The output then goes to the manager's output pane.
 
@@ -4797,6 +5077,7 @@ Both are **information only**: a declaration never approves anything. OpenSAK as
 | `read-files` | reads files or folders outside the macros folder and OpenSAK's temp folder (asks for folder approval); a file the user picks in choose_file() does not count |
 | `write-files` | writes, copies, moves or deletes files or folders outside OpenSAK's temp folder, exports included (asks for folder approval) |
 | `open` | opens files in their default app with opensak.open() |
+| `read-clipboard` | reads the clipboard with opensak.get_clipboard() (asks the user) |
 | `run-macros` | runs other macro files with opensak.run_macro(); what those do is not covered by this macro's declaration |
 | `none` | needs none of these |
 
@@ -4881,7 +5162,7 @@ Write the arguments, separated by tabs, to the macro output pane (to stdout when
 
 The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` libraries, plus `os.time`, `os.date` and `os.clock`. It removes `io`, `debug`, `package`, `require`, `load*`, `dofile` and the rest of `os`. So most of GSAK's language, string and math functions need no API.
 
-**Legend:** ✅ available · β beta: needs the `lua-macro-net` feature flag, which is on in beta builds only (see [Web sites](#web-sites)) · 🚧 in development, not in this version yet · ➖ covered by Lua itself, no API needed · ❌ not available yet · 🚫 not applicable or deliberately left out
+**Legend:** ✅ available · 🚧 in development, not in this version yet · ➖ covered by Lua itself, no API needed · ❌ not available yet · 🚫 not applicable or deliberately left out
 
 ### Main gaps
 
@@ -4974,7 +5255,7 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | GSAK | Status | Note |
 |---|---|---|
 | GetMail / Pop3 | 🚫 | deprecated in GSAK too |
-| GetUrl | ✅ β | `get_url(url [, options])`: GET only, each web site approved by the user; needs the `lua-macro-net` feature flag (see [Web sites](#web-sites)) |
+| GetUrl | ✅ | `get_url(url [, options])`: GET only, each web site approved by the user (see [Web sites](#web-sites)) |
 | PostUrl | 🚫 | GET only for now |
 | Web | ❌ | planned |
 
@@ -4991,7 +5272,7 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | Delay | ✅ | `sleep(ms)` (max 10 s per call, 60 s per run) |
 | Include | ❌ | `require` is removed |
 | Macro | ✅ | `run_macro(path, ...)` |
-| MacHeader | ✅ | comment header (`-- Name:`, `-- Version:`, `-- Requires-API:`, …), shown in the Macro manager; see "Macro header" |
+| MacHeader | ✅ | comment header (`-- Name:`, `-- Version:`, `-- Requires-API:`, …), shown in the Macro manager and read by the macro with `macro_info()`; see "Macro header" |
 | NoError / Deprecated / VerCheck | ✅ | `api_version()`, `version()`, `if opensak.x then` |
 | UpdateCheck | 🚫 | online version check |
 | SpeedMode | ➖ | the UI refreshes when the macro ends; `refresh()` redraws it earlier |
@@ -5048,7 +5329,7 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | BBcode | ❌ | |
 | CacheType / ChildType | ✅ | `cache_type("T")` / `waypoint_type("PK")` convert codes and names; `cache_types()`, `waypoint_types()` list them |
 | Centre | ✅ | `set_center(name)` or `set_center(lat, lon [, name])`; `center()`, `centers()` read the active and the saved centre points |
-| Clip / GetClipText | ❌ | |
+| Clip / GetClipText | ✅ | `set_clipboard(text)`; `get_clipboard()` asks the user first |
 | CustomFormat / RefreshCustomHtml | 🚫 | OpenSAK has no custom HTML formats |
 | Dualscreen / SplitScreen | 🚫 | GSAK UI |
 | GetEnvV | 🚫 | deliberately not exposed; `temp_dir`/`macros_dir` cover the common use |
@@ -5071,4 +5352,4 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 
 DBToSQL, DBToSQLite, SQLiteCaches → `sql()` reads the database directly · GeoCalc → `coords.*` · GetSpecial, HTML, PngToJpg, PreProcess → 🚫 · Set → Lua assignment · ShowForm → `form{}` · Sort → `sort()` · SQL → `sql()`.
 
-GSAK's `$d_*` database variables map to the [cache fields](#cache-fields); custom fields (`$d_<field>`) are in the cache's `custom` table. `$d_MacroSort`, `$d_Symbol`, `$d_LastUserDate` and `kType` of the corrected coordinates are `macro_sort`, `symbol`, `last_user_update` and `corrected_source`. System variables (`$_CurrentDatabase` → `database()`, `$_Count` → `count()`) were not checked one by one.
+GSAK's `$d_*` database variables map to the [cache fields](#cache-fields); custom fields (`$d_<field>`) are in the cache's `custom` table. `$d_MacroSort`, `$d_Symbol`, `$d_LastUserDate` and `kType` of the corrected coordinates are `macro_sort`, `symbol`, `last_user_update` and `corrected_source`. System variables (`$_CurrentDatabase` → `database()`, `$_Count` → `count()`, `$_ShiftKey` → `shift_key()`) were not checked one by one.
