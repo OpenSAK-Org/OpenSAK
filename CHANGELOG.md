@@ -4,6 +4,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.23.0-beta.14] — 2026-12-06
+
+### Fixed
+  GPX export no longer gives several child waypoints of one cache the same code — e.g. GSAK stages STAGE1, STAGE2 … sharing   prefix ST (#1470)
+
+---
+
 ## [1.23.0-beta.13] — 2026-12-05
 
 > Headline: **Installing macros works with security software.**
