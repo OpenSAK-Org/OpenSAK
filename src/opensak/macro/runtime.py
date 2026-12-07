@@ -130,8 +130,10 @@ from opensak.export.poi_export_settings import PoiExportProfile, PoiExportSettin
 from opensak.filters.line_polygon import LineShape, read_points_file
 from opensak.importer.gpx_import_settings import (
     FOLDER_IMPORT_SUFFIXES,
+    GpxImportOptions,
     GpxImportProfile,
     GpxImportSettings,
+    before_import,
     folder_import_files,
     import_file,
 )
@@ -289,7 +291,10 @@ GSAK_IMPORT_KEYS = ("databases", "exclude", "target", "if_exists", "create",
 GSAK_REPORT_MAX_ERRORS = 20
 # opensak.import_gpx(): the keys of its options table, and how many cache
 # errors per file its report lists.
-GPX_IMPORT_KEYS = ("database", "quiet")
+GPX_IMPORT_KEYS = ("database", "quiet",
+                   # #1415: the options of the import dialog
+                   "set_user_flag", "user_flag_only_matched", "clear_user_flags")
+GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags")
 GPX_REPORT_MAX_ERRORS = 20
 # Formats a Garmin device reads from its GPX / GGZ folder.
 DEVICE_FORMATS = ("gpx", "ggz")
@@ -3328,6 +3333,16 @@ class MacroRuntime:
         self._require_write(func)
         self._lock_database(db)
 
+        # #1415: the setting's options, with the options table's on top.
+        import_options = GpxImportOptions.from_dict({
+            **(settings.options.to_dict() if settings is not None else {}),
+            **{k: opts[k] for k in GPX_IMPORT_FLAGS if k in opts},
+        })
+        if not import_options.set_user_flag and any(
+                opts.get(k) for k in ("user_flag_only_matched", "clear_user_flags")):
+            raise MacroError(f"{func}: user_flag_only_matched and clear_user_flags "
+                             "need set_user_flag = true")
+
         # The files to import, each once. Files and folders of a setting
         # that were moved or deleted since are left out, as in the dialog,
         # and a refused one fails only that entry.
@@ -3355,7 +3370,12 @@ class MacroRuntime:
             self._progress_windows.append(handle)
         cancelled = False
         other_db = db.path != manager.active_path
+        flags_cleared = 0
         try:
+            # Once per import, before the first file (clear the user flags).
+            if import_options.has_steps_before:
+                with (session_for(db.path) if other_db else get_session()) as session:
+                    flags_cleared = before_import(session, import_options)
             for i, f in enumerate(run):
                 if self._cancelled.is_set() or (
                         handle is not None and not handle.update(i, f.name)):
@@ -3370,14 +3390,15 @@ class MacroRuntime:
                 row: dict[str, Any] = {"path": str(f)}
                 try:
                     with (session_for(db.path) if other_db else get_session()) as session:
-                        r = import_file(f, session, progress_cb=on_progress)
+                        r = import_file(f, session, progress_cb=on_progress,
+                                        options=import_options)
                 except Exception as exc:
                     logger.exception("%s: %s failed", func, f)
                     row["error"] = str(exc) or type(exc).__name__
                 else:
                     row.update(created=r.created, updated=r.updated, skipped=r.skipped,
                                waypoints=r.waypoints, warnings=len(r.warnings),
-                               errors=r.errors)
+                               errors=r.errors, flag_only=r.flag_only)
                 rows.append(row)
                 # A file is not stopped half way; Cancel stops before the next.
                 if cancelled:
@@ -3394,7 +3415,8 @@ class MacroRuntime:
             optimize_database(db.path)   # #1048
 
         errors = sum(len(r["errors"]) if "errors" in r else 1 for r in rows)
-        if not other_db and (total("created") or total("updated")):
+        if not other_db and (total("created") or total("updated")
+                             or total("flag_only") or flags_cleared):
             self._host.caches_changed([], True)
 
         kind = "saved setting" if settings is not None else "folder" if entries[0][1] else "file"
@@ -3404,9 +3426,12 @@ class MacroRuntime:
             if "error" in r:
                 lines.append(f"  {name}: failed ({r['error']})")
             else:
+                flag_only = f"{r['flag_only']} only flagged, " if r["flag_only"] else ""
                 lines.append(f"  {name}: {r['created']} new, {r['updated']} updated, "
-                             f"{r['skipped']} skipped, {r['waypoints']} waypoints, "
-                             f"{len(r['errors'])} errors")
+                             f"{flag_only}{r['skipped']} skipped, "
+                             f"{r['waypoints']} waypoints, {len(r['errors'])} errors")
+        if flags_cleared:
+            lines.append(f"  user flags cleared first: {flags_cleared}")
         if not rows:
             lines.append("  no .gpx or .zip files to import")
         if missing:
@@ -3431,6 +3456,8 @@ class MacroRuntime:
             "database": db.name,
             "created": total("created"),
             "updated": total("updated"),
+            "flag_only": total("flag_only"),
+            "user_flags_cleared": flags_cleared,
             "skipped": total("skipped"),
             "waypoints": total("waypoints"),
             "errors": errors,
@@ -3462,8 +3489,9 @@ class MacroRuntime:
         if unknown:
             raise MacroError(f"{func}: unknown option(s) {sorted(map(str, unknown))}; "
                              f"valid: {', '.join(GPX_IMPORT_KEYS)}")
-        if "quiet" in raw and not isinstance(raw["quiet"], bool):
-            raise MacroError(f"{func}: quiet must be true or false")
+        for key in ("quiet", *GPX_IMPORT_FLAGS):
+            if key in raw and not isinstance(raw[key], bool):
+                raise MacroError(f"{func}: {key} must be true or false")
         return raw
 
     @staticmethod
@@ -7156,6 +7184,8 @@ API: tuple[ApiFunction, ...] = (
                     "others are still imported. Cancel stops after the "
                     "current file. Unlike the dialog, country and state "
                     "are not looked up afterwards (reverse geocoding). The "
+                    "import options of a saved setting (user flag) apply; "
+                    "the same keys in *options* replace them. The "
                     "summary is printed (unless `quiet`) and written to "
                     "the log file.",
         example='local r = opensak.import_gpx("Nightly PQs")\n'
@@ -7163,11 +7193,16 @@ API: tuple[ApiFunction, ...] = (
                 'print(r.created .. " new, " .. r.updated .. " updated")\n'
                 'if not r.ok then opensak.exit(1) end',
         since=3,
+        changed=((6, "added the options `set_user_flag`, `user_flag_only_matched` and "
+                     "`clear_user_flags`, and `flag_only` and `user_flags_cleared` "
+                     "in the report"),),
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
         params=(
             Param("source", "string",
                   "Name of a saved import setting, or a .gpx / .zip file or a folder."),
-            Param("options", "opensak.GpxImportOptions", "database, quiet.", optional=True),
+            Param("options", "opensak.GpxImportOptions",
+                  "database, quiet, set_user_flag, user_flag_only_matched, "
+                  "clear_user_flags.", optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),
         write=True,

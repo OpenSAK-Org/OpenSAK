@@ -75,9 +75,15 @@ class _Progress:
 def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
                 err: TextIO) -> int:
     from opensak.importer.gpx_import_service import run_gpx_import
+    from opensak.importer.gpx_import_settings import GpxImportOptions
 
+    options = GpxImportOptions(
+        set_user_flag=args.set_user_flag,
+        user_flag_only_matched=args.user_flag_only_matched,
+        clear_user_flags=args.clear_user_flags,
+    )
     progress = _Progress(err, not (args.quiet or args.json))
-    report = run_gpx_import(files, db.path, progress_cb=progress)
+    report = run_gpx_import(files, db.path, options=options, progress_cb=progress)
 
     moved: dict[Path, Path] = {}
     move_errors: list[str] = []
@@ -98,9 +104,12 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
         "database_path": str(db.path),
         "created": report.total("created"),
         "updated": report.total("updated"),
+        "flag_only": report.total("flag_only"),
         "skipped": report.total("skipped"),
         "waypoints": report.total("waypoints"),
         "errors": report.errors,
+        **({"error": report.error} if report.error else {}),
+        "user_flags_cleared": report.flags_cleared,
         "files": [
             {
                 "path": str(f.path),
@@ -108,6 +117,7 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
                 **({
                     "created": f.result.created,
                     "updated": f.result.updated,
+                    "flag_only": f.result.flag_only,
                     "skipped": f.result.skipped,
                     "waypoints": f.result.waypoints,
                     "errors": f.result.errors,

@@ -38,9 +38,9 @@ class TestImportWorker:
                             lambda: SimpleNamespace(active_path=active_path))
         monkeypatch.setattr("opensak.db.database.get_session", _fake_session)
         monkeypatch.setattr("opensak.importer.import_gpx",
-                            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None: _result())
+                            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None, options=None: _result())
         monkeypatch.setattr("opensak.importer.import_zip",
-                            lambda p, s, progress_cb=None, should_cancel=None: _result(created=5))
+                            lambda p, s, progress_cb=None, should_cancel=None, options=None: _result(created=5))
         from opensak.utils.utils import ImportType
         return ImportType
 
@@ -116,7 +116,7 @@ class TestImportWorker:
         received = []
         monkeypatch.setattr(
             "opensak.importer.import_gpx",
-            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None: (
+            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None, options=None: (
                 received.append(wpts_path) or _result()
             ),
         )
@@ -141,7 +141,7 @@ class TestImportWorker:
         received = []
         monkeypatch.setattr(
             "opensak.importer.import_gpx",
-            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None: (
+            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None, options=None: (
                 received.append(wpts_path) or _result()
             ),
         )
@@ -237,12 +237,14 @@ class TestImportDialog:
         started = []
 
         class FakeWorker:
-            def __init__(self, paths, target_db_path=None):
+            def __init__(self, paths, target_db_path=None, options=None):
                 self.file_started = MagicMock()
                 self.file_finished = MagicMock()
                 self.file_error = MagicMock()
                 self.progress = MagicMock()
                 self.total = MagicMock()
+                self.flags_cleared = MagicMock()
+                self.start_failed = MagicMock()
                 self.finished = MagicMock()
                 self.deleteLater = MagicMock()
                 self.isRunning = MagicMock(return_value=False)
@@ -385,12 +387,14 @@ class TestImportDialog:
         dlg.add_files([Path("/a.gpx")])
 
         class FakeWorker:
-            def __init__(self, paths, target_db_path=None):
+            def __init__(self, paths, target_db_path=None, options=None):
                 self.file_started = MagicMock()
                 self.file_finished = MagicMock()
                 self.file_error = MagicMock()
                 self.progress = MagicMock()
                 self.total = MagicMock()
+                self.flags_cleared = MagicMock()
+                self.start_failed = MagicMock()
                 self.finished = MagicMock()
                 self.deleteLater = MagicMock()
                 self.isRunning = MagicMock(return_value=False)
@@ -587,9 +591,9 @@ class TestImportWorkerTotal:
                             lambda: SimpleNamespace(active_path=active_path))
         monkeypatch.setattr("opensak.db.database.get_session", _fake_session)
         monkeypatch.setattr("opensak.importer.import_gpx",
-                            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None: _result())
+                            lambda p, s, wpts_path=None, progress_cb=None, should_cancel=None, options=None: _result())
         monkeypatch.setattr("opensak.importer.import_zip",
-                            lambda p, s, progress_cb=None, should_cancel=None: _result(created=5))
+                            lambda p, s, progress_cb=None, should_cancel=None, options=None: _result(created=5))
         from opensak.utils.utils import ImportType
         monkeypatch.setattr("opensak.utils.utils.get_import_type",
                             lambda p: import_type_val)

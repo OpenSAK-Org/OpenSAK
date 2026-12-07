@@ -6,7 +6,8 @@ command runs without a window and exits, so it can be scheduled with the
 OS's own tools (Task Scheduler, cron, systemd timers, launchd):
 
     opensak import gpx  <file|folder>... --db "My Caches" [--recursive]
-                        [--move-imported-to DIR]
+                        [--move-imported-to DIR] [--set-user-flag
+                        [--user-flag-only-matched] [--clear-user-flags]]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -159,6 +160,16 @@ def build_parser() -> argparse.ArgumentParser:
                      help="move each file that was imported without errors into "
                           "this folder (created if needed), so the next run "
                           "doesn't import it again")
+    gpx.add_argument("--set-user-flag", action="store_true",
+                     help="set the user flag of every cache in the files, new "
+                          "and updated ones (flags already set stay set)")
+    gpx.add_argument("--user-flag-only-matched", action="store_true",
+                     help="with --set-user-flag: a cache already in the "
+                          "database only gets the user flag, its data is not "
+                          "updated; new caches are added")
+    gpx.add_argument("--clear-user-flags", action="store_true",
+                     help="with --set-user-flag: clear the user flag of every "
+                          "cache in the database before the import")
 
     gsak = sources.add_parser(
         "gsak", parents=[common], help="import a GSAK database",
@@ -259,6 +270,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if getattr(args, "wait", 0) < 0:
         parser.error("--wait expects seconds ≥ 0")
+    if (args.command == "import" and args.kind == "gpx" and not args.set_user_flag
+            and (args.user_flag_only_matched or args.clear_user_flags)):
+        parser.error("--user-flag-only-matched and --clear-user-flags need --set-user-flag")
     if args.command == "run":
         macro_args = _parse_macro_args(args.macro_args)
         if macro_args is None:

@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from opensak.importer.gpx_import_settings import (
     FOLDER_IMPORT_SUFFIXES,
+    GpxImportOptions,
+    before_import,
     companion_wpts,
     folder_import_files,
     import_file,
@@ -106,6 +108,9 @@ class GpxImportReport:
     locations: Optional[UpdateLocationResult] = None
     locations_error: str = ""
     cancelled: bool = False
+    # The steps before the first file failed; no file was imported.
+    error: str = ""
+    flags_cleared: int = 0   # user flags cleared before the import
 
     def total(self, attr: str) -> int:
         return sum(getattr(f.result, attr) for f in self.files if f.result)
@@ -117,7 +122,7 @@ class GpxImportReport:
     @property
     def errors(self) -> int:
         """Files that failed, caches that failed, a failed location update."""
-        count = sum(1 for f in self.files if f.error)
+        count = bool(self.error) + sum(1 for f in self.files if f.error)
         count += sum(len(f.result.errors) for f in self.files if f.result)
         if self.locations is not None:
             count += self.locations.errors
@@ -138,14 +143,20 @@ class GpxImportReport:
                 lines.append(f"  {f.path.name}: not imported (cancelled)")
                 continue
             lines.append(f"  {f.path.name}: {r.created} new, {r.updated} updated, "
+                         f"{_flag_only_text(r.flag_only)}"
                          f"{r.skipped} skipped, {r.waypoints} waypoints, "
                          f"{len(r.errors)} errors")
             lines.extend(f"    - {e}" for e in r.errors_shown())
-        if not self.files:
+        if self.flags_cleared:
+            lines.append(f"  User flags cleared first: {self.flags_cleared}")
+        if self.error:
+            lines.append(f"  Failed before the import: {self.error}")
+        elif not self.files:
             lines.append("  no .gpx or .zip files to import")
         else:
             lines.append(f"  Total: {self.total('created')} new, {self.total('updated')} "
-                         f"updated, {self.total('skipped')} skipped, "
+                         f"updated, {_flag_only_text(self.total('flag_only'))}"
+                         f"{self.total('skipped')} skipped, "
                          f"{self.total('waypoints')} waypoints")
         if self.locations is not None:
             loc = self.locations
@@ -157,27 +168,43 @@ class GpxImportReport:
         return lines
 
 
+def _flag_only_text(count: int) -> str:
+    """The "only flagged" part of a summary line, "" when there are none."""
+    return f"{count} only flagged, " if count else ""
+
+
 # ── Running ─────────────────────────────────────────────────────────────────
 
 def run_gpx_import(
     files: list[Path],
     db_path: Path,
     *,
+    options: Optional[GpxImportOptions] = None,
     geocode: Optional[bool] = None,
     progress_cb: Optional[Callable[[str, int], None]] = None,
     cancel_cb: Optional[Callable[[], bool]] = None,
 ) -> GpxImportReport:
     """Import *files* (see collect_files) into the database at *db_path*.
 
-    *geocode*: fill in missing locations afterwards; None = when the
-    reverse-geocoding feature is on, as the dialog does. *progress_cb(name,
-    caches)* reports progress within a file; *cancel_cb()* returning True
-    stops before the next file. One failing file is reported and the run
-    goes on with the next.
+    *options*: see GpxImportOptions (None = the defaults). *geocode*: fill
+    in missing locations afterwards; None = when the reverse-geocoding
+    feature is on, as the dialog does. *progress_cb(name, caches)* reports
+    progress within a file; *cancel_cb()* returning True stops before the
+    next file. One failing file is reported and the run goes on with the
+    next.
     """
     from opensak.db.database import session_on
 
     report = GpxImportReport(db_path)
+    if options is not None and options.has_steps_before:
+        try:
+            with session_on(db_path) as session:
+                report.flags_cleared = before_import(session, options)
+        except Exception as exc:
+            logger.warning("GPX import into %s: the steps before the import failed",
+                           db_path, exc_info=True)
+            report.error = str(exc) or type(exc).__name__
+            files = []
     for f in files:
         if cancel_cb is not None and cancel_cb():
             report.cancelled = True
@@ -191,7 +218,8 @@ def run_gpx_import(
 
         try:
             with session_on(db_path) as session:
-                rep.result = import_file(f, session, progress_cb=on_progress)
+                rep.result = import_file(f, session, progress_cb=on_progress,
+                                         options=options)
         except Exception as exc:
             logger.warning("GPX import of %s failed", f, exc_info=True)
             rep.error = str(exc) or type(exc).__name__
