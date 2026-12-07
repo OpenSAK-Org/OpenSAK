@@ -954,11 +954,17 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <h3>Interactions</h3>
     <ul>
       <li>Click a pin to select that cache — the detail panel and list row update accordingly.</li>
-      <li>Pins cluster automatically when zoomed out; click a cluster to zoom in.</li>
+      <li>Pins close together are grouped into a numbered cluster when zoomed out; click a cluster to zoom in. The <strong>⁂ button</strong> on the map switches clustering on and off, and the map remembers your choice.</li>
+      <li>Selecting a cache centres the map on it at the zoom you chose. A cache inside a cluster is taken out of it and shown at its real position.</li>
+      <li>The <strong>◎ button</strong> switches between the caches around the selected cache and only that cache with its waypoints, fitted to the map.</li>
+      <li>The <strong>◯ button</strong> draws a separation circle around every physical cache and its physical stages and final — useful when you plan a new hide. The circles follow corrected coordinates; Virtuals, EarthCaches, Webcams, events and Labs get none. They appear once you zoom in. Set the radius (default 0.161 km, the geocaching.com minimum distance) under <strong>Settings → Map</strong>.</li>
       <li>Corrected coordinates are shown as a separate pin (📍) linked to the original.</li>
       <li>Use the <strong>⌂ button</strong> in the toolbar to pan the map to your active home point.</li>
       <li>Right-click anywhere on the map to copy that spot's coordinates — <strong>Copy …</strong> uses your preferred format, <strong>Copy as…</strong> offers the others — or to set them as the selected cache's corrected coordinates.</li>
     </ul>
+
+    <h3>Base maps</h3>
+    <p>The layer switcher at the top right of the map changes the map background: OpenStreetMap, OpenTopoMap, CyclOSM, OSM Humanitarian and the national maps of Switzerland, Austria, France, the Netherlands, Germany and the USA — all of them except Germany with aerial imagery too — need no key. Esri and MapTiler (both with worldwide aerial imagery) and Thunderforest maps work with a free API key of your own. Choose which maps the switcher offers, and enter API keys, under <strong>Settings → Map → Base maps</strong>. Keys are kept in your system's keyring, not in the settings file or a backup. Google and Bing maps are not included because their terms don't allow it.</p>
 
     <h3>Drawing a shape</h3>
     <p>The <strong>✎ button</strong> in the map's corner draws a polygon, a line or points for the <a href="#filter-types">Line/Polygon filter</a>. Click on the map to add points and double-click (or press <kbd>Enter</kbd>) to finish; <kbd>Esc</kbd> cancels. Drag a point to move it, click the middle of an edge to add a point there, and right-click a point to remove it. The same button (or a right-click on the map) then offers:</p>
@@ -1126,7 +1132,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
         <tr><td>Child waypoints</td><td>Code, type, name, comment, date, created-by-user, and count — all criteria must hold for the same waypoint</td></tr>
         <tr><td>Line / Polygon / Points</td><td>Caches within a distance of a line (route or track) or of a set of points, or inside a polygon. Enter points by hand, read them from a GPX/KML/TXT/CSV file, or add all user-flagged caches. Can be inverted with <em>Exclude</em></td></tr>
         <tr><td>Text search</td><td>Searches cache descriptions, logs, and personal notes (hint text excluded by default) with any of the 12 text operators. A positive operator matches if any searched field matches; a negated one (e.g. <em>not contains</em>) only if none does. RegEx searches are slower than plain text</td></tr>
-        <tr><td>WHERE clause</td><td>Raw SQLite expression against the caches table</td></tr>
+        <tr><td>WHERE clause</td><td>Raw SQLite expression against the caches table. GSAK's functions work here with GSAK's arguments: <code>g_Distance()</code>, <code>g_Bearing1()</code>, <code>g_Bearing2()</code> and <code>g_Project()</code> to measure from any point without changing the centre, <code>g_RegEx()</code> for regular expressions and <code>g_GcDate()</code> / <code>g_GcDate2()</code> for log dates — so GSAK filters that use them import as working SQL</td></tr>
       </tbody>
     </table>
 
@@ -1227,6 +1233,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
       <li><strong>Optimize</strong> refreshes the statistics SQLite uses to find the fastest way to run a filter or draw the map. OpenSAK also does this by itself when a database is opened, closed or switched, and after imports, deletes and moves, so you rarely need it.</li>
       <li><strong>Checkpoint</strong> writes the WAL file (<em>.db-wal</em>) back into the database and empties it.</li>
       <li><strong>Compact…</strong> gives free space inside the file back to the disk. Deleting or moving caches leaves free space behind that the file doesn't release by itself. OpenSAK only compacts when it pays off, shows how much it expects to save, checks there is enough free disk space, and offers to make a backup first (ticked for databases above 100 MB). It takes about as long as copying the file.</li>
+      <li><strong>Repair…</strong> checks the data in the database, like GSAK's Repair/Defrag, without changing anything at first. It looks for rows whose cache no longer exists, broken waypoint links, missing or out-of-range coordinates and ratings, dates in a format OpenSAK doesn't use or that can't be read, GSAK's 1970-01-01 "no date" placeholder, log, waypoint and trackable counts that don't match, and caches with your own found log that aren't marked as found. It lists each problem with examples (<strong>Copy list</strong> copies them for a spreadsheet), and fixes only the problems you tick, after a backup that is ticked by default. Problems marked <em>Report only</em> have no safe automatic fix — check those caches yourself. Afterwards it optimizes the database, and compacts it when that is worth it.</li>
     </ul>
 
     <h3>Backing Up</h3>
@@ -1410,7 +1417,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <h3>Export Options</h3>
     <ul>
       <li>Choose GPX or GGZ format</li>
-      <li>Choose how many logs per cache to include</li>
+      <li><strong>Content options from</strong> picks where child waypoints, logs, the user note, the GPX version and corrected coordinates come from: <em>Default</em>, the last file export, or a saved export setting (see <a href="#file-export">File Export</a>). <strong>Edit</strong> changes them. <em>Default</em> exports corrected coordinates, all child waypoints and logs, GPX 1.0, without GSAK fields.</li>
       <li>Corrected coordinates are exported as the primary coordinate (original stored separately)</li>
     </ul>
   </section>
@@ -1432,6 +1439,15 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <p>All exports use the caches currently visible in the list (respecting the active filter). You can limit the export to the first <em>N</em> caches, and choose whether caches with corrected coordinates are exported with those or with their original coordinates.</p>
     <p>Set the <strong>Folder</strong> and <strong>File name</strong> once and later exports go straight there, without a save dialog. The file name can be fixed text or use variables, for example <code>{database}_{date}</code>: <code>{database}</code>, <code>{filter}</code>, <code>{center}</code>, <code>{date}</code>, <code>{time}</code>, <code>{datetime}</code>, <code>{format}</code> and <code>{count}</code>, among others — the info button next to the field lists them all, and a preview shows the exact file that will be written. <strong>If the file exists</strong> decides whether OpenSAK asks, overwrites or skips.</p>
     <p>Save the dialog's settings under a name with <strong>Export settings</strong> and load them again later; OpenSAK also remembers the settings you used last.</p>
+    <p>The <strong>Content (GPX/GGZ)</strong> options decide what goes into each cache:</p>
+    <ul>
+      <li><strong>Child waypoints</strong> — all, only flagged, only unflagged, none, or only the child waypoints without their caches (GPX only). Each child waypoint keeps its own code, unique within its cache.</li>
+      <li><strong>Max. logs per cache</strong> — only the newest <em>N</em> logs (0 = all). <strong>Always include my own logs</strong> keeps yours even when the limit would leave them out.</li>
+      <li><strong>User note as first log</strong> — writes your user note as an extra "Write note" log, as GSAK does, for apps and devices that only show logs.</li>
+      <li><strong>GPX version</strong> — 1.0 is the Pocket Query format that Garmin devices read; 1.1 is the newer standard some apps need.</li>
+      <li><strong>Include GSAK fields</strong> — writes GSAK's own fields too: user flag, lock, DNF, watch, user data 1–4, the coordinates before correction, FTF, favourite points, GC note and custom fields. GSAK and OpenSAK read them back from the file, so they survive a round trip. Turn it off for files meant for other apps and devices.</li>
+      <li>The cache limit can count <strong>caches</strong> or <strong>waypoints</strong> (a cache together with its child waypoints, like GSAK's "max waypoints"). A cache is exported with all its children or not at all.</li>
+    </ul>
     <p><strong>Final Location waypoint at corrected coordinates</strong> (GPX / GGZ) adds a child waypoint "Final Location" at the corrected coordinates of every cache that has them, also when no other child waypoints are exported. Phone apps that refresh a cache online replace its coordinates with the listing's and lose your solution, but keep its waypoints. A cache that already has a Final Location at the corrected coordinates doesn't get a second one, and OpenSAK skips the added waypoint when the file is imported again.</p>
 
     <h3>Names and texts (GPX / GGZ)</h3>
@@ -1741,6 +1757,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
 
     <h3>Map Tab</h3>
     <p>Turn the map on or off, limit how many caches the map shows (nearest to your active home point first — much faster on large databases), and set the radius and cache limit for the split-screen map around the selected cache. <strong>Map tile cache</strong> sets how much disk space map tiles you have viewed may use (default 200 MB, <em>Off</em> to keep none; <strong>Clear cache</strong> empties it at once): areas you viewed online show again without an internet connection for about a week. Where no tiles are available, the map says <em>Offline – map tiles unavailable</em>, and the cache pins still work. Changes take effect after a restart.</p>
+    <p><strong>Cluster radius</strong> sets how close pins must be, in screen pixels, to be grouped into a cluster (smaller values show more single pins). <strong>Cache labels</strong> writes each cache's name or GC code under its pin once you zoom in. <strong>Separation circle radius</strong> sets the circles drawn by the ◯ button on the map (<em>Off</em> hides the button). <strong>Base maps</strong> chooses which maps the map's layer switcher offers, with a field for each provider's API key where one is needed.</p>
 
     <h3>Geocaching.com Tab</h3>
     <table>
@@ -1975,7 +1992,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <div class="callout tip"><div class="callout-icon">💡</div><div>OpenSAK is free and open-source software released under the MIT licence. Contributions of any kind — code, translations, documentation, or testing — are very welcome.</div></div>
 
     <p style="margin-top:2rem;color:var(--ink-light);font-size:0.85rem;font-style:italic;">
-      This guide was generated from the OpenSAK source code (v1.23.0-beta.14). Last updated November 2026.
+      This guide was generated from the OpenSAK source code (v1.23.0-beta.14). Last updated December 2026.
     </p>
   </section>
 

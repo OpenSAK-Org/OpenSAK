@@ -4,874 +4,253 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [1.23.0-beta.14] — 2026-12-06
+## [1.23.0] — 2026-12-07
 
-### Fixed
-  GPX export no longer gives several child waypoints of one cache the same code — e.g. GSAK stages STAGE1, STAGE2 … sharing   prefix ST (#1470)
-
----
-
-## [1.23.0-beta.13] — 2026-12-05
-
-> Headline: **Installing macros works with security software.**
-> Macros with images, such as RoadSheet and OptimizePQs, could not be
-> installed from OpenSAK-Macros when security software blocked the
-> image. No new features. This is planned as the last beta before
-> v1.23.0.
+> First stable release of the 1.23.0 cycle. Replaces the `1.23.0-beta.1`
+> … `1.23.0-beta.14` builds — see git history for the detailed
+> beta-by-beta log. Headlines of this cycle: **macros without a window** —
+> `opensak run` and new command-line exports and database commands, so
+> Task Scheduler, cron, systemd or launchd can do the work overnight;
+> **install and update shared macros** straight from the Macro manager, and
+> a **Macros toolbar**; **GPX/GGZ export like GSAK's**, with GSAK's own
+> fields, special tags and many new options; **a map that works offline**,
+> with more base maps, aerial imagery and separation circles; **Repair…**
+> for a database's data; **Cancel** for long jobs; and a **GSAK import that
+> is 6–8× faster**.
 >
-> New texts in the user interface are machine-translated for all
-> languages except English and Danish. Corrections are welcome.
-
-### Fixed
-
-- **Installing macros from OpenSAK-Macros works when security software
-  blocks a file (#1457)** — Norton's Ransomware Protection stopped
-  macros with images (RoadSheet, OptimizePQs) from installing: the
-  macro and README were written, but the macro did not show as
-  installed. OpenSAK now writes a blocked file another way, and if an
-  image or README still can't be written, the macro is installed anyway
-  and you are told which files are missing. An install that fails
-  because of a blocked file now says that security software may be the
-  cause. Reported by ianwok.
-
----
-
-## [1.23.0-beta.12] — 2026-12-05
-
-> Headline: **Editing a lab cache keeps it a lab cache.**
-> Adventure Lab caches and other caches without a GC code no longer
-> turn into custom waypoints when you edit them. No new features. This
-> is planned as the last beta before v1.23.0.
-
-### Fixed
-
-- **Editing an Adventure Lab cache no longer turns it into a custom
-  waypoint (#1452)** — lab caches and other non-GC caches now open as
-  geocaches in the Edit cache dialog, so Save keeps their type,
-  container, D/T, found status and code. Before, they opened as custom
-  waypoints with the type "Parking Area", and Save wrote that back.
-  Reported by FriedrGo. Contributed by nagisml.
-
----
-
-## [1.23.0-beta.11] — 2026-12-03
-
-> Headline: **One more found-date fix.**
-> A find logged on an exact hour in the evening in the Americas is no
-> longer shown a day late. No new features. This is planned as the last
-> beta before v1.23.0.
-
-### Fixed
-
-- **Find dates on an exact hour (#1416)** — OpenSAK read any log time on
-  an exact hour as one of geocaching.com's fixed website times and kept
-  its UTC date. Pocket Queries store log times to the minute, so about one
-  real log in sixty is on an exact hour, and an evening find in the
-  Americas could show the next day. Only the times geocaching.com
-  actually uses (7 AM, noon and 7 PM Pacific, and noon UTC) are now read
-  that way. Re-import your My Finds Pocket Query to update existing found
-  dates. Reported by C3GPS.
-
----
-
-## [1.23.0-beta.10] — 2026-12-02
-
-> Headline: **Found dates and Last 4 Logs.**
-> A find stamped exactly midnight UTC in a Pocket Query is no longer
-> shown a day late in the Americas, and Mark as Found updates Last 4
-> Logs at once. No new features. This is planned as the last beta
-> before v1.23.0.
-
-### Fixed
-
-- **Find dates at midnight UTC (#1416)** — a find stamped exactly
-  midnight UTC in a Pocket Query is no longer shown a day late in the
-  Americas. GSAK exports and finds marked in OpenSAK, which store a bare
-  date this way, are read as before. Re-import your My Finds Pocket
-  Query to update existing found dates. Reported by C3GPS.
-- **Mark as Found updates Last 4 Logs (#1421)** — marking a cache as
-  found, or changing its found date, now updates Last 4 Logs, the log
-  count, the last log date and the last found date at once. Reported by
-  ianwok.
-
----
-
-## [1.23.0-beta.9] — 2026-12-02
-
-> Headline: **Macros keep OpenSAK responsive.**
-> Long macros no longer freeze the windows: pauses, long Lua loops, slow
-> SQL statements and exports keep OpenSAK painting, and Cancel works
-> while they run. Moving or copying caches no longer makes the next
-> import add every log twice. No new features. This is planned as the
-> last beta before v1.23.0.
-
-### Fixed
-
-- **Macros no longer freeze OpenSAK (#1398)** — while a macro waits in
-  `opensak.sleep()`, runs a long Lua loop or a slow SQL statement, the
-  windows keep painting and the desktop no longer reports OpenSAK as
-  "not responding". Cancel stops the macro at once. `opensak.export_gpx()`
-  and `opensak.export_file()` now show a progress window with Cancel;
-  a cancelled export leaves no file behind. Contributed by nagisml.
-- **Moving or copying caches doubled the logs at the next import
-  (#1418)** — the copied logs lost their log IDs, so the next GPX or
-  Pocket Query import into the target database added every log again.
-  Logs now keep their IDs.
-- **Browse OpenSAK-Macros: column widths can be changed, and macro names
-  are no longer cut off (#1407)** — long permission lists no longer push
-  the name out of view; the full list is in the tooltip. Contributed by
-  nagisml.
-- **Right-click menu entries are aligned again (#1410)** — the
-  corrected-coordinates entry indented all the other entries.
-  Contributed by nagisml.
-
-### For developers
-
-- **Compact macro API reference (#1426)** — `docs/macros/api-compact.md`
-  is generated from the same registry as `docs/macros/api.md`, without
-  examples, e.g. to give an AI chat that writes a macro. Contributed by
-  nagisml.
-
----
-
-## [1.23.0-beta.8] — 2026-11-28
-
-> Headline: **Fixes before v1.23.0.**
-> The Export dialog's Export button is reachable again, imports keep the
-> waypoints you added yourself, and GPX exports match GSAK in three more
-> details. Macros no longer freeze OpenSAK while waiting for a web site.
-> No new features. This is planned as the last beta before v1.23.0.
-
-### Fixed
-
-- **File → Export: the Export button was cut off (#1397)** — the export
-  options added in this release made the dialog taller than most
-  screens, so the bottom of it, including the Export button, could not
-  be reached, and the dialog could not be resized. The options now
-  scroll, the Saved settings row and the Export and Close buttons stay
-  visible at the bottom, and the dialog remembers the size you give it.
-  Reported by René Klitgaard.
-- **Imports keep your own waypoints (#1388)** — importing a GPX or
-  Pocket Query no longer deletes the waypoints you added yourself, in the
-  waypoint dialog or with a macro. A file that brings one of your
-  waypoints back, such as an OpenSAK or GSAK export, updates it instead
-  of adding a copy. Contributed by nagisml.
-- **Macros no longer freeze OpenSAK while waiting for a web site
-  (#1391)** — while `opensak.get_url()` waits for a slow server, OpenSAK
-  keeps responding and its progress window keeps updating; Cancel stops
-  the wait at once. Contributed by nagisml.
-- **GPX export: same-day logs in GSAK's order (#1385)** — when a cache
-  has several logs on the same day, the export now orders them as GSAK
-  does, and a log limit keeps the same logs. c:geo no longer shows an
-  older "Needs Maintenance" log ahead of a later "Found it" from that
-  day. `%last4` in export names uses the same order. Contributed by
-  nagisml.
-- **GPX export: owner shown for caches without one (#1386)** — caches
-  that have only a "placed by", such as Adventure Labs, now export it as
-  the owner, so c:geo and GCDroid no longer show an empty owner.
-  Contributed by nagisml.
-- **GPX/LOC export: no made-up size for caches without a container
-  (#1390)** — caches with no container size are now exported as "Not
-  chosen" instead of "Regular" (GPX) or "Unknown" (LOC). Contributed by
-  nagisml.
-
----
-
-## [1.23.0-beta.7] — 2026-11-26
-
-> Headline: **Repair a database, more base maps and shared macros.**
-> Repair… checks a database like GSAK's Repair/Defrag and fixes only what
-> you tick, after a backup. The map gets aerial imagery and national
-> topographic maps, the Macro manager can install and update macros from
-> OpenSAK-Macros, and the ◎ button shows only the selected cache. Plus
-> fixes for GSAK dates, the Virtual container, log IDs in GPX exports,
-> MTP exports on Windows and the macro sandbox.
->
-> New texts in the user interface are machine-translated for all
-> languages except English and Danish. Corrections are welcome.
-
-### Added
-
-- **Repair the database's data (#1051)** — File → Manage databases… →
-  Maintenance… → Repair… checks the data in a database without changing
-  it, like GSAK's Repair/Defrag. It lists what it found, with examples,
-  and fixes only the problems you tick, after a backup that is ticked by
-  default. For example, it deletes rows whose cache no longer exists and
-  fixes broken waypoint links. It then optimizes the database and
-  compacts it when it is worth it. Contributed by nagisml.
-
-- **Repair dates (#1051)** — Repair… also finds dates in a format OpenSAK
-  doesn't use and converts them, and clears GSAK's 1970-01-01 "no date"
-  placeholder. It can also clear dates that can't be read (which stopped
-  a cache from loading); that fix is not ticked by default. Contributed
-  by nagisml.
-
-- **Repair log totals and the found mark (#1051)** — Repair…
-  recalculates each cache's log, waypoint and trackable counts and last
-  log dates from what is in the database, showing old → new. It also
-  marks caches as found when they have one of your own found logs. A
-  found mark is never removed. Contributed by nagisml.
-
-- **More base maps, including aerial imagery (#747)** — a layer switcher
-  on the map, and Settings → Map → Base maps to switch each map on or
-  off. No key is needed for OpenTopoMap, CyclOSM, OSM Humanitarian and
-  the national maps of Switzerland, Austria, France, the Netherlands,
-  Germany and the USA. Esri, MapTiler and Thunderforest maps work with
-  your own API key, which is kept in the system keyring, not in the
-  settings file or a backup. Google and Bing are not included because
-  their terms don't allow it. Contributed by nagisml.
-
-- **Install and update macros from OpenSAK-Macros (#1342)** — the Macro
-  manager's OpenSAK-Macros button can browse and install the shared
-  macros, check for updates and update them all. A new column shows
-  each macro's state (up to date, update available, changed locally,
-  withdrawn). Settings → Advanced can check for updates at startup, at
-  most once a day. Nothing is installed, updated or removed without
-  asking. Contributed by nagisml.
-
-- **`opensak.macro_info()` (API 5)** — a macro can read its own header
-  (Name, Author, Version, Requires-API, Description, Headless,
-  Permissions, Network) instead of repeating the values in its code.
-  Contributed by nagisml.
-
-- **Show only the selected cache on the map (#1328)** — the ◎ button on
-  the main map switches between the caches around the selected cache and
-  only that cache with its waypoints, fitted to the map. Until now this
-  needed a split-screen cache limit of 1 in Settings. The choice is
-  remembered and is off by default. Contributed by nagisml.
-
-### Changed
-
-- **Macros can contact web sites in stable releases too (#1195)** —
-  `opensak.get_url()` is no longer beta-only. Each web site still needs
-  your approval per macro. Macro API 5 is the API of OpenSAK 1.23.0:
-  a macro written for API 5 keeps working in later releases.
-
-- **Macro sandbox: Windows device paths and case-insensitive protected
-  paths (#1359)** — on Windows, macros can no longer use device names
-  such as `CON`, `NUL` or `COM3.gpx`, alternate data streams or `\\.\`
-  paths. An export file name that is a device name becomes `_COM3`. The
-  protected OpenSAK files are matched in any letter case and through
-  hard links, so on macOS, for example, `…/OPENSAK/bootstrap.json` is
-  refused too. Contributed by nagisml.
-
-### Fixed
-
-- **Location lookup: no state or county from the neighbouring country
-  (#1379)** — near a border, a cache could get the country it lies in
-  but a state or county from the country next door, e.g. Switzerland /
-  Vorarlberg / Bludenz in Graubünden, or Baden-Württemberg for caches in
-  the Rhine. The boundary layers come from different sources and don't
-  follow exactly the same borders. The lookup now skips a state or county
-  that belongs to another country than the one it found, and leaves the
-  field empty if nothing else fits. Run Tools → Update location → Update
-  all waypoints to correct caches that already have such values.
-
-- **GSAK import: 1970-01-01 is read as "no date" (#1349)** — GSAK writes
-  that date into empty date fields. The import stored it as a real date,
-  which brought back the dates a database repair had cleared.
-  Contributed by nagisml.
-
-- **GPX/GGZ export to a phone or GPS over MTP failed on Windows
-  (#1346)** — it stopped with "'MTPPath' object has no attribute
-  'with_name'". The export is now written to a local folder first and
-  copied to the device once it is complete. Contributed by nagisml.
-
-- **Removing a macro left its saved settings behind (#1342)** — with
-  "Also delete its data" ticked, its saved settings and remembered form
-  values are now deleted too, so a macro installed later at the same
-  place no longer picks them up. Contributed by nagisml.
-
-- **GSAK's LastGpxDate one day early in the GPX export (#1362)** — east
-  of UTC, every cache and child waypoint got the day before the date
-  GSAK shows. The user-note log now has the note's local date at 08:00,
-  as GSAK writes it. Contributed by nagisml.
-
-- **GSAK filters with LastGPXDate, Created or LastUserDate compared
-  dates one day early (#1363)** — an imported filter now compares these
-  columns as GSAK's local dates. Before, for example, a FavPoints-per-day
-  filter also let in caches that GSAK leaves out. Contributed by nagisml.
-
-- **GSAK import turned the container "Virtual" into "Not chosen"
-  (#1372)** — a cache now gets the same container whether it comes from
-  a GSAK database or a GPX file. "Virtual" is a new choice in the
-  container filter, and an imported GSAK filter with Virtual ticked
-  keeps it. Existing Virtual, Webcam and Lab Caches stored as "Not
-  chosen" get "Virtual" when the database is opened (schema 30).
-  Contributed by nagisml.
-
-- **GPX/GGZ export wrote OpenSAK's internal log IDs (#1373)** — tools
-  that read the log ID, such as c:geo, got values like
-  `GC19FJ0_1394478404`. The export now writes the plain geocaching.com
-  log ID (`1394478404`), as GSAK does. Re-importing such a file no
-  longer adds a second copy of logs without a real ID. Contributed by
-  nagisml.
-
-- **German texts address you consistently as "Sie" (#1380)** — the
-  German and Swiss German translations mixed "Sie" and "du", used two
-  kinds of dashes and wrote the state label two ways. Contributed by
-  nagisml.
-
-## [1.23.0-beta.6] — 2026-11-19
-
-> Headline: **GSAK habits in the cache list and filters.** An optional
-> Row number column, F8 to show only flagged caches (plus GSAK's keys
-> for the other flag actions), the attribute filter with its Yes/No
-> boxes next to the names, and found dates that match the day you
-> logged. Plus fixes for the map, macros, imports, GPX exports and
-> keyboard shortcuts.
->
-> New texts in the user interface are machine-translated for all
-> languages except English and Danish. Corrections are welcome.
-
-### Added
-
-- **Row number column (#545)** — an optional column, as in GSAK, that
-  numbers the caches 1, 2, 3 … in the order the list is filtered and
-  sorted right now. Choose it in View → Choose columns…; it is added as
-  the first column. It can't be sorted and nothing is stored.
-
-- **Show flagged caches only, and GSAK's keys for user flags (#1314)** —
-  Waypoint → User flags → Show flagged caches only (F8); Esc shows all
-  caches again. Set flag on caches in filter is Shift+F6, Clear flag on
-  caches in filter Shift+F7 and Clear all flags F7. All four can be
-  changed in Help → Keyboard Shortcuts…; a macro that already uses one
-  of these keys keeps it.
-
-### Changed
-
-- **Selecting a cache inside a cluster shows only that cache (#1324)** —
-  the selected cache is taken out of its cluster and shown at its real
-  position; the rest stays clustered and the zoom is kept. The whole
-  cluster used to fan out, with every pin away from its real position.
-
-- **Attribute filter: Yes/No/Any before the names (#796)** — the boxes
-  now come first, with the attribute name right after them, so they stay
-  next to the names however wide the dialog is. Rows have alternating
-  colours.
-
-- **Column list in the View window is alphabetical (#1321)** — sorted by
-  the rules of your language, so a column is easy to find among 50+.
-
-- **Owner name, Source and GPX symbol are centered (#733)** — like the
-  other short values. Only names, codes and long free text such as Hints
-  and Notes are left-aligned.
-
-- **"Add corrected coordinates" is toned down for most cache types
-  (#1335)** — the prompt in the detail panel stays orange for Multi,
-  Mystery, Wherigo and Letterbox Hybrid caches and is grey for all other
-  types. It can still be used for every cache.
-
-### Fixed
-
-- **Found dates one day late for evening finds (#875)** — log dates come
-  as UTC timestamps, so a find logged in the evening in the Americas
-  showed the next day. Found and DNF dates are now the date the log was
-  written for: geocaching.com's fixed website times keep their date, and
-  real app times of your own logs are read in your local time zone, like
-  GSAK's log date correction. Existing databases are corrected the next
-  time the caches are imported.
-
-- **A macro filter could be replaced by the full cache list (#1325)** —
-  `opensak.clear_filter()` followed by `opensak.filter{}` sometimes
-  showed every cache while the filter stayed active. Contributed by
-  nagisml.
-
-- **GPX/GGZ exports that c:geo couldn't read (#1329)** — invalid control
-  characters (for example in Adventure Lab descriptions from GSAK) are
-  left out, and line breaks are no longer doubled on Windows.
-  Contributed by nagisml.
-
-- **Trackable names starting with `<BR>` after a GSAK import (#1331)** —
-  the tag is removed on import, and from names already imported when the
-  database is opened (database version 29). Contributed by nagisml.
-
-- **Waypoints without a cache were dropped silently (#648)** — importing
-  a Pocket Query's -wpts.gpx without its caches ended as a success with
-  every count at 0. The import now warns how many waypoints were
-  skipped. The import window also shows the importer's other warnings,
-  which it never did.
-
-- **Reset all in Keyboard Shortcuts removed three keys (#1327)** — Clear
-  filter (Esc), Maximize map (F11) and Pop-out map (Ctrl+Shift+M) kept no
-  key until OpenSAK was restarted.
-
-- **A key removed in Keyboard Shortcuts came back after a restart
-  (#1336)** — the default key returned the next time OpenSAK started.
-  A removed key now stays removed until you set one again or click
-  Reset all.
-
----
-
-## [1.23.0-beta.5] — 2026-11-16
-
-> Headline: **GPX/GGZ export like GSAK's.** Exported files now follow
-> GSAK's file structure and can carry GSAK's own fields — user flag, lock,
-> user data and custom fields — so they survive a round trip through GSAK
-> and back. New options choose child waypoints, logs, the user note, GSAK's
-> special tags and a Final Location waypoint for solved caches, also for
-> Send to GPS. Distance, sorting and distance filters now use corrected
-> coordinates, so a solved mystery next to you is no longer "far away".
-> Also fixes for the filter dropdown, the detail panel and an empty list
-> after clearing flags.
->
-> The new texts are machine-translated in all languages except Danish and
-> English — corrections from native speakers are very welcome.
-
-### Added
-
-- **GPX/GGZ export options for children, logs, user note and GPX version
-  (#775)** — the file export dialog, saved export settings and
-  `opensak.export_gpx{}` can export all, only flagged, only unflagged or
-  no child waypoints (or only the child waypoints), limit the logs per
-  cache (optionally always keeping your own), write the user note as a
-  first log as GSAK does, write GPX 1.1 instead of 1.0, and count the
-  record limit in waypoints instead of caches. **Send to GPS** takes
-  these options from "Default", the last file export or a saved export
-  setting, with an **Edit** button for them (#1093). The defaults keep
-  today's files. Contributed by nagisml.
-
-- **GPX/GGZ export with GSAK's own fields (#1169)** — the new option
-  **Include GSAK fields** (on by default for file exports, off for Send
-  to GPS) writes GSAK's full `gsak:wptExtension`: user flag, lock, DNF,
-  watch, user data 1–4, the coordinates before correction, FTF,
-  favourite points, GC note, custom fields and the child waypoint
-  fields. The GPX import reads them back, matching custom fields by
-  name, so a round trip through GSAK or OpenSAK keeps them. Which file
-  came from which program is now decided by `<gpx creator>`, so found
-  status (#766) stays right for OpenSAK's own files. Contributed by
-  nagisml.
-
-- **Special tags in the GPX/GGZ export (#454)** — templates for the
-  waypoint name (with a maximum length), the description (optionally
-  also the cache name) and an extra first log, filled per cache with
-  GSAK's special tags such as `%Name`, `%Dif`, `%Hint`, `%LastFound`
-  or `%FavPoints`. A GPS that shows logs but no hint can show it this
-  way. Also characters to remove from names and texts. In the file
-  export dialog, saved export settings and `opensak.export_gpx{}`; the
-  User Guide lists the tags. The extra log is skipped on re-import.
-  Contributed by nagisml.
-
-- **Final Location waypoint at the corrected coordinates (#1303)** — a
-  new GPX/GGZ export option adds a "Final Location" child waypoint at a
-  solved cache's corrected coordinates, so a phone app that replaces the
-  coordinates on an online refresh still keeps the solution. Only the
-  file changes, not the database; a Final Location already at those
-  coordinates isn't duplicated, and the GPX import skips the added
-  waypoint. In the file export dialog, saved export settings and
-  `opensak.export_gpx{ corrected_final_wp = true }`. Contributed by
-  nagisml.
-
-- **`opensak.set_center()` in `opensak run` (#1304)** — a macro run
-  without a window can now change the centre point, so one that writes a
-  file per location (set the centre, sort by distance, export the nearest
-  caches) also runs from Task Scheduler, launchd, cron or systemd. As in
-  OpenSAK, distance and bearing are recalculated, so sorting by distance
-  and distance filters work right after it; it needs a write approval or
-  `--allow-write`. The new centre lasts for the run only: when the run
-  ends, also after an error, every database it changed gets its own
-  centre and distances back, and the centre OpenSAK shows stays as it
-  was. Follow-up to #1203. Contributed by nagisml.
-
-### Changed
-
-- **GPX/GGZ export follows GSAK's file structure (#700)** — the header
-  is GPX 1.0's own (`desc`, `author`, `time`, `keywords`, `bounds`)
-  instead of a 1.1 `<metadata>` element that made the file invalid GPX
-  1.0. Caches get `<ele>`, `<desc>` "Name by Owner (D/T)" and
-  `<urlname>`, in GSAK's element order; hints, descriptions, attributes,
-  logs and travel bugs (now exported) are always written, empty where
-  there is nothing. Child waypoints keep their original code as
-  `<name>`. The GPX import now keeps a travel bug's `id`, so travel bugs
-  survive an export and re-import. Contributed by nagisml.
-
-### Fixed
-
-- **The detail panel no longer shows a cache the filter hides (#1313)** —
-  after setting a filter that leaves out the cache shown in the detail
-  panel, the panel kept showing it, as if it still matched. The panel is
-  now emptied, as when a database is opened. A cache that is still in the
-  list stays shown.
-
-- **An empty list after Clear all flags is explained (#1315)** — with a
-  filter such as "User flag = set" active, **Clear all flags in database**
-  left an empty cache list with no explanation, as if the data were gone.
-  When clearing or setting flags, deleting caches or moving them to another
-  database leaves the active filter with no caches, OpenSAK now asks
-  whether to clear the filter. Reported by Peter Floyd.
-
-- **The filter dropdown shows the filter that is applied (#1308)** — after
-  loading a saved filter profile, changing its criteria in **Set filter**
-  (or clicking **Reset all tabs**) and clicking Apply, the toolbar dropdown
-  still showed the old profile, and that profile was stored for the
-  database, so it came back instead of the new filter when the database was
-  opened again. A status-bar count click (Found, Owned, Inactive) and a
-  macro's `opensak.filter{}` label were also stored as if they were
-  profiles. Now only a saved profile applied unchanged is shown and stored
-  as the active profile; any other filter shows "Active (unsaved)", with
-  its name in the 🔍 label, the info bar, `opensak.filter_name()` and
-  `{filter}` in export file names. **Reset all tabs** also sets the
-  dialog's profile back to "None". Reported by nagisml.
-
-- **Distance and bearing use corrected coordinates (#1307)** — for a cache
-  with corrected coordinates, distance and bearing were measured to its
-  listed position, so a solved mystery next to the centre looked as far away
-  as its listing. They are now measured to the corrected coordinates, as
-  GSAK does: the Distance and Bearing columns, sorting by distance (also
-  `opensak.sort("distance")`), the distance and direction filters (also
-  `opensak.filter{ distance = ... }`), and an export or Send to GPS of the
-  nearest caches. Setting or clearing corrected coordinates updates the
-  cache's distance at once, also from a macro. Existing databases are
-  recalculated once on the first start. The distance between the listed and
-  the corrected coordinates in the corrected-coordinates dialog is
-  unchanged. Reported by nagisml.
-
----
-
-## [1.23.0-beta.4] — 2026-11-13
-
-> Headline: **Cancel for long jobs.** Imports, exports, Send to GPS and
-> Move/Copy caches can now be stopped with Cancel or Escape, without
-> leaving a half-written file or a cache in two databases. KML export of
-> very large databases no longer runs out of memory, and deleting many
-> caches shows that OpenSAK is working. For macro writers: the clipboard,
-> JSON, `opensak.inspect()` and `opensak.log_vars()` for debugging, and
-> macros can change a cache's description.
->
-> The new texts are machine-translated in all languages except Danish and
-> English — corrections from native speakers are very welcome.
-
-### Added
-
-- **Macros can use the clipboard (#1227)** — `opensak.set_clipboard(text)` and
-  `opensak.get_clipboard()` are GSAK's `Clip` and `GetClipText`, e.g. to paste
-  a downloaded page into a regex tester, or to try a macro on different texts.
-  The clipboard may hold private text, so reading it asks the user first, once
-  per run; a macro declares this with `read-clipboard` in its `Permissions`
-  header. Contributed by nagisml.
-- **Macros can read and write JSON** — `opensak.json.decode(text)` and
-  `opensak.json.encode(value)`, so a macro no longer needs a JSON parser of its
-  own, e.g. for what `opensak.get_url()` downloads. A null is absent (`nil`) by
-  default; the `null` option puts a value of your choice in its place and
-  writes it back as null. Contributed by nagisml.
-- **Macros can log their variables (#1276)** — for debugging,
-  `opensak.log_vars()` writes the variables in scope at that line to the log,
-  one `name = value` line each: locals, arguments and upvalues, tables on one
-  line. With `{ globals = true }` the globals the macro added or changed are
-  listed too. The new example macro `debugging_a_macro.lua` shows it next to
-  `opensak.log()` and `opensak.inspect()`. Contributed by nagisml.
-- **Macros can show what a table holds (#1275)** — `opensak.inspect(value)`
-  writes any value out as readable text: nested tables indented, keys sorted,
-  strings quoted, a table inside itself as `<cycle>`. `opensak.log()` now does
-  the same for a table, where it showed only the table's address. Contributed
-  by nagisml.
-- **Macros can change a cache's description and changed date** —
-  `opensak.update()` and `opensak.insert{}` take `description` (a table like
-  the one `opensak.description()` returns) and `changed_date`, which until now
-  needed `opensak.sql_write()`. Caches read by macros have the new field
-  `changed_date`. Contributed by nagisml.
-
-- **Cancel for imports, exports, Send to GPS and Move/Copy (#1265)** —
-  while a GPX/PQ import, a GPX/LOC/GGZ, KML or POI export, Send to GPS or
-  Move/Copy caches runs, the dialog's Close button reads **Cancel** and
-  stops it; Escape does the same. An import stops after the caches being
-  saved (those imported so far are kept); an export writes no file and
-  leaves a previous one as it was; Move/Copy stops between groups of
-  caches, so a cache is never left in both databases. Cancel in **Download
-  boundary data** now also stops the download between packs instead of
-  only before it starts. Contributed by nagisml.
-
-### Fixed
-
-- **Deleting many caches shows that OpenSAK is working (#645)** —
-  **Delete all caches in filter** and **Delete flagged caches** now show a
-  wait cursor and "Deleting N caches…" in the status bar while they run.
-  A large delete could look like nothing happened: measured on the current
-  version it takes about 2 seconds for 60,000 caches (longer on a slow disk
-  or with a virus scanner), and the list and map no longer freeze
-  afterwards, since they are reloaded in the background.
-
-- **KML export of large databases no longer runs out of memory (#1078)** —
-  the KML export (File export, the KML export dialog and macros using
-  `opensak.export_file(..., "kml")`) now writes the file one cache at a
-  time instead of building the whole document in memory, as the
-  GPX/LOC/GGZ export has done since #1075. A database with 100,000+
-  caches made OpenSAK crash. The content of the file is unchanged; a
-  failed or cancelled export keeps the previous file. Contributed by
-  nagisml.
-
----
-
-## [1.23.0-beta.3] — 2026-11-12
-
-> Headline: **macros without a window, and a Macros toolbar.**
-> `opensak run` runs a macro from Task Scheduler, launchd, cron or
-> systemd, and `opensak export gpx` and `opensak db list|backup|check`
-> export, back up and check databases the same way. Put your favourite
-> macros on the new Macros toolbar with one tick in the Macro manager,
-> and hold Shift when starting a macro to change its saved options.
-> Macro API 5 brings these to macros, together with GSAK's distance,
-> bearing, projection, regex and date functions in SQL — so more GSAK
-> filters now import as working SQL.
->
-> The new texts are machine-translated in all languages except Danish and
-> English — corrections from native speakers are very welcome.
+> **Upgrading from 1.22.0:** the first time you open each database, OpenSAK
+> updates it to a new format and first saves an untouched copy of it (see
+> *Before you upgrade* below). Texts new in this release are
+> machine-translated in all languages except Danish and English —
+> corrections from native speakers are very welcome.
 
 ### Added
 
 - **Run macros without a window: `opensak run` (#1203)** — runs a Lua
-  macro from the command line, so Task Scheduler, launchd, cron or
-  systemd can run it unattended. The macro can be a path, or a file name
-  or Name from the macros folder. Options: `--db`, `--arg name=value`,
-  `--yes`, `--allow-write`, `--allow-folder`, `--wait`, `--json`,
-  `--quiet` and `--log-file`. A question never blocks the run: it is
-  answered from `--arg`, a remembered form value or `--yes`; otherwise
-  the run stops with the new exit code 7 (needs a window). A write or
-  folder without approval also stops the run. `--db` picks the database
-  for this run only — OpenSAK still opens the one you had active. A
-  macro can declare `Headless: no` in its header to refuse running
-  without a window. The User Guide has a new section, *Running macros
-  unattended*. Contributed by nagisml.
-
-- **`opensak export gpx` and `opensak db` (#1203)** — `export gpx`
-  writes the caches of a saved filter with the same code as the export
-  in OpenSAK. `db list` shows your databases, `db backup` makes a manual
-  backup of one database, and `db check` runs the integrity and foreign
-  key checks and exits with code 1 on any problem. The `db` commands also
-  work while OpenSAK has the database open. Contributed by nagisml.
-
-- **Macro API 5 (#1203)** — `opensak.is_headless()` tells a macro whether
-  it runs under `opensak run`, and `opensak.args` holds the `--arg`
-  values. The Macro manager has a new *Headless* column. New example
-  macro: `delete_archived.lua` deletes archived caches you haven't found
-  (found, owned and locked caches are kept); `--arg dry_run=yes` only
-  lists them. Contributed by nagisml.
-
-- **Show a macro's options only with Shift (#1038)** — the new
-  `opensak.shift_key()` tells a macro whether Shift was held when the user
-  started it (GSAK's `$_ShiftKey`). A macro can then run with its saved
-  options (`opensak.settings`) and open its options form only when the
-  user holds Shift — from Run in the Macro manager (Shift is read before
-  the "Run this macro?" question), from the macro's shortcut, or with the
-  new **Shift+F5** (and **Ctrl+Shift+F5**, Save and run) in the macro
-  editor. A macro started by another macro with `opensak.run_macro()`,
-  with `opensak --run-macro` or with `opensak run`, always gets `false`,
-  and so does a macro whose shortcut itself includes Shift. New example
-  macro: *Quick filter* (`quick_filter.lua`). Contributed by nagisml.
-
-- **GSAK's distance, bearing and projection functions in SQL (#917)** —
-  Where clauses, macro SQL and imported GSAK filters can use
-  `g_Distance(lat1, lon1, lat2, lon2, 'K')`, `g_Bearing1()` (N, NE, …),
-  `g_Bearing2()` (degrees) and `g_Project(lat, lon, degrees, distance,
-  units, 'G')` (returns `'lat;lon'`) with GSAK's arguments, to measure
-  between any two points without changing the centre point. Each has a
-  great-circle and a high-accuracy Vincenty mode (`'KH'`/`'MH'`,
-  `'V'`, and an optional `'H'` for the bearings). Unlike GSAK, NULL gives
-  NULL, an unknown unit or a non-numeric coordinate is an error instead of
-  a silent 0, identical or antipodal points don't fail, and Vincenty is
-  computed to the millimetre (GSAK stops ~20 cm short). GSAK filters using
-  these functions are now imported as working SQL instead of comments.
-  `opensak.coords.distance()`, `bearing()` and `project()` take an
-  optional `"vincenty"` method too (macro API 5). The new example macro
-  *distance_bearing* lists the caches around any point with distance,
-  compass direction and the great-circle/Vincenty difference.
-  Contributed by nagisml.
-
-- **GSAK's `g_RegEx()` and `g_GcDate()` in SQL (#1261)** — Where
-  clauses, macro SQL and imported GSAK filters can use
-  `g_RegEx(pattern, text)` (1 if the regular expression matches anywhere
-  in the text, ignoring case, otherwise 0) and `g_GcDate(date [, time])` /
-  `g_GcDate2(date, time, code)` (a log's date as `YYYY-MM-DD`).
-  Contributed by nagisml.
-
-- **Macros toolbar (#1271)** — tick **On toolbar** for a macro in
-  **Macros → Macro manager** to get a button for it on the new Macros
-  toolbar, at the left of the search fields. Right-click a button to move
-  it left or right, edit the macro or remove it. The toolbar shows only
-  when it has buttons; drag it elsewhere or hide it, and OpenSAK
-  remembers. Hold Shift when clicking for macros that show their options
-  only then (`opensak.shift_key()`). A macro that can't be read or needs a
-  newer macro API gets a greyed-out button with the reason in its
-  tooltip. Only you put macros on the toolbar — a macro can't add itself.
+  macro from the command line, so Task Scheduler, launchd, cron or systemd
+  can run it unattended. A question never blocks the run: it is answered
+  from `--arg`, a remembered form value or `--yes`, otherwise the run stops
+  with exit code 7. Writes and folders need `--allow-write` /
+  `--allow-folder` or an earlier approval. A macro can refuse to run
+  without a window with `Headless: no`. The User Guide has a new section,
+  *Running macros unattended*. Contributed by nagisml.
+- **`opensak export gpx` and `opensak db list|backup|check` (#1203)** —
+  export the caches of a saved filter, list your databases, back one up or
+  check it for damage from the command line. The `db` commands also work
+  while OpenSAK has the database open. Contributed by nagisml.
+- **Install and update macros from OpenSAK-Macros (#1342)** — the Macro
+  manager's OpenSAK-Macros button browses and installs the shared macros,
+  checks for updates and updates them all. A new column shows each macro's
+  state (up to date, update available, changed locally, withdrawn).
+  Settings → Advanced can check for updates at startup, at most once a day.
+  Nothing is installed, updated or removed without asking. Installing works
+  even when security software blocks a file (#1457). Contributed by
+  nagisml.
+- **Macros toolbar (#1271)** — tick **On toolbar** for a macro in the Macro
+  manager to get a button for it on the new Macros toolbar. Right-click a
+  button to move, edit or remove it. Only you put macros on the toolbar.
   Suggested in the Facebook group.
-
-## [1.23.0-beta.2] — 2026-11-11
-
-> Headline: **the map works offline.** Leaflet is bundled and the tiles
-> you have viewed are kept on disk, so the map works without a
-> connection, and OpenSAK no longer waits for each network request to
-> time out. New on the map: clustering on/off, cache labels and
-> separation circles; selecting a cache now centres the map and keeps
-> your zoom. Also automatic backups every few days, type icons for
-> disabled and archived caches, and a clearer Welcome Wizard.
-
-### Added
-
-- **Back up automatically every few days (#1240)** — a fourth choice for
-  *When OpenSAK closes* in **Settings → Advanced → Backups**. OpenSAK then
-  backs up on close without asking, but only when something has changed
-  and the last backup of all databases is at least the chosen number of
-  days old (5 by default); otherwise it just closes. A backup of all
-  databases with **File → Back up now…** also restarts the count; a
-  backup of only some of them doesn't. A failed or cancelled backup is
-  tried again at the next close. Suggested by nagisml.
-
-- **Map clustering and cache labels (#1087)** — the new ⁂ button on the
-  map switches clustering on and off: off shows every pin on its own. The
-  map regroups at once and remembers your choice. **Settings → Map** has
-  two new choices. **Cluster radius** sets how close pins must be, in
-  screen pixels, to be grouped into a numbered cluster: 10, 20, 40 (as
-  before), 50, 80 or 100. **Cache labels** writes each cache's name or GC
-  code under its pin; the labels appear once you zoom in (zoom 13 and
-  closer). Both apply to the open map, also the split-screen and
-  popped-out map, as soon as you click OK. Contributed by nagisml.
-
-- **Separation circles on the map (#1087)** — the new ◯ button on the map
-  switches on a circle around every physical cache and its physical
-  stages and final. This helps when you plan a new hide. The circles
-  follow corrected coordinates. Virtuals, Earthcaches, Webcams, events
-  and Labs get none, as they don't count for saturation. They are drawn
-  once you zoom in (zoom 13 and closer). The radius is set under
-  **Settings → Map → Separation circle radius**. It defaults to 0.161 km
-  (0.1 mile), the geocaching.com minimum distance between caches; Off
-  hides the button. The circles are off until you switch them on, and the
-  map remembers your choice. The same button is on the split-screen map
-  and the popped-out map. Contributed by nagisml.
-
-### Changed
-
-- **Disabled and archived caches keep their type icon (#594)** — in the
-  cache list every disabled or archived cache showed the same grey box,
-  so you couldn't tell a Multi from a Mystery. They now show their own
-  type icon, in grey for a disabled cache and grey and faded for an
-  archived one. Requested in the OpenSAK Facebook group.
-
-- **Welcome Wizard: a real Cancel, and clearer names (#1288)** — on
-  first start, *Skip setup* was the only way out of the wizard, but it
-  saved the default folders and the wizard never came back. It is now
-  called **Use default folders**. A new **Cancel** button (and closing the
-  window) asks, then quits OpenSAK without saving anything; the wizard
-  shows again the next time. The *Installation folder* is now called the
-  **Settings folder**, in the wizard and in Settings → Advanced: it holds
-  the settings and the log file, not the program.
-
-### Fixed
-
-- **No long waits without a network connection (#1111)** — once a
-  request finds the network unreachable (no connection, DNS failure,
-  timeout), OpenSAK stops making automatic requests for five minutes
-  instead of waiting for each one to time out: the update check at
-  startup, the boundary data download on first run, and the county packs
-  fetched while importing or updating locations. Caches whose county
-  could not be looked up keep an empty county; *Update waypoint
-  locations* fills it in later. *Help → Check for updates* and the
-  boundary pack dialogs still try every time, and any request that gets
-  through ends the pause. Contributed by nagisml.
-
-- **The map no longer needs unpkg.com (#1111)** — Leaflet 1.9.4,
-  Leaflet.markercluster 1.5.3 and Leaflet-Geoman 2.19.3 are now bundled
-  with OpenSAK instead of being downloaded from the unpkg.com content
-  delivery network each time the map opens. With no internet connection
-  the map used to stay completely blank; now the pins, clustering and
-  map actions work offline (the map background still needs a
-  connection). The licences are listed in `THIRD_PARTY_NOTICES.md`.
+- **Show a macro's options only with Shift (#1038)** — `opensak.shift_key()`
+  (GSAK's `$_ShiftKey`) lets a macro run with its saved options and open
+  its options form only when you hold Shift; Shift+F5 in the macro editor.
   Contributed by nagisml.
-
-- **Map tiles work offline for areas you have viewed (#1111)** — the map
-  now keeps the tiles you view in a cache on disk (previously it forgot
-  them when OpenSAK closed), so an area you looked at while online still
-  shows its map background without a connection for about a week. Set
-  the size under **Settings → Map → Map tile cache** (default 200 MB,
-  *Off* to keep none); **Clear cache** next to it empties it. Where no
-  tiles are available, the map shows *Offline – map tiles unavailable*
-  instead of unexplained grey squares. Only tiles you actually view are
-  stored, as the OpenStreetMap tile policy asks. Contributed by nagisml.
-
-- **Selecting a cache centres the map on it and keeps your zoom (#744)**
-  — when zoomed in, selecting a cache moved the map only a few pixels,
-  because opening the cache's popup stopped the move. A cache inside a
-  cluster made the map zoom in until the cluster broke up. The map now
-  centres on the cache at the zoom you chose; a cluster of up to 25
-  caches fans out to show it. Only a larger cluster still zooms in.
-  Requested by GeePa67.
-
----
-
-## [1.23.0-beta.1] — 2026-11-10
-
-> Headline: **first beta after v1.22.0.** GSAK database import is 6–8×
-> faster, and overwriting a database no longer touches it until the
-> import has succeeded. Text filters are faster, yes/no custom fields can
-> be switched with one click, the import summary says which cache failed,
-> and **Help → Community** shows where other OpenSAK users are.
-
-### Added
-
-- **Help → Community (#1230)** — a new submenu with the places where other
-  OpenSAK users are: the OpenSAK group on Facebook, GitHub Discussions,
-  the OpenSAK section of the GSAK forum, and reporting a bug or requesting
-  a feature on GitHub. Each opens in your browser. Users who found OpenSAK
-  through GitHub or the GSAK forum often never heard of the Facebook group,
-  and not everyone is on Facebook.
+- **Macro API 5** — the API of OpenSAK 1.23.0; a macro written for API 5
+  keeps working in later releases. New in it: `opensak.is_headless()` and
+  `opensak.args` (#1203), `opensak.set_center()` also without a window
+  (#1304), `opensak.macro_info()`, the clipboard (#1227, asks before
+  reading), `opensak.json.decode()` / `encode()`, `opensak.inspect()`
+  (#1275) and `opensak.log_vars()` (#1276) for debugging, and
+  `opensak.update()` / `insert{}` can change a cache's description and
+  changed date. New example macros include *delete_archived*,
+  *quick_filter*, *distance_bearing* and *debugging_a_macro*. Contributed
+  by nagisml.
+- **GSAK's SQL functions (#917, #1261)** — Where clauses, macro SQL and
+  imported GSAK filters can use `g_Distance()`, `g_Bearing1()`,
+  `g_Bearing2()`, `g_Project()`, `g_RegEx()`, `g_GcDate()` and
+  `g_GcDate2()` with GSAK's arguments, so more GSAK filters now import as
+  working SQL instead of comments. Contributed by nagisml.
+- **Repair… (#1051)** — **File → Manage databases… → Maintenance… →
+  Repair…** checks a database's data like GSAK's Repair/Defrag: rows whose
+  cache no longer exists, broken waypoint links, dates in the wrong format
+  or GSAK's 1970-01-01 "no date", log/waypoint/trackable counts, last log
+  dates and found marks. It lists what it found and fixes only what you
+  tick, after a backup. Contributed by nagisml.
+- **GPX/GGZ export options (#775, #1093)** — export all, only flagged, only
+  unflagged, no or only child waypoints; limit the logs per cache
+  (optionally always keeping your own); write the user note as a first log
+  as GSAK does; write GPX 1.1; count the record limit in waypoints. In the
+  file export dialog, saved export settings and `opensak.export_gpx{}`;
+  **Send to GPS** uses them too, with an **Edit** button. The defaults keep
+  today's files. Contributed by nagisml.
+- **GPX/GGZ export with GSAK's own fields (#1169)** — **Include GSAK
+  fields** writes GSAK's user flag, lock, DNF, watch, user data 1–4,
+  original coordinates, FTF, favourite points, GC note and custom fields,
+  and the GPX import reads them back, so a round trip through GSAK keeps
+  them. Contributed by nagisml.
+- **Special tags in the GPX/GGZ export (#454)** — templates for the
+  waypoint name, the description and an extra first log, filled with
+  GSAK's special tags such as `%Name`, `%Dif`, `%Hint` or `%FavPoints` —
+  e.g. to show the hint on a GPS that shows logs but no hint. Contributed
+  by nagisml.
+- **Final Location waypoint at the corrected coordinates (#1303)** — an
+  export option that adds a "Final Location" child waypoint for solved
+  caches, so a phone app that refreshes the coordinates online still keeps
+  your solution. Contributed by nagisml.
+- **More base maps, including aerial imagery (#747)** — a layer switcher
+  on the map with OpenTopoMap, CyclOSM, OSM Humanitarian and national maps
+  of Switzerland, Austria, France, the Netherlands, Germany and the USA.
+  Esri, MapTiler and Thunderforest work with your own API key, kept in the
+  system keyring. Contributed by nagisml.
+- **Map clustering on/off, cache labels and separation circles (#1087)** —
+  ⁂ switches clustering on and off, Settings → Map sets the cluster radius
+  and can write each cache's name or GC code under its pin, and ◯ draws a
+  circle (0.1 mile by default) around every physical cache and stage to
+  help plan a new hide. Contributed by nagisml.
+- **Show only the selected cache on the map (#1328)** — the ◎ button
+  switches between the caches around the selected cache and only that
+  cache with its waypoints. Contributed by nagisml.
+- **Cancel for long jobs (#1265)** — GPX/PQ imports, GPX/LOC/GGZ, KML and
+  POI exports, Send to GPS, Move/Copy caches and boundary data downloads
+  can be stopped with Cancel or Escape, without a half-written file or a
+  cache left in two databases. Contributed by nagisml.
+- **Back up automatically every few days (#1240)** — a new choice for
+  *When OpenSAK closes* in Settings → Advanced → Backups: back up without
+  asking when something has changed and the last backup is at least the
+  chosen number of days old. Suggested by nagisml.
+- **Row number column (#545)** — an optional column, as in GSAK, that
+  numbers the caches in the current order.
+- **Show flagged caches only (F8), and GSAK's keys for user flags
+  (#1314)** — Shift+F6 sets and Shift+F7 clears the flag on the caches in
+  the filter, F7 clears all flags.
+- **Help → Community (#1230)** — the Facebook group, GitHub Discussions,
+  the OpenSAK section of the GSAK forum and bug reports on GitHub.
 
 ### Changed
 
-- **Faster text search in filters (#1225)** — a filter with a Text Search
-  over descriptions, logs or notes no longer loads every matching cache's
-  logs and descriptions when the database can answer it alone. Where they
-  are still needed (regular expressions, OR filters), each cache's
-  descriptions are no longer repeated once per log. Contributed by
-  nagisml.
-
-- **Macro editor follows the text size setting (#1246)** — the code in
-  the Lua macro editor used the system's fixed-width font at its default
-  size, which could be hard to read. It now follows **Settings → Text and
-  icon size**: Small, Medium or Large. An editor that is already open
-  changes size as soon as the setting is saved. Contributed by nagisml.
-
-- **Yes/no custom fields can be switched where the cache is shown
-  (#1241)** — until now a boolean custom field could only be changed in
-  **Edit cache**. In the detail panel's *Custom* tab it is now a check box
-  that is saved when you click it, and in the cache list a single click on
-  the column switches it, as for the user flag, FTF and locked columns.
-  Fields calculated from an expression stay read-only. Contributed by
-  nagisml.
-
-- **GSAK database import 6–8× faster (#1231)** — importing a large GSAK
-  database took 8–10 minutes; a 150,000-cache database now imports in
-  just over a minute, with exactly the same data. *Overwrite* now builds
+- **GSAK database import 6–8× faster (#1231)** — a 150,000-cache database
+  imports in just over a minute instead of 8–10. *Overwrite* now builds
   the new database next to the old one and swaps it in only when the
-  import has succeeded, so a failed import leaves your database as it
-  was. It needs room for a second copy of the database while it runs.
-  On overwrite, macro data stored for the old caches is removed; custom
-  fields from GSAK are imported again. Contributed by nagisml.
-
-- **Import summary names what failed (#465)** — a cache or waypoint that
-  could not be read now shows its code and its line in the file, instead
-  of only the file name. When there are more errors than the summary
-  lists, it says how many more. A database error no longer fills the
-  summary with the SQL statement and the cache's data. Every failing
-  cache, with the full details, is written to the log file. Requested by
-  C3GPS, contributed by nagisml.
+  import has succeeded, so it needs room for a second copy while it runs.
+  Contributed by nagisml.
+- **GPX/GGZ export follows GSAK's file structure (#700)** — a valid GPX 1.0
+  header, GSAK's element order, `<ele>`, `<desc>` and `<urlname>` for
+  caches, travel bugs exported, and child waypoints keep their own code —
+  unique within the cache (#1470). Same-day logs come in GSAK's order
+  (#1385), caches with only a "placed by" get it as owner (#1386), and the
+  plain geocaching.com log ID is written (#1373). Contributed by nagisml.
+- **Distance and bearing use corrected coordinates (#1307)** — as in GSAK,
+  a solved mystery next to you is no longer "far away": the columns,
+  sorting, distance and direction filters and "nearest caches" exports all
+  measure to the corrected coordinates. Reported by nagisml.
+- **The map works offline (#1111)** — Leaflet is bundled instead of loaded
+  from unpkg.com, map tiles you have viewed are kept on disk (Settings →
+  Map → Map tile cache), and OpenSAK no longer waits for each network
+  request to time out when there is no connection. Contributed by nagisml.
+- **Selecting a cache centres the map and keeps your zoom (#744, #1324)** —
+  a cache inside a cluster is taken out of it and shown at its real
+  position. Requested by GeePa67.
+- **Macros can contact web sites in stable releases (#1195)** —
+  `opensak.get_url()` is no longer beta-only; each web site still needs
+  your approval per macro.
+- **Macros keep OpenSAK responsive (#1391, #1398)** — waiting for a web
+  site, `opensak.sleep()`, long Lua loops, slow SQL and exports no longer
+  freeze the windows, and Cancel stops the macro at once. Contributed by
+  nagisml.
+- **Macro sandbox hardened on Windows (#1359)** — device names such as
+  `CON` or `COM3.gpx`, alternate data streams and `\\.\` paths are
+  refused, and protected OpenSAK files are matched in any letter case.
+  Contributed by nagisml.
+- **Disabled and archived caches keep their type icon (#594)**, in grey.
+  Requested in the Facebook group.
+- **Welcome Wizard (#1288)** — a real **Cancel**, *Skip setup* is now
+  **Use default folders**, and the *Installation folder* is now the
+  **Settings folder**.
+- **Attribute filter: Yes/No/Any boxes before the names (#796).**
+- **Faster text search in filters (#1225).** Contributed by nagisml.
+- **Yes/no custom fields switch with one click (#1241)** in the detail
+  panel and the cache list. Contributed by nagisml.
+- **The import summary names what failed (#465)** — code and line in the
+  file. Requested by C3GPS, contributed by nagisml.
+- **Smaller changes:** the macro editor follows the text size setting
+  (#1246); the column list in View is alphabetical (#1321); owner name,
+  Source and GPX symbol are centred (#733); "Add corrected coordinates" is
+  orange only for Multi, Mystery, Wherigo and Letterbox Hybrid caches
+  (#1335).
 
 ### Fixed
 
-- **Last four logs column sorted by date, not by its squares (#1154)** —
-  sorting on the column followed the date of the newest log, so caches
-  showing the same squares didn't end up together. It now sorts by the
-  pattern the squares show, most recent log first: DNF, then found, then
-  other logs, then empty slots. Ascending puts caches with consecutive
-  recent DNFs at the top; within a pattern the most recently logged cache
-  comes first. A filter's saved sort on this field, which was ignored,
-  now gives the same order. The squares themselves are unchanged.
+- **Found dates (#875, #1416)** — a find logged in the evening in the
+  Americas, at midnight UTC or on an exact hour, is no longer shown a day
+  late. Re-import your My Finds Pocket Query to correct existing found
+  dates. Reported by C3GPS.
+- **Mark as Found updates Last 4 Logs (#1421)**, the log count and the
+  last log and found dates at once. Reported by ianwok.
+- **Imports keep your own waypoints (#1388)** — a GPX or Pocket Query
+  import no longer deletes waypoints you added yourself. Contributed by
+  nagisml.
+- **Moving or copying caches doubled the logs at the next import
+  (#1418).**
+- **Editing an Adventure Lab cache no longer turns it into a custom
+  waypoint (#1452).** Reported by FriedrGo, contributed by nagisml.
+- **File → Export: the Export button was cut off (#1397)** on most
+  screens. Reported by René Klitgaard.
+- **GPX/GGZ exports that c:geo couldn't read (#1329)**, a made-up container
+  size for caches without one (#1390), GSAK's LastGpxDate one day early
+  (#1362), and export to a phone or GPS over MTP on Windows (#1346).
   Contributed by nagisml.
+- **GSAK import:** the container "Virtual" became "Not chosen" (#1372),
+  1970-01-01 was read as a real date (#1349), and trackable names started
+  with `<BR>` (#1331). GSAK filters with LastGPXDate, Created or
+  LastUserDate compared dates one day early (#1363). Contributed by
+  nagisml.
+- **Location lookup: no state or county from the neighbouring country
+  (#1379)** — run Tools → Update location → Update all waypoints to
+  correct caches that already have one.
+- **Filters and the detail panel:** the filter dropdown shows the filter
+  that is really applied (#1308, reported by nagisml); the detail panel no
+  longer shows a cache the filter hides (#1313); an empty list after Clear
+  all flags is explained (#1315, reported by Peter Floyd); a macro filter
+  could be replaced by the full cache list (#1325).
+- **Waypoints without a cache are no longer dropped silently (#648)** — the
+  import warns how many were skipped.
+- **Keyboard shortcuts:** Reset all removed three keys (#1327), and a
+  removed key came back after a restart (#1336).
+- **Large databases:** KML export no longer runs out of memory (#1078),
+  and deleting many caches shows that OpenSAK is working (#645).
+- **Smaller fixes:** Last four logs column sorted by its squares (#1154);
+  GPS devices mounted at a path with a space on Linux (#1094); removing a
+  macro left its settings behind (#1342); Browse OpenSAK-Macros column
+  widths (#1407); right-click menu alignment (#1410); German texts
+  address you consistently as "Sie" (#1380).
 
-- **GPS devices mounted at a path with a space (#1094)** — on Linux, a
-  device mounted outside `/media`, `/run/media` and `/mnt` was not found
-  when its mount point had a space or a letter outside ASCII in it, because
-  the mount lists write those characters as escape codes. They are now
-  decoded first. A database moved on startup from an old OpenSAK version
-  is now written to the log file instead of only to the console.
+### Before you upgrade
+
+- **Your databases are backed up first.** The first time 1.23.0 opens a
+  database from 1.22.0, it saves an untouched copy before updating it to
+  the new format (database version 30), and **Apply to all databases**
+  updates the rest of your list in one go.
+- **One-off work on first open:** distances are recalculated from
+  corrected coordinates (#1307), and Virtual, Webcam and Lab caches stored
+  as "Not chosen" get the container "Virtual" (#1372).
+- **Found dates** are corrected the next time the caches are imported —
+  re-import your My Finds Pocket Query (#875, #1416).
+- **Going back to 1.22.0.** To go back to exactly how a database was
+  before the upgrade, use its pre-migration copy.
+
+### For developers
+
+- **Compact macro API reference (#1426)** — `docs/macros/api-compact.md`,
+  generated from the same registry as `docs/macros/api.md`, e.g. to give
+  an AI chat that writes a macro. Contributed by nagisml.
+- **Contributors put their changelog entry in the PR description** under a
+  `## CHANGELOG` heading instead of editing this file (PR template and
+  `CONTRIBUTING.md`).
+
+Thanks to **nagisml** for most of this release — the command line, macro
+API 5, the GSAK-compatible GPX export, Repair…, the offline map and much
+more; to **C3GPS**, **ianwok**, **FriedrGo**, **René Klitgaard**,
+**Peter Floyd** and **GeePa67** for reports and suggestions; to the
+OpenSAK Facebook group for ideas; and to everyone who tested the betas.
 
 ---
 
