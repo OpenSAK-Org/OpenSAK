@@ -11,7 +11,7 @@ This same list is also available inside the app: **Help â†’ Keyboard Shortcutsâ€
 | Shortcut | Action |
 |---|---|
 | `Ctrl+D` | Manage databases |
-| `Ctrl+I` | Import GPX / PQ zip |
+| `Ctrl+I` | Import GPX / PQ zip / GGZ / LOC |
 | `Ctrl+Q` | Quit |
 
 ---

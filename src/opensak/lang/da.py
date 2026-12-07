@@ -58,7 +58,7 @@ STRINGS: dict[str, str] = {
     "action_db_manager":            "&Administrer databaser…",
     "action_backup_now": "&Tag backup nu…",
     "action_restore_backup": "&Gendan fra backup…",
-    "action_import":                "&Importer GPX / PQ zip…",
+    "action_import":                "&Importer GPX / PQ zip / GGZ / LOC…",
     "action_quit":                  "&Afslut",
 
     # Waypoint-menu
@@ -410,7 +410,7 @@ STRINGS: dict[str, str] = {
     "shortcuts_col_shortcut":       "Genvej",
     "shortcuts_reset_all":          "Nulstil alle til standard",
     "shortcut_manage_databases":    "Administrer databaser",
-    "shortcut_import":              "Importer GPX / PQ zip",
+    "shortcut_import":              "Importer GPX / PQ zip / GGZ / LOC",
     "shortcut_quit":                "Afslut",
     "shortcut_add_cache":           "Tilføj cache",
     "shortcut_edit_cache":          "Rediger cache",
@@ -487,7 +487,7 @@ STRINGS: dict[str, str] = {
     "unflag_filtered_msg":          "Fjern flag fra alle {count} caches i filteret?",
 
     # ── Import dialog ─────────────────────────────────────────────────────────
-    "import_dialog_title":          "Importer GPX / PQ Zip",
+    "import_dialog_title":          "Importer GPX / PQ Zip / GGZ / LOC",
     "import_browse":                "Vælg filer…",
     "import_start":                 "Start import",
     "import_complete":              "✓ Import fuldført: {name}",
@@ -503,7 +503,7 @@ STRINGS: dict[str, str] = {
     "import_again":                 "Importer igen",
     "import_target_db_label":                    "Importer til database:",
     "import_target_db_active":                    "(aktiv)",
-        "import_select_files_label":  "Vælg en eller flere GPX- eller Pocket Query ZIP-filer:",
+        "import_select_files_label":  "Vælg en eller flere GPX-, Pocket Query ZIP-, GGZ- eller LOC-filer:",
     "import_browse_title":          "Vælg GPX eller ZIP/GGZ/LOC fil",
     "import_remove_selected":     "Fjern valgte",
     "import_file_filter":           "GPX og ZIP/GGZ/LOC filer (*.gpx *.zip *.ggz *.loc);;Alle filer (*)",

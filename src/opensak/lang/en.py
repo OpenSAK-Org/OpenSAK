@@ -58,7 +58,7 @@ STRINGS: dict[str, str] = {
     "action_db_manager":            "&Manage databases…",
     "action_backup_now": "&Back up now…",
     "action_restore_backup": "&Restore from backup…",
-    "action_import":                "&Import GPX / PQ zip…",
+    "action_import":                "&Import GPX / PQ zip / GGZ / LOC…",
     "action_quit":                  "&Quit",
 
     # Waypoint menu
@@ -410,7 +410,7 @@ STRINGS: dict[str, str] = {
     "shortcuts_col_shortcut":       "Shortcut",
     "shortcuts_reset_all":          "Reset All to Defaults",
     "shortcut_manage_databases":    "Manage Databases",
-    "shortcut_import":              "Import GPX / PQ Zip",
+    "shortcut_import":              "Import GPX / PQ Zip / GGZ / LOC",
     "shortcut_quit":                "Quit",
     "shortcut_add_cache":           "Add Cache",
     "shortcut_edit_cache":          "Edit Cache",
@@ -487,7 +487,7 @@ STRINGS: dict[str, str] = {
     "unflag_filtered_msg":          "Clear the flag on all {count} caches in the filter?",
 
     # ── Import dialog ─────────────────────────────────────────────────────────
-    "import_dialog_title":          "Import GPX / PQ Zip",
+    "import_dialog_title":          "Import GPX / PQ Zip / GGZ / LOC",
     "import_browse":                "Browse…",
     "import_start":                 "Start import",
     "import_complete":              "✓ Import complete: {name}",
@@ -503,7 +503,7 @@ STRINGS: dict[str, str] = {
     "import_again":                 "Import again",
     "import_target_db_label":                    "Import into database:",
     "import_target_db_active":                    "(active)",
-        "import_select_files_label":  "Select one or more GPX or Pocket Query ZIP files:",
+        "import_select_files_label":  "Select one or more GPX, Pocket Query ZIP, GGZ or LOC files:",
     "import_browse_title":          "Select GPX or ZIP/GGZ/LOC file",
     "import_remove_selected":     "Remove selected",
     "import_file_filter":           "GPX and ZIP/GGZ/LOC files (*.gpx *.zip *.ggz *.loc);;All files (*)",

@@ -58,7 +58,7 @@ STRINGS: dict[str, str] = {
     "action_db_manager":            "&Hantera databaser…",
     "action_backup_now": "&Säkerhetskopiera nu…",
     "action_restore_backup": "&Återställ från säkerhetskopia…",
-    "action_import":                "&Importera GPX / PQ zip…",
+    "action_import":                "&Importera GPX / PQ zip / GGZ / LOC…",
     "action_quit":                  "&Avsluta",
 
     # Waypoint menu
@@ -410,7 +410,7 @@ STRINGS: dict[str, str] = {
     "shortcuts_col_shortcut":       "Genväg",
     "shortcuts_reset_all":          "Återställ alla till standard",
     "shortcut_manage_databases":    "Hantera databaser",
-    "shortcut_import":              "Importera GPX / PQ zip",
+    "shortcut_import":              "Importera GPX / PQ zip / GGZ / LOC",
     "shortcut_quit":                "Avsluta",
     "shortcut_add_cache":           "Lägg till cache",
     "shortcut_edit_cache":          "Redigera cache",
@@ -487,7 +487,7 @@ STRINGS: dict[str, str] = {
     "unflag_filtered_msg":          "Ta bort flaggan från alla {count} cachar i filtret?",
 
     # ── Import dialog ─────────────────────────────────────────────────────────
-    "import_dialog_title":          "Importera GPX / PQ Zip",
+    "import_dialog_title":          "Importera GPX / PQ Zip / GGZ / LOC",
     "import_browse":                "Bläddra…",
     "import_start":                 "Starta import",
     "import_complete":              "✓ Import klar: {name}",
@@ -503,7 +503,7 @@ STRINGS: dict[str, str] = {
     "import_again":                 "Importera igen",
     "import_target_db_label":                    "Importera till databas:",
     "import_target_db_active":                    "(aktiv)",
-        "import_select_files_label":  "Välj en eller flera GPX- eller Pocket Query ZIP-filer:",
+        "import_select_files_label":  "Välj en eller flera GPX-, Pocket Query ZIP-, GGZ- eller LOC-filer:",
     "import_browse_title":          "Välj en GPX eller ZIP/GGZ/LOC fil",
     "import_remove_selected":     "Ta bort valda",
     "import_file_filter":           "GPX och ZIP/GGZ/LOC filer (*.gpx *.zip *.ggz *.loc);;Alla filer (*)",

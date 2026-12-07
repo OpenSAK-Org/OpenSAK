@@ -58,7 +58,7 @@ STRINGS: dict[str, str] = {
     "action_db_manager":            "&Správa databází…",
     "action_backup_now": "&Zálohovat nyní…",
     "action_restore_backup": "&Obnovit ze zálohy…",
-    "action_import":                "&Import GPX / PQ zip…",
+    "action_import":                "&Import GPX / PQ zip / GGZ / LOC…",
     "action_quit":                  "&Ukončit",
 
     # Waypoint menu
@@ -410,7 +410,7 @@ STRINGS: dict[str, str] = {
     "shortcuts_col_shortcut":       "Zkratka",
     "shortcuts_reset_all":          "Obnovit výchozí hodnoty",
     "shortcut_manage_databases":    "Spravovat databáze",
-    "shortcut_import":              "Importovat GPX / PQ zip",
+    "shortcut_import":              "Importovat GPX / PQ zip / GGZ / LOC",
     "shortcut_quit":                "Ukončit",
     "shortcut_add_cache":           "Přidat kešku",
     "shortcut_edit_cache":          "Upravit kešku",
@@ -487,7 +487,7 @@ STRINGS: dict[str, str] = {
     "unflag_filtered_msg":          "Odebrat příznak u všech {count} kešů ve filtru?",
 
     # ── Import dialog ─────────────────────────────────────────────────────────
-    "import_dialog_title":          "Import GPX / PQ Zip",
+    "import_dialog_title":          "Import GPX / PQ Zip / GGZ / LOC",
     "import_browse":                "Procházet…",
     "import_start":                 "Spustit import",
     "import_complete":              "✓ Import dokončen: {name}",
@@ -503,7 +503,7 @@ STRINGS: dict[str, str] = {
     "import_again":                 "Importovat znovu",
     "import_target_db_label":                    "Importovat do databáze:",
     "import_target_db_active":                    "(aktivní)",
-        "import_select_files_label":  "Vyberte jeden nebo více souborů GPX nebo Pocket Query ZIP:",
+        "import_select_files_label":  "Vyberte jeden nebo více souborů GPX, Pocket Query ZIP, GGZ nebo LOC:",
     "import_browse_title":          "Vyberte soubor GPX nebo ZIP/GGZ/LOC",
     "import_remove_selected":     "Odebrat vybrané",
     "import_file_filter":           "Soubory GPX a ZIP/GGZ/LOC (*.gpx *.zip *.ggz *.loc);;Všechny soubory (*)",

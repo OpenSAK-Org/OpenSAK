@@ -58,7 +58,7 @@ STRINGS: dict[str, str] = {
     "action_db_manager":            "&Gestor de bases de dados…",
     "action_backup_now": "&Fazer cópia de segurança agora…",
     "action_restore_backup": "&Restaurar de cópia de segurança…",
-    "action_import":                "&Importar GPX / PQ zip…",
+    "action_import":                "&Importar GPX / PQ zip / GGZ / LOC…",
     "action_quit":                  "&Sair",
 
     # Waypoint menu
@@ -410,7 +410,7 @@ STRINGS: dict[str, str] = {
     "shortcuts_col_shortcut":       "Atalho",
     "shortcuts_reset_all":          "Repor todos os padrões",
     "shortcut_manage_databases":    "Gerir bases de dados",
-    "shortcut_import":              "Importar GPX / PQ zip",
+    "shortcut_import":              "Importar GPX / PQ zip / GGZ / LOC",
     "shortcut_quit":                "Sair",
     "shortcut_add_cache":           "Adicionar cache",
     "shortcut_edit_cache":          "Editar cache",
@@ -487,7 +487,7 @@ STRINGS: dict[str, str] = {
     "unflag_filtered_msg":          "Desmarcar todos os {count} caches no filtro?",
 
     # ── Import dialog ─────────────────────────────────────────────────────────
-    "import_dialog_title":          "Importar GPX / PQ Zip",
+    "import_dialog_title":          "Importar GPX / PQ Zip / GGZ / LOC",
     "import_browse":                "Procurar…",
     "import_start":                 "Iniciar importação",
     "import_complete":              "✓ Importação concluída: {name}",
@@ -503,7 +503,7 @@ STRINGS: dict[str, str] = {
     "import_again":                 "Importar novamente",
     "import_target_db_label":                    "Importar para a base de dados:",
     "import_target_db_active":                    "(ativa)",
-        "import_select_files_label":  "Selecione um ou mais ficheiros GPX ou ZIP do Pocket Query:",
+        "import_select_files_label":  "Selecione um ou mais ficheiros GPX, ZIP do Pocket Query, GGZ ou LOC:",
     "import_browse_title":          "Selecionar ficheiro GPX ou ZIP/GGZ/LOC",
     "import_remove_selected":     "Remover selecionados",
     "import_file_filter":           "Ficheiros GPX e ZIP/GGZ/LOC (*.gpx *.zip *.ggz *.loc);;Todos os ficheiros (*)",
