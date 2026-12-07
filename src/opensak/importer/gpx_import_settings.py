@@ -51,6 +51,11 @@ class GpxImportOptions:
     # With set_user_flag only: clear the user flag of every cache in the
     # database before the files are imported.
     clear_user_flags: bool = False
+    # #520: move the files imported without errors (and their waypoints
+    # files) to the trash when the import is finished. Never a permanent
+    # delete: a file that can't go to the trash is kept. Lua macros don't
+    # take it from a saved setting, only from their own options.
+    delete_files: bool = False
 
     @property
     def flag_only_matched(self) -> bool:
@@ -72,6 +77,7 @@ class GpxImportOptions:
             "set_user_flag": self.set_user_flag,
             "user_flag_only_matched": self.user_flag_only_matched,
             "clear_user_flags": self.clear_user_flags,
+            "delete_files": self.delete_files,
         }
 
     @classmethod
@@ -88,6 +94,7 @@ class GpxImportOptions:
             set_user_flag=_flag("set_user_flag"),
             user_flag_only_matched=_flag("user_flag_only_matched"),
             clear_user_flags=_flag("clear_user_flags"),
+            delete_files=_flag("delete_files"),
         )
 
 
@@ -186,6 +193,60 @@ def before_import(session: "Session", options: Optional[GpxImportOptions]) -> in
         from opensak.importer import clear_user_flags
         return clear_user_flags(session)
     return 0
+
+
+def files_to_trash(
+    done: "list[tuple[Path, ImportResult | None]]",
+) -> list[Path]:
+    """#520: the files "Delete files when finished" moves to the trash,
+    for the files of one import as (path, result; None = it failed).
+
+    A file goes when it was imported completely and without errors, with
+    the waypoints file imported with it. A file that imported nothing and
+    only gave warnings (#648) stays, and so does every file a failed one
+    used: a waypoints file shared by two GPX files goes only when both
+    went well. Folders are never moved, only the files in them.
+    """
+    wanted: list[Path] = []
+    keep: set[Path] = set()
+    for path, result in done:
+        files = [path]
+        if path.suffix.lower() == ".gpx":
+            wpts = companion_wpts(path)
+            if wpts is not None:
+                files.append(wpts)
+        good = (
+            result is not None and not result.errors and not result.cancelled
+            and not (result.warnings and not (
+                result.created or result.updated or result.flag_only or result.waypoints))
+        )
+        if good:
+            wanted += [f for f in files if f not in wanted]
+        else:
+            keep.update(files)
+    return [f for f in wanted if f not in keep]
+
+
+def move_to_trash(paths: list[Path]) -> tuple[list[Path], list[str]]:
+    """#520: move *paths* to the trash (recycle bin), each on its own.
+    Returns (the files moved, an error message per file that was kept).
+    A file that can't go to the trash is never deleted for good."""
+    try:
+        from send2trash import send2trash
+    except Exception as exc:     # not installed / no trash on this system
+        return [], [f"{p.name}: {exc}" for p in paths]
+    moved: list[Path] = []
+    errors: list[str] = []
+    for path in paths:
+        if not path.exists():
+            continue
+        try:
+            send2trash(str(path))
+        except Exception as exc:
+            errors.append(f"{path.name}: {exc}")
+        else:
+            moved.append(path)
+    return moved, errors
 
 
 def import_file(

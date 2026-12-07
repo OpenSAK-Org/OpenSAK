@@ -134,8 +134,10 @@ from opensak.importer.gpx_import_settings import (
     GpxImportProfile,
     GpxImportSettings,
     before_import,
+    files_to_trash,
     folder_import_files,
     import_file,
+    move_to_trash,
 )
 from opensak.hint_detect import rot13
 from opensak.macro import forms as macro_forms
@@ -293,8 +295,10 @@ GSAK_REPORT_MAX_ERRORS = 20
 # errors per file its report lists.
 GPX_IMPORT_KEYS = ("database", "quiet",
                    # #1415: the options of the import dialog
-                   "set_user_flag", "user_flag_only_matched", "clear_user_flags")
-GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags")
+                   "set_user_flag", "user_flag_only_matched", "clear_user_flags",
+                   "delete_files")
+GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags",
+                    "delete_files")
 GPX_REPORT_MAX_ERRORS = 20
 # Formats a Garmin device reads from its GPX / GGZ folder.
 DEVICE_FORMATS = ("gpx", "ggz")
@@ -3334,8 +3338,13 @@ class MacroRuntime:
         self._lock_database(db)
 
         # #1415: the setting's options, with the options table's on top.
+        # #520: delete_files never comes from the setting, only from the
+        # macro's own options — a setting saved in the dialog must not
+        # delete files when a macro runs it.
+        setting_options = settings.options.to_dict() if settings is not None else {}
+        setting_options.pop("delete_files", None)
         import_options = GpxImportOptions.from_dict({
-            **(settings.options.to_dict() if settings is not None else {}),
+            **setting_options,
             **{k: opts[k] for k in GPX_IMPORT_FLAGS if k in opts},
         })
         if not import_options.set_user_flag and any(
@@ -3371,6 +3380,7 @@ class MacroRuntime:
         cancelled = False
         other_db = db.path != manager.active_path
         flags_cleared = 0
+        done: list[tuple[Path, Any]] = []   # (file, ImportResult or None) for delete_files
         try:
             # Once per import, before the first file (clear the user flags).
             if import_options.has_steps_before:
@@ -3395,7 +3405,9 @@ class MacroRuntime:
                 except Exception as exc:
                     logger.exception("%s: %s failed", func, f)
                     row["error"] = str(exc) or type(exc).__name__
+                    done.append((f, None))
                 else:
+                    done.append((f, r))
                     row.update(created=r.created, updated=r.updated, skipped=r.skipped,
                                waypoints=r.waypoints, warnings=len(r.warnings),
                                errors=r.errors, flag_only=r.flag_only)
@@ -3407,6 +3419,22 @@ class MacroRuntime:
             if handle is not None:
                 handle.close()
                 self._progress_windows.remove(handle)
+
+        # #520: to the trash, only after a run that was not cancelled, and
+        # only files the macro may write (delete) in.
+        trashed: list[Path] = []
+        trash_errors: list[str] = []
+        if import_options.delete_files and not cancelled:
+            allowed: list[Path] = []
+            for path in files_to_trash(done):
+                try:
+                    self._check_access(path, write=True)
+                except MacroError as exc:
+                    trash_errors.append(f"{path.name}: {exc}")
+                else:
+                    allowed.append(path)
+            trashed, errors_ = move_to_trash(allowed)
+            trash_errors += errors_
 
         def total(key: str) -> int:
             return sum(r.get(key, 0) for r in rows)
@@ -3432,6 +3460,9 @@ class MacroRuntime:
                              f"{r['waypoints']} waypoints, {len(r['errors'])} errors")
         if flags_cleared:
             lines.append(f"  user flags cleared first: {flags_cleared}")
+        if trashed:
+            lines.append(f"  moved {len(trashed)} files to the trash")
+        lines += [f"  not moved to the trash (kept): {e}" for e in trash_errors]
         if not rows:
             lines.append("  no .gpx or .zip files to import")
         if missing:
@@ -3458,6 +3489,8 @@ class MacroRuntime:
             "updated": total("updated"),
             "flag_only": total("flag_only"),
             "user_flags_cleared": flags_cleared,
+            "trashed": lua.table_from([str(p) for p in trashed]),
+            "trash_errors": lua.table_from(trash_errors),
             "skipped": total("skipped"),
             "waypoints": total("waypoints"),
             "errors": errors,
@@ -7185,7 +7218,13 @@ API: tuple[ApiFunction, ...] = (
                     "current file. Unlike the dialog, country and state "
                     "are not looked up afterwards (reverse geocoding). The "
                     "import options of a saved setting (user flag) apply; "
-                    "the same keys in *options* replace them. The "
+                    "the same keys in *options* replace them. "
+                    "`delete_files` moves the files imported without "
+                    "errors (with their waypoints file) to the trash when "
+                    "the run was not cancelled; it is never taken from a "
+                    "setting, only from *options*, and needs write "
+                    "permission for the files' folder. A file that can't "
+                    "go to the trash is kept and listed in `trash_errors`. The "
                     "summary is printed (unless `quiet`) and written to "
                     "the log file.",
         example='local r = opensak.import_gpx("Nightly PQs")\n'
@@ -7193,16 +7232,16 @@ API: tuple[ApiFunction, ...] = (
                 'print(r.created .. " new, " .. r.updated .. " updated")\n'
                 'if not r.ok then opensak.exit(1) end',
         since=3,
-        changed=((6, "added the options `set_user_flag`, `user_flag_only_matched` and "
-                     "`clear_user_flags`, and `flag_only` and `user_flags_cleared` "
-                     "in the report"),),
+        changed=((6, "added the options `set_user_flag`, `user_flag_only_matched`, "
+                     "`clear_user_flags` and `delete_files`, and `flag_only`, "
+                     "`user_flags_cleared`, `trashed` and `trash_errors` in the report"),),
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
         params=(
             Param("source", "string",
                   "Name of a saved import setting, or a .gpx / .zip file or a folder."),
             Param("options", "opensak.GpxImportOptions",
                   "database, quiet, set_user_flag, user_flag_only_matched, "
-                  "clear_user_flags.", optional=True),
+                  "clear_user_flags, delete_files.", optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),
         write=True,

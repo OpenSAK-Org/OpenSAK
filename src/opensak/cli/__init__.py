@@ -6,8 +6,9 @@ command runs without a window and exits, so it can be scheduled with the
 OS's own tools (Task Scheduler, cron, systemd timers, launchd):
 
     opensak import gpx  <file|folder>... --db "My Caches" [--recursive]
-                        [--move-imported-to DIR] [--set-user-flag
-                        [--user-flag-only-matched] [--clear-user-flags]]
+                        [--move-imported-to DIR | --delete-imported]
+                        [--set-user-flag [--user-flag-only-matched]
+                        [--clear-user-flags]]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -156,10 +157,15 @@ def build_parser() -> argparse.ArgumentParser:
                           "directly in it")
     gpx.add_argument("--recursive", action="store_true",
                      help="also import the files in subfolders of a folder")
-    gpx.add_argument("--move-imported-to", metavar="FOLDER",
-                     help="move each file that was imported without errors into "
-                          "this folder (created if needed), so the next run "
-                          "doesn't import it again")
+    after = gpx.add_mutually_exclusive_group()
+    after.add_argument("--move-imported-to", metavar="FOLDER",
+                       help="move each file that was imported without errors into "
+                            "this folder (created if needed), so the next run "
+                            "doesn't import it again")
+    after.add_argument("--delete-imported", action="store_true",
+                       help="move each file that was imported without errors to "
+                            "the trash / recycle bin when finished; a file that "
+                            "can't go there is kept, never deleted for good")
     gpx.add_argument("--set-user-flag", action="store_true",
                      help="set the user flag of every cache in the files, new "
                           "and updated ones (flags already set stay set)")

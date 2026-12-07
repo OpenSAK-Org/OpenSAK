@@ -28,8 +28,10 @@ from opensak.importer.gpx_import_settings import (
     GpxImportOptions,
     before_import,
     companion_wpts,
+    files_to_trash,
     folder_import_files,
     import_file,
+    move_to_trash,
 )
 
 if TYPE_CHECKING:
@@ -111,6 +113,10 @@ class GpxImportReport:
     # The steps before the first file failed; no file was imported.
     error: str = ""
     flags_cleared: int = 0   # user flags cleared before the import
+    # #520 "Delete files when finished": the files moved to the trash, and
+    # one message per file that was kept because it couldn't go there.
+    trashed: list[Path] = field(default_factory=list)
+    trash_errors: list[str] = field(default_factory=list)
 
     def total(self, attr: str) -> int:
         return sum(getattr(f.result, attr) for f in self.files if f.result)
@@ -163,6 +169,9 @@ class GpxImportReport:
             lines.append(f"  Locations: {loc.updated} updated, {loc.errors} errors")
         elif self.locations_error:
             lines.append(f"  Locations failed: {self.locations_error}")
+        if self.trashed:
+            lines.append(f"  Moved {len(self.trashed)} files to the trash")
+        lines += [f"  Not moved to the trash (kept): {e}" for e in self.trash_errors]
         if self.cancelled:
             lines.append("  Cancelled")
         return lines
@@ -227,9 +236,25 @@ def run_gpx_import(
     if report.changed:
         after_import(report, geocode=geocode)
 
+    # #520: only after a run that was not cancelled.
+    if options is not None and options.delete_files and not report.cancelled:
+        trash_imported(report)
+
     for line in report.summary_lines():
         logger.info("%s", line)
     return report
+
+
+def trash_imported(report: GpxImportReport) -> None:
+    """#520: move the files of *report* that were imported without errors
+    to the trash (see files_to_trash). A file that can't go there is kept
+    and named in report.trash_errors."""
+    paths = files_to_trash([
+        (f.path, None if f.error else f.result) for f in report.files
+    ])
+    report.trashed, report.trash_errors = move_to_trash(paths)
+    for e in report.trash_errors:
+        logger.warning("GPX import: not moved to the trash, kept: %s", e)
 
 
 def after_import(report: GpxImportReport, geocode: Optional[bool] = None) -> None:
