@@ -1961,6 +1961,109 @@ def _flag_only_matched(
     return rest
 
 
+def _apply_update_mode(
+    session: Session,
+    batch: list[dict],
+    existing_ids: dict[str, int],
+    options: "Optional[GpxImportOptions]",
+    result: "ImportResult",
+    kept_ids: set[int],
+    not_added: set[str],
+    file_time: Optional[datetime],
+) -> list[dict]:
+    """#1415, GSAK's "Database update options": the part of *batch* the
+    update mode lets through. Caches already in the database that it
+    leaves alone are counted in result.not_updated and their ids added to
+    *kept_ids* (their waypoints stay too); new caches it doesn't add are
+    counted in result.not_added and their codes added to *not_added* (their
+    waypoints are dropped without a warning).
+
+    - "always": everything (what an import always did);
+    - "add": only new caches;
+    - "existing": only caches already in the database;
+    - "newer": new caches, and caches whose last import (last_gpx_update)
+      is older than *file_time*, the file's date (None = always newer).
+    """
+    mode = options.update_mode if options is not None else "always"
+    if mode == "always":
+        return batch
+    newer_ok: set[int] = set()
+    if mode == "newer":
+        ids = [existing_ids[d["gc_code"]] for d in batch if d["gc_code"] in existing_ids]
+        if file_time is None:
+            newer_ok = set(ids)
+        else:
+            for i in range(0, len(ids), 500):
+                for row_id, last in session.query(Cache.id, Cache.last_gpx_update).filter(
+                        Cache.id.in_(ids[i:i + 500])):
+                    if last is None or _utc(last) < file_time:
+                        newer_ok.add(row_id)
+    rest: list[dict] = []
+    for data in batch:
+        cid = existing_ids.get(data["gc_code"])
+        if cid is None:
+            if mode == "existing":
+                if data["gc_code"] not in not_added:
+                    not_added.add(data["gc_code"])
+                    result.not_added += 1
+                continue
+        elif mode == "add" or (mode == "newer" and cid not in newer_ok):
+            if cid not in kept_ids:
+                kept_ids.add(cid)
+                result.not_updated += 1
+            continue
+        rest.append(data)
+    return rest
+
+
+def _utc(value: datetime) -> datetime:
+    """*value* as an aware UTC datetime (SQLite gives naive UTC ones)."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _gpx_file_time(path: Path, fallback: Optional[Path] = None) -> Optional[datetime]:
+    """#1415: the date of a GPX file for "Newer only": its own <time>
+    (GPX 1.0 under <gpx>, GPX 1.1 under <metadata>), else the modification
+    time of *fallback* or of the file itself; None if neither can be read."""
+    try:
+        events = _iterparse(path, events=("start", "end"))
+        try:
+            for event, elem in events:
+                tag = etree.QName(elem).localname
+                if tag == "wpt":     # a <time> in there is the cache's
+                    break
+                if event == "end" and tag == "time" and elem.text:
+                    parsed = _parse_datetime(elem.text.strip())
+                    if parsed is not None:
+                        return _utc(parsed)
+        finally:
+            events.close()
+    except Exception:
+        pass
+    try:
+        return datetime.fromtimestamp((fallback or path).stat().st_mtime, timezone.utc)
+    except OSError:
+        return None
+
+
+def _without_wpts_of(extra: list, codes: set[str]) -> list:
+    """#1415: *extra* (parsed inline waypoints) without those of the
+    caches *codes* (left out by the update mode, see _apply_update_mode)."""
+    if not codes:
+        return extra
+    suffixes = {c[2:] for c in codes}
+    return [wp for wp in extra if wp.get("suffix") not in suffixes]
+
+
+def _drop_companion_wpts_of(extra: dict[str, list[dict]], codes: set[str]) -> None:
+    """#1415: remove from *extra* (a companion file's waypoints by suffix)
+    those of the caches *codes*, matched as _link_extra_waypoints() does:
+    the cache's code ends with the suffix."""
+    if codes:
+        for suffix in [k for k in extra if k and any(c.endswith(k) for c in codes)]:
+            del extra[suffix]
+
+
 def _flush_cache_batch(
     session: Session,
     batch: list[dict],
@@ -2152,6 +2255,11 @@ class ImportResult:
         # #1415: the caches the import saved (new and updated), for the
         # steps after it (country / state / county lookup).
         self.gc_codes: set[str] = set()
+        # #1415, update mode: caches already in the database it left alone,
+        # and new caches it didn't add (not in `skipped`, which counts
+        # caches that could not be imported).
+        self.not_updated: int = 0
+        self.not_added: int = 0
         self.errors:    list[str] = []
         self.warnings:  list[str] = []
         # #1265: stopped early by should_cancel(); what was committed stays.
@@ -2178,6 +2286,10 @@ class ImportResult:
         ]
         if self.flag_only:
             lines.append(f"  Only flagged   : {self.flag_only}")
+        if self.not_updated:
+            lines.append(f"  Not updated    : {self.not_updated}")
+        if self.not_added:
+            lines.append(f"  Not added      : {self.not_added}")
         if self.warnings:
             for w in self.warnings:
                 lines.append(f"  ⚠ {w}")
@@ -2344,7 +2456,10 @@ def import_gpx(
     source = gpx_path.name
     db_session = make_session(_bind_of(session))
     set_flag = options is not None and options.set_user_flag
-    flagged_ids: set[int] = set()   # caches that only got the user flag
+    kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
+    not_added: set[str] = set()  # new caches the update mode left out
+    file_time = (_gpx_file_time(gpx_path)
+                 if options is not None and options.update_mode == "newer" else None)
 
     extra_wpts: list = []
     processed_count = 0
@@ -2398,7 +2513,9 @@ def import_gpx(
                 # Flush a full batch to disk and clear the session to save RAM.
                 if len(batch) >= batch_size:
                     batch = _flag_only_matched(db_session, batch, existing_ids,
-                                               options, result, flagged_ids)
+                                               options, result, kept_ids)
+                    batch = _apply_update_mode(db_session, batch, existing_ids, options,
+                                               result, kept_ids, not_added, file_time)
                     _flush_cache_batch(db_session, batch, source, existing_ids, result,
                                        set_flag)
                     custom_values.collect(batch)
@@ -2417,7 +2534,9 @@ def import_gpx(
 
         # Flush the trailing partial batch and commit the remainder.
         batch = _flag_only_matched(db_session, batch, existing_ids,
-                                   options, result, flagged_ids)
+                                   options, result, kept_ids)
+        batch = _apply_update_mode(db_session, batch, existing_ids, options,
+                                   result, kept_ids, not_added, file_time)
         _flush_cache_batch(db_session, batch, source, existing_ids, result, set_flag)
         custom_values.collect(batch)
         batch.clear()
@@ -2435,9 +2554,10 @@ def import_gpx(
                     seen.add(key)
                     unique_wpts.append(wp)
             
+            unique_wpts = _without_wpts_of(unique_wpts, not_added)
             unmatched: list[str] = []
             result.waypoints += _insert_extra_wpts(db_session, unique_wpts, unmatched=unmatched,
-                                                   keep_ids=flagged_ids)
+                                                   keep_ids=kept_ids)
             db_session.commit()
             _report_unmatched_wpts(result, unmatched)
 
@@ -2446,10 +2566,11 @@ def import_gpx(
             try:
                 wpts_tree = _parse_xml(wpts_path)
                 extra_data = _parse_extra_waypoints(wpts_tree)
+                _drop_companion_wpts_of(extra_data, not_added)
                 companion_unmatched: list[str] = []
                 result.waypoints += _link_extra_waypoints(
                     db_session, extra_data, unmatched=companion_unmatched,
-                    keep_ids=flagged_ids)
+                    keep_ids=kept_ids)
                 db_session.commit()
                 _report_unmatched_wpts(result, companion_unmatched)
             except Exception as e:
@@ -2535,15 +2656,21 @@ def import_zip(
         existing_ids = _load_existing_gc_map(db_session)
         custom_values = _CustomValueImport(db_session)
         set_flag = options is not None and options.set_user_flag
-        flagged_ids: set[int] = set()   # caches that only got the user flag
+        kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
+        not_added: set[str] = set()  # new caches the update mode left out
+        newer = options is not None and options.update_mode == "newer"
         _enter_bulk_import_pragmas(db_session)
         try:
             for gpx_path, caches, extra_wpts in parsed_files:
                 source = gpx_path.name
+                # The extracted files lose their dates: the zip's is used.
+                file_time = _gpx_file_time(gpx_path, fallback=zip_path) if newer else None
 
                 for i in range(0, len(caches), 200):
                     chunk = _flag_only_matched(db_session, caches[i:i + 200], existing_ids,
-                                               options, overall_result, flagged_ids)
+                                               options, overall_result, kept_ids)
+                    chunk = _apply_update_mode(db_session, chunk, existing_ids, options,
+                                               overall_result, kept_ids, not_added, file_time)
                     _flush_cache_batch(
                         db_session, chunk, source,
                         existing_ids, overall_result, set_flag,
@@ -2566,10 +2693,11 @@ def import_zip(
                         if key not in seen:
                             seen.add(key)
                             unique_wpts.append(wp)
+                    unique_wpts = _without_wpts_of(unique_wpts, not_added)
                     zip_unmatched: list[str] = []
                     overall_result.waypoints += _insert_extra_wpts(
                         db_session, unique_wpts, unmatched=zip_unmatched,
-                        keep_ids=flagged_ids)
+                        keep_ids=kept_ids)
                     db_session.commit()
                     _report_unmatched_wpts(overall_result, zip_unmatched)
 
@@ -2580,10 +2708,11 @@ def import_zip(
                 try:
                     wpts_tree = _parse_xml(companion_path)
                     companion_data = _parse_extra_waypoints(wpts_tree)
+                    _drop_companion_wpts_of(companion_data, not_added)
                     zip_companion_unmatched: list[str] = []
                     overall_result.waypoints += _link_extra_waypoints(
                         db_session, companion_data, unmatched=zip_companion_unmatched,
-                        keep_ids=flagged_ids)
+                        keep_ids=kept_ids)
                     db_session.commit()
                     _report_unmatched_wpts(overall_result, zip_companion_unmatched)
                 except Exception as e:

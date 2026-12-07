@@ -7,8 +7,8 @@ when the import starts. Files are imported sequentially in a background
 thread.
 
 The target database, the file and folder list and the import options
-(#1415: user flag, country / state / county lookup; #520: move the files
-to the trash) can be saved under a name and loaded again (see
+(#1415: update mode, user flag, country / state / county lookup; #520:
+move the files to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
 """
@@ -32,7 +32,8 @@ from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
 from opensak.utils.cancel import CancelFlag
 from opensak.importer.gpx_import_settings import (
-    LOCATION_FIELDS, GpxImportOptions, GpxImportProfile, GpxImportSettings, before_import,
+    LOCATION_FIELDS, UPDATE_MODES, GpxImportOptions, GpxImportProfile, GpxImportSettings,
+    before_import,
     files_to_trash, folder_import_files, import_file, move_to_trash,
 )
 
@@ -291,6 +292,23 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         group = QGroupBox(tr("gps_opt_group"))
         box = QVBoxLayout(group)
 
+        # GSAK's "Database update options": which caches are added / updated.
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel(tr("import_opt_update_mode")))
+        self._mode_combo = QComboBox()
+        mode_texts = {
+            "always":   tr("import_mode_always"),
+            "newer":    tr("import_mode_newer"),
+            "existing": tr("import_mode_existing"),
+            "add":      tr("import_mode_add"),
+        }
+        for mode in UPDATE_MODES:
+            self._mode_combo.addItem(mode_texts[mode], userData=mode)
+        self._mode_combo.setToolTip(tr("import_opt_update_mode_tip"))
+        mode_row.addWidget(self._mode_combo)
+        mode_row.addStretch()
+        box.addLayout(mode_row)
+
         self._chk_set_user_flag = QCheckBox(tr("import_opt_set_user_flag"))
         self._chk_set_user_flag.setToolTip(tr("import_opt_set_user_flag_tip"))
         box.addWidget(self._chk_set_user_flag)
@@ -340,8 +358,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             fields_row.addWidget(chk)
         fields_row.addStretch()
         loc_box.addLayout(fields_row)
-        mode_row = QHBoxLayout()
-        mode_row.addSpacing(20)
+        loc_mode_row = QHBoxLayout()
+        loc_mode_row.addSpacing(20)
         self._rb_loc_empty = QRadioButton(tr("import_opt_loc_only_empty"))
         self._rb_loc_empty.setToolTip(tr("import_opt_loc_only_empty_tip"))
         self._rb_loc_always = QRadioButton(tr("import_opt_loc_always"))
@@ -349,9 +367,9 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._loc_mode = QButtonGroup(self)
         for rb in (self._rb_loc_empty, self._rb_loc_always):
             self._loc_mode.addButton(rb)
-            mode_row.addWidget(rb)
-        mode_row.addStretch()
-        loc_box.addLayout(mode_row)
+            loc_mode_row.addWidget(rb)
+        loc_mode_row.addStretch()
+        loc_box.addLayout(loc_mode_row)
         box.addWidget(self._loc_row)
         # Without the boundary lookup there is nothing to choose.
         from opensak.utils import flags
@@ -378,6 +396,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             delete_files=self._chk_delete_files.isChecked(),
             location_fields=tuple(n for n in LOCATION_FIELDS if self._chk_loc[n].isChecked()),
             location_only_empty=not self._rb_loc_always.isChecked(),
+            update_mode=self._mode_combo.currentData() or "always",
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -385,6 +404,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_flag_only_matched.setChecked(options.user_flag_only_matched)
         self._chk_clear_user_flags.setChecked(options.clear_user_flags)
         self._chk_delete_files.setChecked(options.delete_files)
+        self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
         for name, chk in self._chk_loc.items():
             chk.setChecked(name in options.location_fields)
         (self._rb_loc_empty if options.location_only_empty
@@ -663,6 +683,10 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         ]
         if result.flag_only:
             lines.insert(3, f"  {tr('import_flag_only'):<20} {result.flag_only}")
+        if result.not_updated:
+            lines.append(f"  {tr('import_not_updated'):<20} {result.not_updated}")
+        if result.not_added:
+            lines.append(f"  {tr('import_not_added'):<20} {result.not_added}")
         # Issue #648: the importer's warnings (waypoints without a cache,
         # .loc files, unknown custom fields) were never shown here.
         if result.warnings:

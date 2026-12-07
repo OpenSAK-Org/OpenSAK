@@ -39,6 +39,12 @@ FOLDER_IMPORT_SUFFIXES = (".gpx", ".zip")
 # keep this module light).
 LOCATION_FIELDS = ("country", "state", "county")
 
+# #1415: GSAK's "Database update options" — "always": add new caches and
+# update existing ones (what an import always did); "newer": update a cache
+# only when the file is newer than its last import; "existing": update
+# existing caches, add none; "add": add new caches, update none.
+UPDATE_MODES = ("always", "newer", "existing", "add")
+
 
 @dataclass
 class GpxImportOptions:
@@ -68,6 +74,8 @@ class GpxImportOptions:
     # what an import did before: all three, only empty ones.
     location_fields: tuple[str, ...] = LOCATION_FIELDS
     location_only_empty: bool = True
+    # #1415: which caches the import adds or updates, see UPDATE_MODES.
+    update_mode: str = "always"
 
     @property
     def flag_only_matched(self) -> bool:
@@ -92,6 +100,7 @@ class GpxImportOptions:
             "delete_files": self.delete_files,
             "location_fields": list(self.location_fields),
             "location_only_empty": self.location_only_empty,
+            "update_mode": self.update_mode,
         }
 
     @classmethod
@@ -111,7 +120,13 @@ class GpxImportOptions:
             delete_files=_flag("delete_files"),
             location_fields=cls._location_fields(data.get("location_fields")),
             location_only_empty=_flag("location_only_empty"),
+            update_mode=cls._update_mode(data.get("update_mode")),
         )
+
+    @staticmethod
+    def _update_mode(value) -> str:
+        """The saved update mode; "always" when missing or unknown."""
+        return value if isinstance(value, str) and value in UPDATE_MODES else "always"
 
     @staticmethod
     def _location_fields(value) -> tuple[str, ...]:

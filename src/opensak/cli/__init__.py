@@ -11,6 +11,7 @@ OS's own tools (Task Scheduler, cron, systemd timers, launchd):
                         [--clear-user-flags]]
                         [--location-fields country,state,county|none]
                         [--location-always]
+                        [--update-mode always|newer|existing|add]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -179,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="which of country, state, county to look up from the "
                           "coordinates of the imported caches, comma-separated, "
                           "or none (default: all three)")
+    gpx.add_argument("--update-mode", choices=("always", "newer", "existing", "add"),
+                     default="always",
+                     help="which caches to add or update: always (new and existing, "
+                          "default), newer (existing ones only when the file is newer "
+                          "than their last import), existing (update, add none), add "
+                          "(add new ones, update none)")
     gpx.add_argument("--location-always", action="store_true",
                      help="replace the chosen fields with the looked-up values "
                           "(default: only fill fields that are empty, nil or none)")
