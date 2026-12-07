@@ -6154,7 +6154,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 5
+API_VERSION = 6
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
