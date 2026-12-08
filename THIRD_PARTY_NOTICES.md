@@ -11,7 +11,22 @@ to the bundled files in `src/opensak/assets/web/<component>/LICENSE`.
 | Leaflet.markercluster | 1.5.3 | MIT | `src/opensak/assets/web/leaflet.markercluster/` | https://github.com/Leaflet/Leaflet.markercluster |
 | Leaflet-Geoman (free) | 2.19.3 | MIT | `src/opensak/assets/web/leaflet-geoman/` | https://github.com/geoman-io/leaflet-geoman |
 
-The files are the unmodified `dist/` builds from the npm packages `leaflet`,
+## Geocaching.com icons (used with permission, not open source)
+
+Geocaching.com cache icons & cache attributes © Groundspeak, Inc. DBA Geocaching. Used with permission.
+
+The official cache type and attribute icons in `src/opensak/assets/geocaching/`
+belong to Groundspeak, Inc. DBA Geocaching. They are **not** covered by
+OpenSAK's MIT licence and may not be modified, reused or redistributed outside
+OpenSAK. Conditions and details:
+[`src/opensak/assets/geocaching/NOTICE.txt`](src/opensak/assets/geocaching/NOTICE.txt).
+
+OpenSAK is not affiliated with or endorsed by Groundspeak, Inc. DBA Geocaching.
+Geocaching® is a registered trademark of Groundspeak, Inc.
+
+---
+
+The Leaflet files are the unmodified `dist/` builds from the npm packages `leaflet`,
 `leaflet.markercluster` and `@geoman-io/leaflet-geoman-free`
 (see `src/opensak/assets/web/README.md`).
 

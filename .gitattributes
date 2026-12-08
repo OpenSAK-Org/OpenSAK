@@ -1,0 +1,4 @@
+# #1442: the official Geocaching.com icons must stay byte-for-byte as
+# received (SHA256SUMS is checked by a unit test). Never convert line
+# endings for them, also not on Windows with core.autocrlf=true.
+src/opensak/assets/geocaching/** -text

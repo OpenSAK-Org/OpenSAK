@@ -1,0 +1,29 @@
+Geocaching.com cache type and attribute icons
+=============================================
+
+Geocaching.com cache icons & cache attributes © Groundspeak, Inc. DBA Geocaching. Used with permission.
+
+The SVG files in this folder (cache_types/ and attributes/) are the property
+of Groundspeak, Inc. DBA Geocaching. They are NOT covered by OpenSAK's MIT
+licence and they are not open source. Geocaching HQ gave the OpenSAK project
+permission to use them in OpenSAK (December 2026).
+
+Conditions
+----------
+- The files must not be modified. They are stored here exactly as received
+  from Geocaching HQ. SHA256SUMS lists their checksums, and a unit test
+  (tests/unit-tests/test_geocaching_legal_1442.py) fails if any file is
+  changed, added or removed.
+- Scaling the icons down for display is permitted.
+- At display time only, OpenSAK may render an icon in grayscale for a
+  disabled cache, and may draw attributes/attr_strike.svg on top of an
+  attribute icon for a negative attribute. Both were approved by
+  Geocaching HQ. The files themselves are never changed.
+- Trademark symbols (™, ®) on an icon must stay intact.
+
+Do not edit, trace, redistribute or reuse these files outside OpenSAK.
+If you fork OpenSAK, you need your own permission from Geocaching HQ to use
+them; otherwise remove this folder from your fork.
+
+OpenSAK is not affiliated with or endorsed by Groundspeak, Inc. DBA Geocaching.
+Geocaching® is a registered trademark of Groundspeak, Inc.

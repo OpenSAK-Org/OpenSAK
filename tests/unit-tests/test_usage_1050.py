@@ -131,8 +131,10 @@ class TestAboutDialog:
     def test_about_without_date_has_no_since_line(self, qtbot, shown):
         from opensak.gui.mainwindow import MainWindow
         from opensak.lang import tr
+        from opensak.legal import about_legal_html
         MainWindow._show_about(None)
-        assert shown[0] == tr("about_text", version=__import__("opensak").__version__)
+        assert shown[0] == (tr("about_text", version=__import__("opensak").__version__)
+                            + about_legal_html())
 
     def test_about_links_to_current_repo(self, qtbot, shown):
         from opensak.gui.mainwindow import MainWindow

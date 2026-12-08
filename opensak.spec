@@ -83,6 +83,10 @@ a = Analysis(
         ("src/opensak/assets/icons/cache_types", "opensak/assets/icons/cache_types"),
         ("src/opensak/assets/icons/cache_found", "opensak/assets/icons/cache_found"),
         ("src/opensak/assets/icon_guide.html",   "opensak/assets/icon_guide.html"),
+        # #1442: official Geocaching.com cache type and attribute icons
+        # (used with permission, NOT MIT-licensed) with their NOTICE.txt
+        # and SHA256SUMS. The whole folder is bundled unchanged.
+        ("src/opensak/assets/geocaching",        "opensak/assets/geocaching"),
         # #1111: Leaflet, Leaflet.markercluster and Leaflet-Geoman (+ their
         # licences), served to the map via opensak:// instead of unpkg.com.
         ("src/opensak/assets/web",               "opensak/assets/web"),

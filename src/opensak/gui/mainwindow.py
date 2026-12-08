@@ -4564,8 +4564,12 @@ class MainWindow(QMainWindow):
     def _show_about(self) -> None:
         from opensak import __version__
         from opensak.gui.date_format import format_date
+        from opensak.legal import about_legal_html
         from opensak.usage import day_number, first_started
         text = tr("about_text", version=__version__)
+        # #1442: required Geocaching credit + trademark disclaimer, in
+        # English and untranslated (opensak.legal, not a language key).
+        text += about_legal_html()
         # Issue #1050: "Using OpenSAK since <date> — day N", like GSAK.
         first = first_started()
         if first is not None:

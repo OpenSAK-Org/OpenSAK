@@ -211,6 +211,16 @@ and installed without security warnings.
 
 MIT License — see [LICENSE](LICENSE) for details.
 
+The official Geocaching.com cache type and attribute icons in
+`src/opensak/assets/geocaching/` are **not** covered by the MIT License. They
+belong to Groundspeak, Inc. and are included with permission — see
+[NOTICE.txt](src/opensak/assets/geocaching/NOTICE.txt).
+
+Geocaching.com cache icons & cache attributes © Groundspeak, Inc. DBA Geocaching. Used with permission.
+
+OpenSAK is not affiliated with or endorsed by Groundspeak, Inc. DBA Geocaching.
+Geocaching® is a registered trademark of Groundspeak, Inc.
+
 ---
 
 ## Acknowledgements
