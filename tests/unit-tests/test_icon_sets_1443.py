@@ -460,3 +460,40 @@ class TestNoStyleTintOnOfficialIcons:
         _use(ICON_SET_CLASSIC)
         trad = ip.get_cache_type_icon("Traditional Cache", 24)
         assert self._mode(trad, QIcon.Mode.Selected) != self._mode(trad, QIcon.Mode.Normal)
+
+
+class TestLighterGreyForOfficialIcons:
+    """Issue #1444: plain greyscale made dark official icons almost black;
+    the official set lightens its grey 30 % towards white."""
+
+    @staticmethod
+    def _darkest(img: QImage) -> int:
+        return min(QColor.fromRgba(img.pixel(x, y)).red()
+                   for y in range(img.height()) for x in range(img.width())
+                   if QColor.fromRgba(img.pixel(x, y)).alpha() == 255)
+
+    def test_official_grey_is_lighter_than_plain_greyscale(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        grey = _img(ip._status_pixmap("mystery", 32, ip.STATUS_DISABLED))
+        plain = _img(ip.get_cache_type_icon("Unknown Cache", 32).pixmap(32, 32)) \
+            .convertToFormat(QImage.Format.Format_Grayscale8) \
+            .convertToFormat(QImage.Format.Format_ARGB32)
+        # 30 % towards white: the darkest opaque grey is at least ~0.3 × 255.
+        assert self._darkest(grey) >= 70
+        assert self._darkest(grey) > self._darkest(plain)
+
+    def test_still_grey_and_transparency_kept(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        normal = _img(ip.get_cache_type_icon("Unknown Cache", 32).pixmap(32, 32))
+        grey = _img(ip._status_pixmap("mystery", 32, ip.STATUS_DISABLED))
+        for y in range(32):
+            for x in range(32):
+                g, n = QColor.fromRgba(grey.pixel(x, y)), QColor.fromRgba(normal.pixel(x, y))
+                assert abs(g.alpha() - n.alpha()) <= 1
+                if g.alpha() == 255:
+                    assert abs(g.red() - g.green()) <= 2 and abs(g.green() - g.blue()) <= 2
+
+    def test_classic_grey_unchanged(self, icons_dir):
+        _use(ICON_SET_CLASSIC)
+        grey = _img(ip._status_pixmap("mystery", 32, ip.STATUS_DISABLED))
+        assert self._darkest(grey) < 70

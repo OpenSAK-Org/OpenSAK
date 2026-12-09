@@ -661,6 +661,9 @@ def _get_dnf_overlay_svg() -> str:
 STATUS_DISABLED = "disabled"
 STATUS_ARCHIVED = "archived"
 _ARCHIVED_OPACITY = 0.45
+# Issue #1444: how far the grey of an inactive cache's official icon is
+# lightened towards white (0 = plain greyscale). Chosen by Allan, 9 Dec 2026.
+_OFFICIAL_GREY_LIGHTEN = 0.30
 
 
 def cache_icon_status(archived: bool, available: bool) -> str | None:
@@ -748,6 +751,14 @@ def _status_image(key: str, size: int, status: str) -> QImage:
     if status == STATUS_ARCHIVED and not _is_official():
         painter.setOpacity(_ARCHIVED_OPACITY)
     painter.drawImage(0, 0, grey)
+    if _is_official():
+        # Issue #1444: plain greyscale turns dark official icons (Mystery,
+        # Event, Mega) almost black, so they look nearly active on a light
+        # background. Lighten the grey towards white, as on geocaching.com;
+        # SourceAtop keeps the icon's own transparency.
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+        painter.setOpacity(_OFFICIAL_GREY_LIGHTEN)
+        painter.fillRect(result.rect(), Qt.GlobalColor.white)
     painter.end()
     return result
 
