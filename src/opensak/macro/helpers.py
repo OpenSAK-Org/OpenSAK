@@ -358,8 +358,8 @@ def word_value(value: Any) -> int:
 
 
 # Not allowed in file names on Windows (and "/" nowhere)
-_INVALID_NAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
-_RESERVED_NAMES = {
+INVALID_NAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10)),
 }
@@ -370,8 +370,8 @@ def normalize_name(value: Any) -> str:
     """A name that is safe as a database or file name on every platform."""
     s = _text(value, "opensak.text.normalize_name")
     name = re.sub(r"\s+", " ", unicodedata.normalize("NFC", s))
-    name = _INVALID_NAME_RE.sub("_", name).strip(" .")[:MAX_NAME_LENGTH].rstrip(" .")
-    if name.split(".", 1)[0].upper() in _RESERVED_NAMES:
+    name = INVALID_NAME_RE.sub("_", name).strip(" .")[:MAX_NAME_LENGTH].rstrip(" .")
+    if name.split(".", 1)[0].upper() in RESERVED_NAMES:
         name = f"_{name}"
     return name or "_"
 
