@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from opensak.importer import ImportResult
 
 # File types a folder entry imports.
-FOLDER_IMPORT_SUFFIXES = (".gpx", ".zip")
+FOLDER_IMPORT_SUFFIXES = (".gpx", ".zip", ".ggz", ".loc")
 
 
 @dataclass
@@ -37,7 +37,7 @@ class GpxImportSettings:
 
     database: str = ""        # path of the target database ("" = active one)
     files: list[str] = field(default_factory=list)   # files to import
-    # Folders to import every GPX / zip file of (not subfolders); the files
+    # Folders to import every GPX / zip / GGZ / LOC file of (not subfolders); the files
     # are looked up at each import, so new ones are picked up.
     folders: list[str] = field(default_factory=list)
 
@@ -76,7 +76,7 @@ class GpxImportProfile(FileExportProfile):
 
 
 def folder_import_files(folder: Path) -> list[Path]:
-    """Return the files a folder entry imports: every GPX / zip file
+    """Return the files a folder entry imports: every GPX / zip / GGZ / LOC file
     directly in *folder* (not in subfolders), sorted by name. Companion
     waypoint files are left out when a main cache GPX is there — the
     import picks them up next to that file.
@@ -120,13 +120,16 @@ def import_file(
     progress_cb: Optional[Callable[[int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
 ) -> "ImportResult":
-    """Import one GPX file (with its companion waypoints file) or PQ zip
-    into the database of *session* (default: the active one). Raises
+    """Import one GPX file (with its companion waypoints file), PQ zip,
+    GGZ or LOC file into the database of *session* (default: the active one). Raises
     ValueError for another file type. *should_cancel*: see import_gpx()."""
-    from opensak.importer import import_gpx, import_zip
+    from opensak.importer import import_gpx, import_loc, import_zip
     from opensak.utils.utils import ImportType, get_import_type
 
-    if get_import_type(path) == ImportType.GPX:
+    kind = get_import_type(path)
+    if kind == ImportType.GPX:
         return import_gpx(path, session, wpts_path=companion_wpts(path),
                           progress_cb=progress_cb, should_cancel=should_cancel)
+    if kind == ImportType.LOC:
+        return import_loc(path, session, progress_cb=progress_cb, should_cancel=should_cancel)
     return import_zip(path, session, progress_cb=progress_cb, should_cancel=should_cancel)
