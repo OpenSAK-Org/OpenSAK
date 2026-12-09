@@ -2316,6 +2316,18 @@ def _link_extra_waypoints(
     return count
 
 
+def clear_all_caches(session: Session) -> int:
+    """#1415, "Clear database before loading": delete every cache of the
+    database of *session* with everything that belongs to it (logs,
+    waypoints, attributes, trackables, user notes, companion rows such as
+    custom fields) and commit. Returns how many caches were deleted."""
+    from opensak.db.cache_delete import delete_caches
+    codes = [c for (c,) in session.query(Cache.gc_code)]
+    deleted = delete_caches(session, codes)
+    session.commit()
+    return len(deleted)
+
+
 def clear_user_flags(session: Session) -> int:
     """#1415, "Clear all user flags first": clear the user flag of every
     cache in the database of *session* and commit. Returns how many were

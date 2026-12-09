@@ -15,6 +15,7 @@ OS's own tools (Task Scheduler, cron, systemd timers, launchd):
                         [--lock-fields name,coordinates,...|none]
                         [--found-status found_only|always|never]
                         [--waypoints child|exclude]
+                        [--clear-database]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -204,6 +205,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="the additional waypoints of the files (inline or in the "
                           "-wpts.gpx file): child (replace the caches' waypoints, "
                           "default) or exclude (don't import them, keep the stored ones)")
+    gpx.add_argument("--clear-database", action="store_true",
+                     help="delete every cache of the database (with its logs, "
+                          "waypoints, notes and custom fields) before the import; "
+                          "this can't be undone, make a backup first")
     gpx.add_argument("--location-always", action="store_true",
                      help="replace the chosen fields with the looked-up values "
                           "(default: only fill fields that are empty, nil or none)")

@@ -447,7 +447,7 @@ def test_dialog_passes_the_options_to_the_worker(dlg, monkeypatch, tmp_path):
             created["options"] = options
             from opensak.utils.cancel import CancelFlag
             self.cancel = CancelFlag()
-            for name in ("flags_cleared", "start_failed", "files_trashed", "file_started", "file_finished",
+            for name in ("flags_cleared", "caches_deleted", "start_failed", "files_trashed", "file_started", "file_finished",
                          "file_error", "progress", "total", "finished"):
                 setattr(self, name, type("S", (), {"connect": lambda self, f: None})())
 

@@ -114,6 +114,7 @@ class GpxImportReport:
     # The steps before the first file failed; no file was imported.
     error: str = ""
     flags_cleared: int = 0   # user flags cleared before the import
+    caches_deleted: int = 0  # #1415: caches deleted before the import
     # #520 "Delete files when finished": the files moved to the trash, and
     # one message per file that was kept because it couldn't go there.
     trashed: list[Path] = field(default_factory=list)
@@ -156,6 +157,8 @@ class GpxImportReport:
                          f"{r.skipped} skipped, {r.waypoints} waypoints, "
                          f"{len(r.errors)} errors")
             lines.extend(f"    - {e}" for e in r.errors_shown())
+        if self.caches_deleted:
+            lines.append(f"  Caches deleted first: {self.caches_deleted}")
         if self.flags_cleared:
             lines.append(f"  User flags cleared first: {self.flags_cleared}")
         if self.error:
@@ -226,7 +229,9 @@ def run_gpx_import(
     if options is not None and options.has_steps_before:
         try:
             with session_on(db_path) as session:
-                report.flags_cleared = before_import(session, options)
+                before = before_import(session, options)
+            report.caches_deleted = before.caches_deleted
+            report.flags_cleared = before.flags_cleared
         except Exception as exc:
             logger.warning("GPX import into %s: the steps before the import failed",
                            db_path, exc_info=True)

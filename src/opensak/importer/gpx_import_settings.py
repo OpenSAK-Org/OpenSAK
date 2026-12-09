@@ -20,7 +20,7 @@ one GPX / zip file.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -116,6 +116,12 @@ class GpxImportOptions:
     # after an import without errors or warnings, and a Lua macro running
     # the setting prints nothing (unless its options table sets `quiet`).
     show_summary: bool = True
+    # #1415, GSAK's "Clear database before loading": delete every cache of
+    # the target database before the first file. Destructive, so: the
+    # dialog always asks first and never restores it from "last used"
+    # (GpxImportProfile.save_last_used); Lua macros only take it from their
+    # own options, never from a saved setting.
+    clear_database: bool = False
 
     @property
     def flag_only_matched(self) -> bool:
@@ -130,7 +136,7 @@ class GpxImportOptions:
     @property
     def has_steps_before(self) -> bool:
         """before_import() has something to do."""
-        return self.clear_flags_first
+        return self.clear_flags_first or self.clear_database
 
     def to_dict(self) -> dict:
         return {
@@ -145,6 +151,7 @@ class GpxImportOptions:
             "found_status": self.found_status,
             "additional_waypoints": self.additional_waypoints,
             "show_summary": self.show_summary,
+            "clear_database": self.clear_database,
         }
 
     @classmethod
@@ -169,6 +176,7 @@ class GpxImportOptions:
             found_status=cls._found_status(data.get("found_status")),
             additional_waypoints=cls._waypoint_mode(data.get("additional_waypoints")),
             show_summary=_flag("show_summary"),
+            clear_database=_flag("clear_database"),
         )
 
     @property
@@ -261,6 +269,15 @@ class GpxImportProfile(FileExportProfile):
     settings_class = GpxImportSettings
     dir_name = "import_settings"
 
+    @classmethod
+    def save_last_used(cls, settings, profiles_dir: Optional[Path] = None) -> None:
+        """#1415: "Clear database before loading" is never remembered as
+        last used, so the dialog doesn't open with it checked."""
+        if settings.options.clear_database:
+            settings = replace(settings, options=replace(settings.options,
+                                                         clear_database=False))
+        super().save_last_used(settings, profiles_dir)
+
 
 def folder_import_files(folder: Path) -> list[Path]:
     """Return the files a folder entry imports: every GPX / zip file
@@ -301,14 +318,29 @@ def companion_wpts(gpx_path: Path) -> Optional[Path]:
         return None
 
 
-def before_import(session: "Session", options: Optional[GpxImportOptions]) -> int:
+@dataclass
+class BeforeImport:
+    """What before_import() did."""
+
+    caches_deleted: int = 0   # "Clear database before loading"
+    flags_cleared: int = 0    # "Clear all user flags first"
+
+
+def before_import(session: "Session", options: Optional[GpxImportOptions]) -> BeforeImport:
     """The steps of an import before its first file, on the database of
-    *session*: once per import, not per file. Today: clear the user flags
-    ("Clear all user flags first"). Returns how many caches changed."""
-    if options is not None and options.clear_flags_first:
+    *session*: once per import, not per file. Delete every cache ("Clear
+    database before loading"), then clear the user flags ("Clear all user
+    flags first")."""
+    done = BeforeImport()
+    if options is None:
+        return done
+    if options.clear_database:
+        from opensak.importer import clear_all_caches
+        done.caches_deleted = clear_all_caches(session)
+    if options.clear_flags_first:
         from opensak.importer import clear_user_flags
-        return clear_user_flags(session)
-    return 0
+        done.flags_cleared = clear_user_flags(session)
+    return done
 
 
 def files_to_trash(

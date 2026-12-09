@@ -298,9 +298,9 @@ GPX_IMPORT_KEYS = ("database", "quiet",
                    "set_user_flag", "user_flag_only_matched", "clear_user_flags",
                    "delete_files", "location_fields", "location_only_empty",
                    "update_mode", "locked_fields", "found_status",
-                   "additional_waypoints")
+                   "additional_waypoints", "clear_database")
 GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags",
-                    "delete_files", "location_only_empty")
+                    "delete_files", "location_only_empty", "clear_database")
 GPX_REPORT_MAX_ERRORS = 20
 # Formats a Garmin device reads from its GPX / GGZ folder.
 DEVICE_FORMATS = ("gpx", "ggz")
@@ -3345,8 +3345,11 @@ class MacroRuntime:
         # delete files when a macro runs it.
         # The location lookup neither (#1415): macros never looked locations
         # up, so only `location_fields` in the options table asks for it.
+        # Nor clear_database (#1415): deleting every cache needs the
+        # macro's own `clear_database = true`.
         setting_options = settings.options.to_dict() if settings is not None else {}
-        for key in ("delete_files", "location_fields", "location_only_empty"):
+        for key in ("delete_files", "location_fields", "location_only_empty",
+                    "clear_database"):
             setting_options.pop(key, None)
         import_options = GpxImportOptions.from_dict({
             **setting_options,
@@ -3391,12 +3394,18 @@ class MacroRuntime:
         cancelled = False
         other_db = db.path != manager.active_path
         flags_cleared = 0
+        caches_deleted = 0
         done: list[tuple[Path, Any]] = []   # (file, ImportResult or None) for delete_files
         try:
-            # Once per import, before the first file (clear the user flags).
+            # Once per import, before the first file (delete the caches,
+            # clear the user flags).
             if import_options.has_steps_before:
                 with (session_for(db.path) if other_db else get_session()) as session:
-                    flags_cleared = before_import(session, import_options)
+                    before = before_import(session, import_options)
+                flags_cleared = before.flags_cleared
+                caches_deleted = before.caches_deleted
+                if caches_deleted and not other_db:
+                    self._host.caches_removed()
             for i, f in enumerate(run):
                 if self._cancelled.is_set() or (
                         handle is not None and not handle.update(i, f.name)):
@@ -3506,6 +3515,8 @@ class MacroRuntime:
                 lines.append(f"  {name}: {r['created']} new, {r['updated']} updated, "
                              f"{flag_only}{r['skipped']} skipped, "
                              f"{r['waypoints']} waypoints, {len(r['errors'])} errors")
+        if caches_deleted:
+            lines.append(f"  caches deleted first: {caches_deleted}")
         if flags_cleared:
             lines.append(f"  user flags cleared first: {flags_cleared}")
         if locations is not None:
@@ -3546,6 +3557,7 @@ class MacroRuntime:
             "not_updated": total("not_updated"),
             "found_cleared": total("found_cleared"),
             "user_flags_cleared": flags_cleared,
+            "caches_deleted": caches_deleted,
             "trashed": lua.table_from([str(p) for p in trashed]),
             **({"locations": lua.table_from(locations)} if locations is not None else {}),
             "trash_errors": lua.table_from(trash_errors),
@@ -7332,6 +7344,10 @@ API: tuple[ApiFunction, ...] = (
                     "caches keep the waypoints they have. "
                     "A setting with \"Show summary\" off runs quietly "
                     "unless *options* sets `quiet`. "
+                    "`clear_database = true` deletes every cache of the "
+                    "database (with logs, waypoints, notes and custom "
+                    "fields) before the first file; it is never taken from "
+                    "a setting, only from *options*. "
                     "`delete_files` moves the files imported without "
                     "errors (with their waypoints file) to the trash when "
                     "the run was not cancelled; it is never taken from a "
@@ -7348,7 +7364,8 @@ API: tuple[ApiFunction, ...] = (
         changed=((6, "added the options `set_user_flag`, `user_flag_only_matched`, "
                      "`clear_user_flags`, `delete_files`, `location_fields` and "
                      "`location_only_empty`, `update_mode`, `locked_fields`, "
-                     "`found_status`, `additional_waypoints`, and `flag_only`, "
+                     "`found_status`, `additional_waypoints`, `clear_database`, "
+                     "and `flag_only`, `caches_deleted`, "
                      "`not_added`, `not_updated`, `found_cleared`, `user_flags_cleared`, `trashed`, "
                      "`trash_errors` and `locations` in the report"),),
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
@@ -7359,7 +7376,7 @@ API: tuple[ApiFunction, ...] = (
                   "database, quiet, set_user_flag, user_flag_only_matched, "
                   "clear_user_flags, delete_files, location_fields, "
                   "location_only_empty, update_mode, locked_fields, found_status, "
-                  "additional_waypoints.",
+                  "additional_waypoints, clear_database.",
                   optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),

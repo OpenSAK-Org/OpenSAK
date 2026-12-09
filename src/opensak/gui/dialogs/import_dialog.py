@@ -8,7 +8,7 @@ thread.
 
 The target database, the file and folder list and the import options
 (#1415: update mode, locked fields, found status, additional waypoints,
-show summary, user flag, country / state / county
+show summary, clear database, user flag, country / state / county
 lookup; #520: move the files to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from opensak.gui.settings import get_settings
+from opensak.gui.icon import OpenSAKMessageBox as QMessageBox
 from opensak.lang import tr
 from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to_screen
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
@@ -103,6 +104,7 @@ class ImportWorker(QThread):
     progress      = Signal(int)          # cache count within current file
     total         = Signal(int)          # total wpt count for current file (-1 = unknown)
     flags_cleared = Signal(int)          # #1415: user flags cleared before the files
+    caches_deleted = Signal(int)         # #1415: caches deleted before the files
     start_failed  = Signal(str)          # the steps before the files failed; nothing imported
     files_trashed = Signal(list, list)   # #520: (paths moved to the trash, errors of kept files)
     # Completion is reported via QThread.finished (emitted after run() returns
@@ -142,12 +144,14 @@ class ImportWorker(QThread):
         if self.options is not None and self.options.has_steps_before:
             try:
                 with _session() as session:
-                    cleared = before_import(session, self.options)
+                    before = before_import(session, self.options)
             except Exception as e:
                 self.start_failed.emit(str(e) or type(e).__name__)
                 return
-            if cleared:
-                self.flags_cleared.emit(cleared)
+            if before.caches_deleted:
+                self.caches_deleted.emit(before.caches_deleted)
+            if before.flags_cleared:
+                self.flags_cleared.emit(before.flags_cleared)
 
         done: list = []   # (path, ImportResult or None) for "Delete files"
         for i, path in enumerate(self.paths):
@@ -450,6 +454,12 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         hint_row.addWidget(hint, 1)
         box.addLayout(hint_row)
 
+        # GSAK's "Clear database before loading": asked again before each
+        # import, never restored from "last used".
+        self._chk_clear_db = QCheckBox(tr("import_opt_clear_database"))
+        self._chk_clear_db.setToolTip(tr("import_opt_clear_database_tip"))
+        box.addWidget(self._chk_clear_db)
+
         # GSAK's "Show summary".
         self._chk_show_summary = QCheckBox(tr("import_opt_show_summary"))
         self._chk_show_summary.setToolTip(tr("import_opt_show_summary_tip"))
@@ -526,6 +536,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             found_status=self._found_combo.currentData() or "found_only",
             additional_waypoints=self._wpt_combo.currentData() or "child",
             show_summary=self._chk_show_summary.isChecked(),
+            clear_database=self._chk_clear_db.isChecked(),
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -534,6 +545,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_clear_user_flags.setChecked(options.clear_user_flags)
         self._chk_delete_files.setChecked(options.delete_files)
         self._chk_show_summary.setChecked(options.show_summary)
+        self._chk_clear_db.setChecked(options.clear_database)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
         self._found_combo.setCurrentIndex(
             max(0, self._found_combo.findData(options.found_status)))
@@ -717,6 +729,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             self._log.clear()
             self._append_log(tr("import_folder_empty"))
             return
+        if self._chk_clear_db.isChecked() and not self._confirm_clear_database():
+            return
 
         self._import_btn.setEnabled(False)
         self._browse_btn.setEnabled(False)
@@ -757,6 +771,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
                                     options=self._run_options)
         self._import_cancel = self._worker.cancel
         self._worker.flags_cleared.connect(self._on_flags_cleared)
+        self._worker.caches_deleted.connect(self._on_caches_deleted)
         self._worker.start_failed.connect(self._on_start_failed)
         self._worker.files_trashed.connect(self._on_files_trashed)
         self._worker.file_started.connect(self._on_file_started)
@@ -778,6 +793,36 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._worker.finished.connect(self._on_worker_finished)
         self._worker.finished.connect(self._worker.deleteLater)
         self._worker.start()
+
+    def _confirm_clear_database(self) -> bool:
+        """#1415: "Clear database before loading" deletes every cache of the
+        target database — ask each time, naming the database and the count.
+        No is the default."""
+        from opensak.db.database import session_on
+        from opensak.db.models import Cache
+        target = (self._db_combo.currentData()
+                  if self._db_combo is not None and self._db_combo.count() > 0 else None)
+        name = (self._db_combo.currentText()
+                if self._db_combo is not None and self._db_combo.count() > 0 else "")
+        try:
+            with session_on(target) as session:
+                count = session.query(Cache).count()
+        except Exception:
+            count = -1
+        if count == 0:
+            return True
+        reply = QMessageBox.warning(
+            self, tr("import_clear_db_title"),
+            tr("import_clear_db_confirm", name=name, count=count if count >= 0 else "?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
+    def _on_caches_deleted(self, count: int) -> None:
+        self._append_log(tr("import_caches_deleted", count=count))
+        # The grid must drop them even if no file imports.
+        self._any_success = True
 
     def _on_file_started(self, index: int, name: str) -> None:
         row = self._run_rows[index]
