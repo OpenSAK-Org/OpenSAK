@@ -688,9 +688,32 @@ def get_cache_type_icon(cache_type: str, size: int = 32,
     """
     key = _db_type_to_key(cache_type)
     if status in (STATUS_DISABLED, STATUS_ARCHIVED):
-        return QIcon(_status_pixmap(key, size, status))
-    svg = _get_svg_for_key(key)
-    return QIcon(_svg_to_pixmap(svg, size))
+        pixmap = _status_pixmap(key, size, status)
+    else:
+        pixmap = _svg_to_pixmap(_get_svg_for_key(key), size)
+    if _is_official() and _get_official_type_svg(key) is not None:
+        return _unaltered_icon(pixmap, key, size, status)
+    return QIcon(pixmap)
+
+
+def _unaltered_icon(pixmap: QPixmap, key: str, size: int,
+                    status: str | None) -> QIcon:
+    """
+    Issue #1444: a QIcon made from one pixmap lets the Qt style generate the
+    other modes itself — Fusion tints the Selected one with the highlight
+    colour (a selected row in the cache list) and greys the Disabled one its
+    own way. That would change an official Geocaching icon, so every mode
+    gets an explicit pixmap: the icon as it is for Normal, Active and
+    Selected, and OpenSAK's own permitted greyscale (#594) for Disabled.
+    """
+    icon = QIcon()
+    grey = (pixmap if status in (STATUS_DISABLED, STATUS_ARCHIVED)
+            else _status_pixmap(key, size, STATUS_DISABLED))
+    for state in (QIcon.State.Off, QIcon.State.On):
+        for mode in (QIcon.Mode.Normal, QIcon.Mode.Active, QIcon.Mode.Selected):
+            icon.addPixmap(pixmap, mode, state)
+        icon.addPixmap(grey, QIcon.Mode.Disabled, state)
+    return icon
 
 
 def _svg_to_image(svg_data: str, size: int) -> QImage:

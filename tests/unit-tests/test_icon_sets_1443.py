@@ -409,3 +409,54 @@ class TestCorrectedCoordsMenuText:
             label = ip.corrected_coords_menu_text(strings[key])
             assert label.startswith("\U0001f9e9"), (code, label)
             assert "⚠" not in label
+
+
+class TestNoStyleTintOnOfficialIcons:
+    """Issue #1444: Qt's style tints a QIcon's Selected mode with the
+    highlight colour (selected row in the cache list). Official icons must
+    look the same selected; Disabled uses OpenSAK's own permitted grey."""
+
+    @staticmethod
+    def _mode(icon, mode):
+        return _img(icon.pixmap(24, 24, mode))
+
+    def test_selected_and_active_look_like_normal(self, icons_dir):
+        from PySide6.QtGui import QIcon
+        _use(ICON_SET_OFFICIAL)
+        for raw in ("Traditional Cache", "Multi-cache", "Lab Cache"):
+            icon = ip.get_cache_type_icon(raw, 24)
+            normal = self._mode(icon, QIcon.Mode.Normal)
+            assert self._mode(icon, QIcon.Mode.Selected) == normal
+            assert self._mode(icon, QIcon.Mode.Active) == normal
+
+    def test_disabled_mode_is_our_grey(self, icons_dir):
+        from PySide6.QtGui import QIcon
+        _use(ICON_SET_OFFICIAL)
+        icon = ip.get_cache_type_icon("Traditional Cache", 24)
+        grey = _img(ip._status_pixmap("traditional", 24, ip.STATUS_DISABLED))
+        assert self._mode(icon, QIcon.Mode.Disabled) == grey
+
+    def test_grey_status_icon_stays_grey_when_selected(self, icons_dir):
+        from PySide6.QtGui import QIcon
+        _use(ICON_SET_OFFICIAL)
+        icon = ip.get_cache_type_icon("Traditional Cache", 24, status=ip.STATUS_ARCHIVED)
+        grey = _img(ip._status_pixmap("traditional", 24, ip.STATUS_ARCHIVED))
+        assert self._mode(icon, QIcon.Mode.Selected) == grey
+
+    def test_on_state_too(self, icons_dir):
+        # Checkable widgets (the filter dialog's type check boxes) ask for On.
+        from PySide6.QtGui import QIcon
+        _use(ICON_SET_OFFICIAL)
+        icon = ip.get_cache_type_icon("Traditional Cache", 24)
+        on = _img(icon.pixmap(24, 24, QIcon.Mode.Selected, QIcon.State.On))
+        assert on == self._mode(icon, QIcon.Mode.Normal)
+
+    def test_waypoint_types_and_classic_unchanged(self, icons_dir):
+        # OpenSAK's own icons keep Qt's usual behaviour.
+        from PySide6.QtGui import QIcon
+        _use(ICON_SET_OFFICIAL)
+        wp = ip.get_cache_type_icon("Parking Area", 24)
+        assert self._mode(wp, QIcon.Mode.Selected) != self._mode(wp, QIcon.Mode.Normal)
+        _use(ICON_SET_CLASSIC)
+        trad = ip.get_cache_type_icon("Traditional Cache", 24)
+        assert self._mode(trad, QIcon.Mode.Selected) != self._mode(trad, QIcon.Mode.Normal)
