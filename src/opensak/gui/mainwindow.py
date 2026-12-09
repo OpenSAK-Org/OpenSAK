@@ -4381,6 +4381,17 @@ class MainWindow(QMainWindow):
         """MacroHost: opensak.get_clipboard()."""
         return QApplication.clipboard().text()
 
+    def new_macro(self, name: str, source: str, origin) -> None:
+        """MacroHost: opensak.new_macro() — the code goes to OpenSAK's
+        macro editor once control is back in the event loop, so the
+        window of the run that asked for it (the editor itself, the Macro
+        manager or a run from an external editor) has finished first."""
+        QTimer.singleShot(0, lambda: self._show_new_macro(name, source, origin))
+
+    def _show_new_macro(self, name: str, source: str, origin) -> None:
+        self._open_macro_dialog()
+        self._macro_dialog.show_new_macro(name, source, origin)
+
     def show_form(self, form, events):
         """MacroHost: opensak.form{}."""
         from opensak.gui.dialogs.macro_form import FormDialog
