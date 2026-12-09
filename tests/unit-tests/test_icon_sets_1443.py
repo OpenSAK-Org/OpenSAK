@@ -315,3 +315,97 @@ class TestRoundSmiley:
         official = _img(ip.get_found_icon(16).pixmap(16, 16))
         _use(ICON_SET_CLASSIC)
         assert _img(ip.get_found_icon(16).pixmap(16, 16)) != official
+
+
+class TestCorrectedCoordsPuzzle:
+    """Issue #1444: Official set marks corrected coordinates with OpenSAK's own
+    blue puzzle piece everywhere; classic keeps the triangle and map ring."""
+
+    def test_official_uses_puzzle_piece(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        assert ip._get_corrected_coords_svg() == ip._CORRECTED_COORDS_PUZZLE_SVG
+
+    def test_classic_keeps_triangle(self, icons_dir):
+        _use(ICON_SET_CLASSIC)
+        assert ip._get_corrected_coords_svg() == ip._CORRECTED_COORDS_SVG
+
+    def test_icon_follows_set(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        puzzle = _img(ip.get_corrected_coords_icon(16).pixmap(16, 16))
+        _use(ICON_SET_CLASSIC)
+        assert _img(ip.get_corrected_coords_icon(16).pixmap(16, 16)) != puzzle
+
+    def test_puzzle_is_blue(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        img = _img(ip.get_corrected_coords_icon(32).pixmap(32, 32))
+        centre = QColor(img.pixel(14, 22))
+        assert centre.blue() > 150 and centre.red() < 100
+
+    def test_each_can_be_overridden(self, tmp_path, monkeypatch):
+        d = tmp_path / "icons"
+        (d / "ui").mkdir(parents=True)
+        (d / "cache_types").mkdir()
+        (d / "ui" / "corrected_coords_puzzle.svg").write_text("<svg>MINE</svg>")
+        monkeypatch.setattr("opensak.config.get_icons_dir", lambda: d)
+        _use(ICON_SET_OFFICIAL)
+        assert ip._get_corrected_coords_svg() == "<svg>MINE</svg>"
+
+    def test_map_badge_official_only(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        badge = ip.get_corrected_coords_map_badge()
+        assert "cache-pin-corrected-badge" in badge
+        assert "top:-10px;left:-10px" in badge  # outside the 32×32 icon
+        _use(ICON_SET_CLASSIC)
+        assert ip.get_corrected_coords_map_badge() == ""
+
+    def test_marker_data_carries_badge_only_when_corrected(self, icons_dir):
+        from types import SimpleNamespace
+        from opensak.gui.map_widget import MapWidget
+
+        def cache(gc, corrected):
+            note = SimpleNamespace(is_corrected=corrected,
+                                   corrected_lat=55.1, corrected_lon=12.1)
+            return SimpleNamespace(
+                gc_code=gc, name="n", cache_type="Traditional Cache",
+                difficulty=1, terrain=1, latitude=55.0, longitude=12.0,
+                found=False, dnf=False, archived=False, available=True,
+                user_note=note,
+            )
+
+        _use(ICON_SET_OFFICIAL)
+        data = MapWidget._build_marker_data(
+            SimpleNamespace(), [cache("GC1", True), cache("GC2", False)])
+        by_code = {d["gc_code"]: d for d in data}
+        assert by_code["GC1"]["corrected_badge"] == ip.get_corrected_coords_map_badge()
+        assert by_code["GC2"]["corrected_badge"] == ""
+
+
+class TestCorrectedCoordsMenuText:
+    """Issue #1444: the context menu labels carry an emoji, not a QIcon
+    (#1410) — ⚠️ with classic, 🧩 with the Official set."""
+
+    def test_official_swaps_emoji(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        assert ip.corrected_coords_menu_text("⚠️  Add corrected coordinates…") \
+            == "\U0001f9e9  Add corrected coordinates…"
+
+    def test_classic_keeps_triangle(self, icons_dir):
+        _use(ICON_SET_CLASSIC)
+        text = "⚠️  Add corrected coordinates…"
+        assert ip.corrected_coords_menu_text(text) == text
+
+    def test_other_text_untouched(self, icons_dir):
+        _use(ICON_SET_OFFICIAL)
+        assert ip.corrected_coords_menu_text("✕  Clear corrected coordinates") \
+            == "✕  Clear corrected coordinates"
+
+    @pytest.mark.parametrize("key", ["ctx_add_corrected", "ctx_edit_corrected"])
+    def test_every_language_gets_the_puzzle(self, icons_dir, key):
+        import importlib
+        from opensak.lang import AVAILABLE_LANGUAGES
+        _use(ICON_SET_OFFICIAL)
+        for code in AVAILABLE_LANGUAGES:
+            strings = importlib.import_module(f"opensak.lang.{code}").STRINGS
+            label = ip.corrected_coords_menu_text(strings[key])
+            assert label.startswith("\U0001f9e9"), (code, label)
+            assert "⚠" not in label

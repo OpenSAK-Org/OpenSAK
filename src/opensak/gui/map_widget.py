@@ -30,6 +30,7 @@ from opensak.gui import map_profile
 # ── Cache type → Leaflet marker HTML ─────────────────────────────────────────
 
 from opensak.gui.icon_provider import cache_icon_status as _cache_icon_status
+from opensak.gui.icon_provider import get_corrected_coords_map_badge as _get_corrected_badge
 from opensak.gui.icon_provider import get_map_pin_html as _get_pin_html
 
 
@@ -860,10 +861,15 @@ function setView(lat, lon, zoom) {
 }
 
 // ── Hjælpefunktioner ──────────────────────────────────────────────────────────
-function makePinIcon(pinHtml, found, corrected) {
+// Issue #1444: *badge* is the corrected-coordinates badge HTML for the
+// Official Geocaching icon set (a puzzle piece beside the icon) — empty for
+// OpenSAK classic, which keeps the orange ring around the icon.
+function makePinIcon(pinHtml, found, corrected, badge) {
     var wrapper = pinHtml;
     if (corrected) {
-        wrapper = wrapper.replace('</div>', '<div class="cache-pin-corrected-ring"></div></div>');
+        var mark = badge ? badge : '<div class="cache-pin-corrected-ring"></div>';
+        var end = wrapper.lastIndexOf('</div>');
+        wrapper = wrapper.slice(0, end) + mark + wrapper.slice(end);
     }
     return L.divIcon({
         className: '',
@@ -948,7 +954,7 @@ function loadCaches(caches, focusGcCode) {
         var lat = c.corrected ? c.clat : c.lat;
         var lon = c.corrected ? c.clon : c.lon;
         var marker = L.marker([lat, lon], {
-            icon: makePinIcon(c.pin_html, c.found, c.corrected),
+            icon: makePinIcon(c.pin_html, c.found, c.corrected, c.corrected_badge),
             title: c.name + (c.corrected ? ' 📍' : ''),
             pmIgnore: true
         });
@@ -1117,7 +1123,8 @@ function selectMarker(gcCode) {
         var prev = markers[selectedGcCode];
         var prevData = prev._cacheData;
         if (prevData) {
-            prev.setIcon(makePinIcon(prevData.colour, prevData.found, prevData.corrected));
+            prev.setIcon(makePinIcon(prevData.colour, prevData.found, prevData.corrected,
+                                     prevData.corrected_badge));
         }
     }
     selectedGcCode = gcCode;
@@ -1280,7 +1287,7 @@ function updateCacheMarker(c) {
     var lat = c.corrected ? c.clat : c.lat;
     var lon = c.corrected ? c.clon : c.lon;
     var marker = L.marker([lat, lon], {
-        icon: makePinIcon(c.pin_html, c.found, c.corrected),
+        icon: makePinIcon(c.pin_html, c.found, c.corrected, c.corrected_badge),
         title: c.name + (c.corrected ? ' 📍' : ''),
         pmIgnore: true
     });
@@ -1623,6 +1630,7 @@ class MapWidget(QWidget):
                 "clon":           eff_lon,
                 "corrected":      has_corrected,
                 "corrected_label": tr("detail_corrected_coords"),
+                "corrected_badge": _get_corrected_badge() if has_corrected else "",
                 "pin_html":       _pin_html_for(c),
                 "found":          c.found,
                 "physical":       c.cache_type in PHYSICAL_CACHE_TYPES,
@@ -1781,6 +1789,7 @@ class MapWidget(QWidget):
             "clon":            eff_lon,
             "corrected":       has_corrected,
             "corrected_label": tr("detail_corrected_coords"),
+            "corrected_badge": _get_corrected_badge() if has_corrected else "",
             "pin_html":        _pin_html_for(cache),
             "found":           cache.found,
             "physical":        cache.cache_type in PHYSICAL_CACHE_TYPES,

@@ -945,6 +945,7 @@ def reload_icons() -> None:
     for cached in (
         active_icon_set, _user_icons_dir, _read_svg_file, _status_pixmap,
         get_map_pin_html, get_found_icon, get_corrected_coords_icon,
+        get_corrected_coords_map_badge,
         get_premium_icon, get_favorite_points_icon, get_trackable_icon,
     ):
         cached.cache_clear()
@@ -1061,11 +1062,65 @@ _CORRECTED_COORDS_SVG = (
 )
 
 
+# Issue #1444: with the Official Geocaching icon set, corrected coordinates
+# are marked with a blue puzzle piece — the symbol geocachers know from
+# geocaching.com for a solved cache. OpenSAK's own drawing, not a copy of
+# Geocaching's artwork. White edge so it stands out on any map background.
+_CORRECTED_COORDS_PUZZLE_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">'
+    '<path d="M7 21 H18 A9 9 0 1 1 32 21 H43 V32 A9 9 0 1 1 43 46 V57 H7 Z" '
+    'fill="#1e88e5" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>'
+    '</svg>'
+)
+
+
+def _get_corrected_coords_svg() -> str:
+    """The corrected-coordinates symbol for the active icon set: the blue
+    puzzle piece with Official Geocaching (#1444), the amber warning
+    triangle with OpenSAK classic. Each can be replaced from icons/ui/
+    (corrected_coords_puzzle.svg / corrected_coords.svg, #519)."""
+    if _is_official():
+        return _get_ui_icon_svg("corrected_coords_puzzle", _CORRECTED_COORDS_PUZZLE_SVG)
+    return _get_ui_icon_svg("corrected_coords", _CORRECTED_COORDS_SVG)
+
+
 @lru_cache(maxsize=8)
 def get_corrected_coords_icon(size: int = 16) -> QIcon:
-    """Amber warning-triangle QIcon shown in the 'corrected' column when set (issue #354).
-    Overridable via icons/ui/corrected_coords.svg (issue #519 follow-up)."""
-    return QIcon(_svg_to_pixmap(_get_ui_icon_svg("corrected_coords", _CORRECTED_COORDS_SVG), size))
+    """Corrected-coordinates QIcon for the 'corrected' column, its header,
+    the detail panel and menus (issue #354): amber warning triangle, or with
+    the Official Geocaching icon set a blue puzzle piece (#1444)."""
+    return QIcon(_svg_to_pixmap(_get_corrected_coords_svg(), size))
+
+
+def corrected_coords_menu_text(text: str) -> str:
+    """
+    Issue #1444: menu labels for corrected coordinates start with a ⚠️ emoji
+    in every language file (no QIcon — issue #1410: one icon in a menu makes
+    Qt indent every other label). With the Official Geocaching icon set the
+    emoji becomes 🧩, matching the puzzle piece used everywhere else. Its
+    colour comes from the system's emoji font, so it may not be blue.
+    """
+    if _is_official() and text.startswith("\u26a0"):
+        return "\U0001f9e9" + text.lstrip("\u26a0\ufe0f")
+    return text
+
+
+@lru_cache(maxsize=4)
+def get_corrected_coords_map_badge() -> str:
+    """
+    Issue #1444: HTML for the corrected-coordinates badge on a map pin with
+    the Official Geocaching icon set — the puzzle piece just outside the
+    pin's top-left corner, so nothing is drawn over the official icon.
+    Empty with OpenSAK classic, which keeps its orange ring.
+    """
+    if not _is_official():
+        return ""
+    return (
+        f'<img src="{_svg_data_url(_get_corrected_coords_svg())}" '
+        f'width="16" height="16" class="cache-pin-corrected-badge" '
+        f'style="position:absolute;top:-10px;left:-10px;display:block;'
+        f'filter:drop-shadow(0 1px 1px rgba(0,0,0,0.5));"/>'
+    )
 
 
 # ── Issue #489: GSAK-style icons for Found / Premium / Fav. points / Trackables columns ──

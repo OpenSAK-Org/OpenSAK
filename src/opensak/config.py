@@ -54,6 +54,7 @@ def get_icons_dir() -> Path:
     that aren't per-cache-type (these have no bundled asset file to fall
     back to — the default is a hardcoded SVG string in icon_provider.py):
       icons/ui/corrected_coords.svg
+      icons/ui/corrected_coords_puzzle.svg  (Official Geocaching icon set, #1444)
       icons/ui/premium.svg
       icons/ui/favorite_points.svg
       icons/ui/trackable.svg

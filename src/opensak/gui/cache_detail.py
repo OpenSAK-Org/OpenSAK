@@ -266,10 +266,12 @@ class CacheDetailPanel(QWidget):
 
         # Issue #354: samme advarselstrekant-ikon som i cache_table-kolonnen
         # (i stedet for "📍"-emoji, som varierer i udseende mellem platforme)
-        pin_lbl = QLabel()
-        pin_lbl.setPixmap(get_corrected_coords_icon(18).pixmap(18, 18))
-        pin_lbl.setStyleSheet("border: none; background: transparent;")
-        corrected_layout.addWidget(pin_lbl)
+        # Issue #1444: kept as an attribute so _apply_ui_sizes() can redraw it
+        # when the icon set changes (puzzle piece vs. warning triangle).
+        self._corrected_icon_lbl = QLabel()
+        self._corrected_icon_lbl.setPixmap(get_corrected_coords_icon(18).pixmap(18, 18))
+        self._corrected_icon_lbl.setStyleSheet("border: none; background: transparent;")
+        corrected_layout.addWidget(self._corrected_icon_lbl)
 
         corrected_col = QVBoxLayout()
         corrected_col.setSpacing(1)
@@ -600,6 +602,9 @@ class CacheDetailPanel(QWidget):
             font.setPointSize(sizes["secondary"])
             font.setBold(True)
             lbl.setFont(font)
+
+        # Corrected coords icon — redrawn so a new icon set shows at once (#1444)
+        self._corrected_icon_lbl.setPixmap(get_corrected_coords_icon(18).pixmap(18, 18))
 
         # Corrected coords label
         font = self._corrected_lbl.font()

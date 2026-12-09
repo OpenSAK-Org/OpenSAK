@@ -34,6 +34,7 @@ from opensak.utils.timestamps import utc_to_local
 from opensak.gui.icon_provider import (
     STATUS_ARCHIVED,
     STATUS_DISABLED,
+    corrected_coords_menu_text,
     get_cache_type_icon,
     get_flag_icon,
     get_flag_placeholder_icon,
@@ -2077,10 +2078,13 @@ class CacheTableView(QTableView):
         # other (emoji-prefixed) labels to the right.
         note = cache.user_note
         has_corrected = note and note.is_corrected
+        # Issue #1444: ⚠️ becomes 🧩 with the Official Geocaching icon set.
         if has_corrected:
-            act_edit_corrected = menu.addAction(tr("ctx_edit_corrected"))
+            act_edit_corrected = menu.addAction(
+                corrected_coords_menu_text(tr("ctx_edit_corrected")))
         else:
-            act_edit_corrected = menu.addAction(tr("ctx_add_corrected"))
+            act_edit_corrected = menu.addAction(
+                corrected_coords_menu_text(tr("ctx_add_corrected")))
         act_edit_corrected.triggered.connect(
             lambda checked=False, c=cache: self._edit_corrected(c)
         )
