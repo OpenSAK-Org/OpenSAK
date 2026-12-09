@@ -29,12 +29,24 @@ from opensak.gui import map_profile
 
 # ── Cache type → Leaflet marker HTML ─────────────────────────────────────────
 
+from opensak.gui.icon_provider import cache_icon_status as _cache_icon_status
 from opensak.gui.icon_provider import get_map_pin_html as _get_pin_html
 
 
-def _cache_pin_html(cache_type: str, found: bool, dnf: bool = False) -> str:
-    """Return Leaflet divIcon HTML for a cache — type icon with gold/blue smiley overlay."""
-    return _get_pin_html(cache_type, found=found, dnf=dnf)
+def _cache_pin_html(cache_type: str, found: bool, dnf: bool = False,
+                    status: str | None = None) -> str:
+    """Return Leaflet divIcon HTML for a cache — type icon and gold/blue smiley
+    (see get_map_pin_html; #1443: *status* greys the official type icon)."""
+    return _get_pin_html(cache_type, found=found, dnf=dnf, status=status)
+
+
+def _pin_html_for(cache: Cache) -> str:
+    """_cache_pin_html() for a Cache, with its disabled/archived status."""
+    return _cache_pin_html(
+        cache.cache_type or "", bool(cache.found), bool(cache.dnf),
+        _cache_icon_status(bool(getattr(cache, "archived", False)),
+                           getattr(cache, "available", True) is not False),
+    )
 
 
 def _js_arg(value) -> str:
@@ -1611,7 +1623,7 @@ class MapWidget(QWidget):
                 "clon":           eff_lon,
                 "corrected":      has_corrected,
                 "corrected_label": tr("detail_corrected_coords"),
-                "pin_html":       _cache_pin_html(c.cache_type or "", bool(c.found), bool(c.dnf)),
+                "pin_html":       _pin_html_for(c),
                 "found":          c.found,
                 "physical":       c.cache_type in PHYSICAL_CACHE_TYPES,
             })
@@ -1769,7 +1781,7 @@ class MapWidget(QWidget):
             "clon":            eff_lon,
             "corrected":       has_corrected,
             "corrected_label": tr("detail_corrected_coords"),
-            "pin_html":        _cache_pin_html(cache.cache_type or "", bool(cache.found), bool(cache.dnf)),
+            "pin_html":        _pin_html_for(cache),
             "found":           cache.found,
             "physical":        cache.cache_type in PHYSICAL_CACHE_TYPES,
         }

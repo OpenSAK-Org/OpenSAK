@@ -9,6 +9,7 @@ i stedet for QSettings. API'et er identisk med det gamle for at undgå
 from __future__ import annotations
 import json
 import base64
+from pathlib import Path
 from typing import Any
 from opensak.utils.types import CoordFormat, DateFormat, TextSize
 from opensak.settings_store import get_store
@@ -19,6 +20,33 @@ from opensak.settings_store import get_store
 MAP_CLUSTER_RADII: tuple[int, ...] = (10, 20, 40, 50, 80, 100)
 MAP_CLUSTER_RADIUS_DEFAULT = 40
 MAP_LABEL_MODES: tuple[str, ...] = ("off", "name", "gc_code")
+
+# Issue #1443: icon sets for cache type icons, chosen on Settings → General.
+# "official" uses Geocaching.com's own icons (used with permission, see
+# opensak.legal); "classic" uses OpenSAK's own icons, which the user can
+# replace with files in the custom icons folder (#519).
+ICON_SET_OFFICIAL = "official"
+ICON_SET_CLASSIC = "classic"
+ICON_SETS: tuple[str, ...] = (ICON_SET_OFFICIAL, ICON_SET_CLASSIC)
+
+
+def default_icon_set(icons_dir: Path | None) -> str:
+    """
+    Issue #1443: the icon set used until the user picks one.
+
+    "official" — unless the user already has their own cache type SVGs in
+    the custom icons folder *icons_dir* (#519). Those replace OpenSAK
+    classic icons only, so such a user keeps classic and their icons don't
+    silently disappear after an update. *icons_dir* None (folder unknown)
+    means official.
+    """
+    if icons_dir is not None:
+        try:
+            if any((icons_dir / "cache_types").glob("*.svg")):
+                return ICON_SET_CLASSIC
+        except OSError:
+            pass
+    return ICON_SET_OFFICIAL
 
 
 # ── Hjemmepunkt dataklasse ────────────────────────────────────────────────────
@@ -308,6 +336,24 @@ class AppSettings:
     @theme.setter
     def theme(self, value: str) -> None:
         get_store().set("display.theme", value)
+
+    @property
+    def icon_set(self) -> str:
+        """Issue #1443: one of ICON_SETS. Unset → default_icon_set()."""
+        val = get_store().get("display.icon_set")
+        if val in ICON_SETS:
+            return val
+        try:
+            from opensak.config import get_icons_dir
+            icons_dir: Path | None = get_icons_dir()
+        except Exception:
+            icons_dir = None
+        return default_icon_set(icons_dir)
+
+    @icon_set.setter
+    def icon_set(self, value: str) -> None:
+        get_store().set("display.icon_set",
+                        value if value in ICON_SETS else ICON_SET_OFFICIAL)
 
     # ── Units ─────────────────────────────────────────────────────────────────
 

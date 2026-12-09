@@ -305,7 +305,11 @@ class TestFoundIconSetSimplified:
         bundled = sorted(
             f.stem for f in ip._CACHE_FOUND_DIR.glob("found_cache_smiley_*.svg")
         )
-        assert bundled == ["found_cache_smiley_dark_blue", "found_cache_smiley_gold"]
+        # Issue #1443: plus the round pair used by the Official icon set.
+        assert bundled == [
+            "found_cache_smiley_dark_blue", "found_cache_smiley_gold",
+            "found_cache_smiley_round_dark_blue", "found_cache_smiley_round_gold",
+        ]
 
     def test_found_and_dnf_overlays_still_work(self):
         # The two colours that ARE used (found column, map/detail overlays)

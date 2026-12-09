@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Found cache smiley icon, round - dark blue">
+  <circle cx="256" cy="256" r="232" fill="#003F7D" stroke="#002A55" stroke-width="16"/>
+  <path d="M150 290 C176 362 218 392 256 392 C294 392 336 362 362 290" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#FFFFFF">
+    <ellipse cx="190" cy="200" rx="30" ry="46"/>
+    <ellipse cx="322" cy="200" rx="30" ry="46"/>
+  </g>
+</svg>

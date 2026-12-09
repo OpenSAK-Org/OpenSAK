@@ -34,6 +34,13 @@ _ASSETS_DIR = Path(__file__).parent.parent / "assets" / "icons"
 _CACHE_TYPES_DIR = _ASSETS_DIR / "cache_types"
 _CACHE_FOUND_DIR = _ASSETS_DIR / "cache_found"
 
+# Issue #1443: Geocaching.com's official cache type icons (#1442), used with
+# permission from Groundspeak. They are read as they are — never through the
+# user's custom icons folder, and never changed (see NOTICE.txt there).
+_OFFICIAL_CACHE_TYPES_DIR = (
+    Path(__file__).parent.parent / "assets" / "geocaching" / "cache_types"
+)
+
 # Issue #519 follow-up: bundled offline HTML reference listing every custom
 # icon file name, recommended canvas size and tips (Inkscape, Plain SVG
 # export, etc.) — opened from Settings → Advanced via QDesktopServices, so
@@ -82,6 +89,33 @@ _TYPE_FILE_MAP: dict[str, str] = {
     "waypoint":              "waypoint",
     "hotel_poi":             "hotel_poi",
     "custom_wp":             "custom_waypoint",
+}
+
+
+# Issue #1443: internal key → official Geocaching.com icon file (without
+# .svg) for the "official" icon set. Keys not listed here (custom waypoint
+# types, statuses, unknown types) use the OpenSAK classic icon instead.
+_OFFICIAL_TYPE_FILE_MAP: dict[str, str] = {
+    "traditional":               "cache_icon_type_traditional",
+    "multi":                     "cache_icon_type_multi",
+    "mystery":                   "cache_icon_type_mystery",
+    "letterbox":                 "cache_icon_type_letterbox",
+    "wherigo":                   "cache_icon_type_wherigo",
+    "earthcache":                "cache_icon_type_earth",
+    "virtual":                   "cache_icon_type_virtual",
+    "webcam":                    "cache_icon_type_webcam",
+    "event":                     "cache_icon_type_event",
+    "cito":                      "cache_icon_type_cito",
+    "mega_event":                "cache_icon_type_mega",
+    "giga_event":                "cache_icon_type_giga",
+    "lab_cache":                 "Adventure_Lab_App_Icon_24x",
+    "gps_adventures":            "cache_icon_type_gspa",
+    "community_celebration":     "cache_icon_type_laf10",
+    "locationless":              "cache_icon_type_locationless",
+    "project_ape":               "cache_icon_type_ape",
+    "geocaching_hq":             "cache_icon_type_hq",
+    "geocaching_hq_celebration": "cache_icon_type_laf_02",
+    "geocaching_hq_block_party": "cache_icon_type_blockparty",
 }
 
 
@@ -208,8 +242,53 @@ def _get_ui_icon_svg(filename: str, default_svg: str) -> str:
     return default_svg
 
 
+@lru_cache(maxsize=1)
+def active_icon_set() -> str:
+    """
+    Issue #1443: the icon set in use, "official" or "classic" (see
+    opensak.gui.settings.ICON_SETS). Cached like _user_icons_dir(): it is
+    asked for on every icon lookup. reload_icons() clears it when the user
+    picks another set in Settings.
+    """
+    try:
+        from opensak.gui.settings import ICON_SETS, default_icon_set
+        from opensak.settings_store import get_store
+        value = get_store().get("display.icon_set")
+        if value in ICON_SETS:
+            return str(value)
+        # Same rule as AppSettings.icon_set, but with the already cached
+        # custom icons folder (#540: no extra get_icons_dir() round trip).
+        return default_icon_set(_user_icons_dir())
+    except Exception:
+        return "official"
+
+
+def _is_official() -> bool:
+    return active_icon_set() == "official"
+
+
+def _get_official_type_svg(key: str) -> str | None:
+    """Issue #1443: the official Geocaching.com icon for *key*, or None."""
+    filename = _OFFICIAL_TYPE_FILE_MAP.get(key)
+    if not filename:
+        return None
+    return _read_svg_file(_OFFICIAL_CACHE_TYPES_DIR / f"{filename}.svg")
+
+
 def _get_type_svg(key: str) -> str | None:
-    """Hent SVG streng for en cache type fra disk (bruger-override først)."""
+    """
+    Hent SVG streng for en cache type fra disk.
+
+    Issue #1443: with the "official" icon set, Geocaching.com's own icon
+    comes first and the user's custom icons folder is never consulted for
+    it. Anything without an official icon (custom waypoint types) — and
+    every type with the "classic" set — uses the OpenSAK classic icon, with
+    the user's override first (#519).
+    """
+    if _is_official():
+        svg = _get_official_type_svg(key)
+        if svg:
+            return svg
     filename = _TYPE_FILE_MAP.get(key)
     if not filename:
         return None
@@ -548,16 +627,31 @@ def _get_svg_for_key(key: str) -> str:
     return _FALLBACK_SVGS.get(key, _FALLBACK_SVGS["unknown"])
 
 
+def _get_smiley_svg(colour: str) -> str:
+    """
+    The found smiley in *colour* ("gold" or "dark_blue"), user override
+    first (#519). Issue #1443: the Official Geocaching set uses OpenSAK's
+    round smiley (shown full size, like geocaching.com), OpenSAK classic the
+    rounded-square one; the square one is the fallback for both.
+    """
+    names = [f"found_cache_smiley_{colour}"]
+    if _is_official():
+        names.insert(0, f"found_cache_smiley_round_{colour}")
+    for name in names:
+        svg = _read_svg_with_user_override(name, _CACHE_FOUND_DIR, "cache_found")
+        if svg:
+            return svg
+    return _FALLBACK_SVGS.get("found", _FALLBACK_SVGS["unknown"])
+
+
 def _get_found_overlay_svg() -> str:
-    """Gold smiley used as the fixed overlay for found caches (all types)."""
-    svg = _read_svg_with_user_override("found_cache_smiley_gold", _CACHE_FOUND_DIR, "cache_found")
-    return svg if svg else _FALLBACK_SVGS.get("found", _FALLBACK_SVGS["unknown"])
+    """Gold smiley for found caches (all types) and the "Found" column."""
+    return _get_smiley_svg("gold")
 
 
 def _get_dnf_overlay_svg() -> str:
-    """Dark-blue smiley used as the fixed overlay for DNF caches (all types)."""
-    svg = _read_svg_with_user_override("found_cache_smiley_dark_blue", _CACHE_FOUND_DIR, "cache_found")
-    return svg if svg else _FALLBACK_SVGS.get("found", _FALLBACK_SVGS["unknown"])
+    """Dark-blue smiley for DNF caches (all types)."""
+    return _get_smiley_svg("dark_blue")
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -567,6 +661,16 @@ def _get_dnf_overlay_svg() -> str:
 STATUS_DISABLED = "disabled"
 STATUS_ARCHIVED = "archived"
 _ARCHIVED_OPACITY = 0.45
+
+
+def cache_icon_status(archived: bool, available: bool) -> str | None:
+    """Issue #594/#1443: how a cache's type icon is drawn — archived wins
+    over disabled; None for an active cache."""
+    if archived:
+        return STATUS_ARCHIVED
+    if not available:
+        return STATUS_DISABLED
+    return None
 
 
 def get_cache_type_icon(cache_type: str, size: int = 32,
@@ -589,28 +693,61 @@ def get_cache_type_icon(cache_type: str, size: int = 32,
     return QIcon(_svg_to_pixmap(svg, size))
 
 
-@lru_cache(maxsize=256)
-def _status_pixmap(key: str, size: int, status: str) -> QPixmap:
+def _svg_to_image(svg_data: str, size: int) -> QImage:
+    """Render SVG to a transparent QImage. Unlike QPixmap, QImage is safe
+    off the GUI thread, so the map pins (PNG data URLs) are drawn this way."""
+    renderer = QSvgRenderer(QByteArray(svg_data.encode()))
+    image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    renderer.render(painter)
+    painter.end()
+    return image
+
+
+def _status_image(key: str, size: int, status: str) -> QImage:
     """
     Issue #594: the type icon for *key* in greyscale, keeping its
-    transparency; for an archived cache also at reduced opacity. Cached like
-    get_map_pin_html(): there are only a few types, sizes and two statuses,
-    and the cache list asks for an icon on every repaint.
+    transparency; for an archived cache also at reduced opacity.
+
+    Issue #1443: Geocaching HQ allows official icons in grey (as on
+    geocaching.com), nothing more — so no extra fading with that set.
     """
-    source = _svg_to_pixmap(_get_svg_for_key(key), size).toImage()
+    source = _svg_to_image(_get_svg_for_key(key), size)
     source = source.convertToFormat(QImage.Format.Format_ARGB32)
     grey = source.convertToFormat(QImage.Format.Format_Grayscale8)
     grey = grey.convertToFormat(QImage.Format.Format_ARGB32)
     grey.setAlphaChannel(source.convertToFormat(QImage.Format.Format_Alpha8))
 
-    result = QPixmap(size, size)
+    result = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
     result.fill(Qt.GlobalColor.transparent)
     painter = QPainter(result)
-    if status == STATUS_ARCHIVED:
+    if status == STATUS_ARCHIVED and not _is_official():
         painter.setOpacity(_ARCHIVED_OPACITY)
     painter.drawImage(0, 0, grey)
     painter.end()
     return result
+
+
+@lru_cache(maxsize=256)
+def _status_pixmap(key: str, size: int, status: str) -> QPixmap:
+    """
+    Issue #594: _status_image() as a QPixmap. Cached like
+    get_map_pin_html(): there are only a few types, sizes and two statuses,
+    and the cache list asks for an icon on every repaint.
+    """
+    return QPixmap.fromImage(_status_image(key, size, status))
+
+
+def _is_status(status: str | None) -> bool:
+    return status in (STATUS_DISABLED, STATUS_ARCHIVED)
+
+
+def _type_pixmap(key: str, size: int, status: str | None) -> QPixmap:
+    """The type icon for *key*, in grey when *status* says so (#594)."""
+    if status is not None and _is_status(status):
+        return _status_pixmap(key, size, status)
+    return _svg_to_pixmap(_get_svg_for_key(key), size)
 
 
 def get_cache_size_icon(cache_size: str, size: int = 32) -> QIcon:
@@ -631,48 +768,101 @@ def get_cache_type_pixmap(cache_type: str, size: int = 32) -> QPixmap:
     return _svg_to_pixmap(svg, size)
 
 
+def _smiley_svg(found: bool, dnf: bool) -> str | None:
+    """Gold smiley for found, dark-blue for DNF (found wins), else None."""
+    if found:
+        return _get_found_overlay_svg()
+    if dnf:
+        return _get_dnf_overlay_svg()
+    return None
+
+
+def _png_data_url(image: QImage) -> str:
+    """*image* as a data:image/png;base64 URL (for greyed map icons)."""
+    import base64
+    from PySide6.QtCore import QBuffer, QIODevice
+
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")  # type: ignore[call-overload]  # QBuffer is a QIODevice
+    b64 = base64.b64encode(bytes(buffer.data().data())).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def _svg_data_url(svg: str) -> str:
+    import base64
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+
+def _pin_type_src(key: str, size: int, status: str | None) -> str:
+    """Image source for the type icon in a map pin — grey (#1443) as PNG,
+    otherwise the SVG itself so it stays sharp at any zoom/DPI."""
+    if status is not None and _is_status(status):
+        return _png_data_url(_status_image(key, size * 2, status))
+    return _svg_data_url(_get_svg_for_key(key))
+
+
 @lru_cache(maxsize=256)
-def get_map_pin_html(cache_type: str, found: bool = False, dnf: bool = False) -> str:
+def get_map_pin_html(cache_type: str, found: bool = False, dnf: bool = False,
+                     status: str | None = None) -> str:
     """
     Return HTML streng til en Leaflet divIcon map pin.
-    Viser cache type ikon som base med smiley overlay i øverste højre hjørne:
-      found=True → gold smiley; dnf=True (og ikke found) → dark-blue smiley.
+
+    OpenSAK classic: cache type ikon som base med smiley overlay i øverste
+    højre hjørne: found=True → gold smiley; dnf=True (og ikke found) →
+    dark-blue smiley.
+
+    Issue #1443, Official Geocaching: like geocaching.com, a found (or DNF)
+    cache is shown as a full-size smiley, with the official type icon small
+    on its bottom-right corner — nothing is drawn over the official icon.
+    *status* (STATUS_DISABLED/STATUS_ARCHIVED) draws that type icon in grey;
+    the smiley keeps its colour. Classic ignores *status*.
+
     Bruger base64 <img> tag så SVG farver bevares korrekt i browser.
 
-    Issue #629: output afhænger udelukkende af (cache_type, found, dnf) —
-    et lille, begrænset antal kombinationer (reelt langt under 256 typer ×
-    2 statusflag). Uden caching gentages base64-encoding af den fulde SVG
-    for hver enkelt cache ved hver map-load, hvilket dominerer map-load-tid
-    på store databaser (se #627/#579-benchmark: ~38-40% af map-load-tiden).
+    Issue #629: output afhænger udelukkende af argumenterne — et lille,
+    begrænset antal kombinationer. Uden caching gentages base64-encoding af
+    den fulde SVG for hver enkelt cache ved hver map-load, hvilket dominerer
+    map-load-tid på store databaser (se #627/#579-benchmark: ~38-40% af
+    map-load-tiden).
 
     Samme forudsætning som _read_svg_file()/_user_icons_dir() ovenfor:
     ikon-filer ændrer sig ikke i løbet af en kørende session. Hvis
     live-reload af brugerdefinerede ikoner (SVG icon editor, se roadmap)
     nogensinde implementeres, skal ALLE disse lru_cache'ede funktioner
-    ryddes samlet (.cache_clear()) ved reload — ikke kun denne.
+    ryddes samlet (.cache_clear()) ved reload — ikke kun denne. Det gør
+    reload_icons() (issue #1443, skift af ikonsæt).
     """
-    import base64
-
     key = _db_type_to_key(cache_type)
+    smiley = _smiley_svg(found, dnf)
 
-    svg = _get_svg_for_key(key)
-    b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    if _is_official():
+        if smiley:
+            main_src = _svg_data_url(smiley)
+            small = (
+                f'<img src="{_pin_type_src(key, 16, status)}" '
+                f'width="16" height="16" '
+                f'style="position:absolute;top:24px;left:24px;display:block;'
+                f'filter:drop-shadow(0 1px 1px rgba(0,0,0,0.5));"/>'
+            )
+        else:
+            main_src = _pin_type_src(key, 32, status)
+            small = ""
+        return (
+            f'<div style="position:relative;width:32px;height:32px;'
+            f'filter:drop-shadow(0 1px 3px rgba(0,0,0,0.4));">'
+            f'<img src="{main_src}" width="32" height="32" style="display:block;"/>'
+            f'{small}'
+            f'</div>'
+        )
+
     img_html = (
-        f'<img src="data:image/svg+xml;base64,{b64}" '
+        f'<img src="{_svg_data_url(_get_svg_for_key(key))}" '
         f'width="32" height="32" style="display:block;"/>'
     )
-
-    if found:
-        overlay_svg = _get_found_overlay_svg()
-    elif dnf:
-        overlay_svg = _get_dnf_overlay_svg()
-    else:
-        overlay_svg = None
-
-    if overlay_svg:
-        overlay_b64 = base64.b64encode(overlay_svg.encode("utf-8")).decode("ascii")
+    if smiley:
         overlay = (
-            f'<img src="data:image/svg+xml;base64,{overlay_b64}" '
+            f'<img src="{_svg_data_url(smiley)}" '
             f'width="16" height="16" '
             f'style="position:absolute;top:-4px;right:-4px;display:block;'
             f'filter:drop-shadow(0 1px 1px rgba(0,0,0,0.5));"/>'
@@ -694,40 +884,70 @@ def get_cache_type_pixmap_composite(
     size: int = 32,
     found: bool = False,
     dnf: bool = False,
+    status: str | None = None,
 ) -> QPixmap:
     """
-    Return QPixmap with the cache type icon and, if found or dnf, a smiley
-    overlay centred on the icon's top-right corner (half inside, half outside)
-    — matching the map pin appearance.
-      found → gold smiley; dnf (and not found) → dark-blue smiley.
+    Return QPixmap for the detail panel, matching the map pin appearance.
+
+    OpenSAK classic: the cache type icon and, if found or dnf, a smiley
+    overlay centred on the icon's top-right corner (half inside, half
+    outside). found → gold smiley; dnf (and not found) → dark-blue smiley.
+
+    Issue #1443, Official Geocaching: a found/DNF cache is a full-size
+    smiley with the official type icon at half size centred on its
+    bottom-right corner; otherwise just the type icon. *status* draws the
+    type icon in grey (the smiley keeps its colour). Classic ignores it.
     """
     key = _db_type_to_key(cache_type)
-    base = _svg_to_pixmap(_get_svg_for_key(key), size)
+    smiley = _smiley_svg(found, dnf)
 
-    if found:
-        overlay_svg = _get_found_overlay_svg()
-    elif dnf:
-        overlay_svg = _get_dnf_overlay_svg()
-    else:
+    if _is_official():
+        if not smiley:
+            return _type_pixmap(key, size, status)
+        small_size = max(8, size // 2)
+        offset = small_size // 2
+        canvas = QPixmap(size + offset, size + offset)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        painter.drawPixmap(0, 0, _svg_to_pixmap(smiley, size))
+        painter.drawPixmap(size - offset, size - offset,
+                           _type_pixmap(key, small_size, status))
+        painter.end()
+        return canvas
+
+    base = _svg_to_pixmap(_get_svg_for_key(key), size)
+    if not smiley:
         return base
 
     overlay_size = max(8, size // 2)
     half = overlay_size // 2
+    overlay_px = _svg_to_pixmap(smiley, overlay_size)
 
     # Canvas is enlarged by `half` on the right and top so the smiley can
     # straddle the icon's top-right corner (center of smiley = corner of icon).
-    canvas_w = size + half
-    canvas_h = size + half
-    canvas = QPixmap(canvas_w, canvas_h)
+    canvas = QPixmap(size + half, size + half)
     canvas.fill(Qt.GlobalColor.transparent)
-
-    overlay_px = _svg_to_pixmap(overlay_svg, overlay_size)
 
     painter = QPainter(canvas)
     painter.drawPixmap(0, half, base)                        # icon shifted down
     painter.drawPixmap(size - half, 0, overlay_px)          # smiley at top-right
     painter.end()
     return canvas
+
+
+def reload_icons() -> None:
+    """
+    Issue #1443: forget every cached icon, so the next lookup uses the icon
+    set (and custom icon files) as they are now. Called when the user picks
+    another icon set in Settings; the caller then repaints the list, the
+    detail panel and the map.
+    """
+    for cached in (
+        active_icon_set, _user_icons_dir, _read_svg_file, _status_pixmap,
+        get_map_pin_html, get_found_icon, get_corrected_coords_icon,
+        get_premium_icon, get_favorite_points_icon, get_trackable_icon,
+    ):
+        cached.cache_clear()
 
 
 def get_all_type_keys() -> list[str]:

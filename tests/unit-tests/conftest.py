@@ -26,6 +26,24 @@ def reset_flags():
 
 
 @pytest.fixture(autouse=True)
+def reset_icon_caches():
+    """Issue #1443: icon_provider caches the active icon set (and icons drawn
+    with it). Clear them around every test, so a set picked by one test's
+    settings can't leak into the next. Only if a test already imported it —
+    this conftest must not pull in Qt for tests that don't use it."""
+    import sys
+
+    def _clear() -> None:
+        ip = sys.modules.get("opensak.gui.icon_provider")
+        if ip is not None:
+            ip.reload_icons()
+
+    _clear()
+    yield
+    _clear()
+
+
+@pytest.fixture(autouse=True)
 def isolate_settings_store(tmp_path, monkeypatch):
     """Isolate SettingsStore so every unit test gets a fresh in-memory store.
 

@@ -35,7 +35,11 @@ from opensak.coords import format_coords
 from opensak.gui.settings import get_settings
 from opensak.gui.date_format import format_date
 from opensak.gui.theme import hint_style, hint_text_color
-from opensak.gui.icon_provider import get_cache_type_pixmap_composite, get_corrected_coords_icon
+from opensak.gui.icon_provider import (
+    cache_icon_status,
+    get_cache_type_pixmap_composite,
+    get_corrected_coords_icon,
+)
 from opensak.utils.types import TEXT_SIZE_MAP
 from opensak.hint_detect import split_hint, render_hint_breaks
 
@@ -609,7 +613,10 @@ class CacheDetailPanel(QWidget):
         if cache_type is not None:
             found = getattr(self, "_current_found", False)
             dnf = getattr(self, "_current_dnf", False)
-            pixmap = get_cache_type_pixmap_composite(cache_type, icon_size, found=found, dnf=dnf)
+            status = getattr(self, "_current_status", None)
+            pixmap = get_cache_type_pixmap_composite(
+                cache_type, icon_size, found=found, dnf=dnf, status=status,
+            )
             self._type_icon_lbl.setPixmap(pixmap)
             self._type_icon_lbl.setFixedSize(pixmap.width(), pixmap.height())
 
@@ -632,6 +639,7 @@ class CacheDetailPanel(QWidget):
         self._current_cache_type: str | None = None
         self._current_found: bool = False
         self._current_dnf: bool = False
+        self._current_status: str | None = None
         self._type_icon_lbl.clear()
         self._coords_lbl.setStyleSheet("")
         self._title.setText(tr("detail_select_cache"))
@@ -677,6 +685,10 @@ class CacheDetailPanel(QWidget):
         self._current_cache_type = cache.cache_type
         self._current_found = bool(cache.found)
         self._current_dnf = bool(cache.dnf)
+        self._current_status = cache_icon_status(
+            bool(getattr(cache, "archived", False)),
+            getattr(cache, "available", True) is not False,
+        )
         self._apply_ui_sizes()  # Re-apply sizes (also renders the icon)
 
         # Meta — GC kode som klikbart link

@@ -342,6 +342,23 @@ class SettingsDialog(QDialog):
         appear_layout.addWidget(appear_hint)
 
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+
+        # Issue #1443: icon set for the cache type icons.
+        from opensak.gui.settings import ICON_SET_CLASSIC, ICON_SET_OFFICIAL
+        icon_set_row = QHBoxLayout()
+        icon_set_row.addWidget(QLabel(tr("settings_icon_set_label")))
+        self._icon_set_combo = QComboBox()
+        self._icon_set_combo.addItem(tr("settings_icon_set_official"), ICON_SET_OFFICIAL)
+        self._icon_set_combo.addItem(tr("settings_icon_set_classic"), ICON_SET_CLASSIC)
+        icon_set_row.addWidget(self._icon_set_combo)
+        icon_set_row.addStretch()
+        appear_layout.addLayout(icon_set_row)
+
+        icon_set_hint = QLabel(tr("settings_icon_set_hint"))
+        icon_set_hint.setWordWrap(True)
+        icon_set_hint.setStyleSheet(hint_style())
+        appear_layout.addWidget(icon_set_hint)
+
         layout.addWidget(appear_group)
 
         # ── Sprog ─────────────────────────────────────────────────────────────
@@ -746,6 +763,11 @@ class SettingsDialog(QDialog):
         icons_note.setWordWrap(True)
         icons_note.setStyleSheet(hint_style())
         folders_layout.addWidget(icons_note)
+        # Issue #1443: custom cache type icons only apply to OpenSAK classic.
+        icons_set_note = QLabel(tr("settings_icon_set_hint"))
+        icons_set_note.setWordWrap(True)
+        icons_set_note.setStyleSheet(hint_style())
+        folders_layout.addWidget(icons_set_note)
 
         icon_guide_row = QHBoxLayout()
         icon_guide_btn = QPushButton(tr("settings_view_icon_guide_button"))
@@ -1967,6 +1989,8 @@ class SettingsDialog(QDialog):
         theme_idx = self._theme_combo.findData(s.theme)
         self._theme_combo.setCurrentIndex(theme_idx if theme_idx >= 0 else 0)
         self._on_theme_changed()  # opdater preview-farve
+        icon_set_idx = self._icon_set_combo.findData(s.icon_set)
+        self._icon_set_combo.setCurrentIndex(icon_set_idx if icon_set_idx >= 0 else 0)
         self._gc_username.setText(s.gc_username)
         self._gc_home_location.setText(s.gc_home_location)
         self._pq_email_host.setText(s.pq_email_host)
@@ -2100,6 +2124,13 @@ class SettingsDialog(QDialog):
             app = QApplication.instance()
             if app is not None:
                 apply_theme(cast(QApplication, app), new_theme)
+        # Issue #1443: a new icon set takes effect at once — the main window
+        # repaints the list, detail panel and map after OK.
+        new_icon_set = self._icon_set_combo.currentData()
+        if new_icon_set != s.icon_set:
+            s.icon_set = new_icon_set
+            from opensak.gui.icon_provider import reload_icons
+            reload_icons()
         s.updates_check_enabled = self._update_check_cb.isChecked()
         s.notify_about_betas = self._notify_betas_cb.isChecked()
         from opensak.macro import repository as macro_repo

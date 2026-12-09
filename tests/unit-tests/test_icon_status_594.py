@@ -60,6 +60,11 @@ class TestStatusIcons:
         assert _max_alpha(disabled) == _max_alpha(normal)
 
     def test_archived_is_faded(self, qapp):
+        # Issue #1443: only OpenSAK classic icons are faded — official
+        # Geocaching icons may be shown in grey, nothing more.
+        from opensak.gui.settings import ICON_SET_CLASSIC, get_settings
+        get_settings().icon_set = ICON_SET_CLASSIC
+        ip.reload_icons()
         disabled = _image(ip.get_cache_type_icon("Traditional Cache", status=ip.STATUS_DISABLED))
         archived = _image(ip.get_cache_type_icon("Traditional Cache", status=ip.STATUS_ARCHIVED))
         assert _max_alpha(archived) < _max_alpha(disabled) * 0.6
