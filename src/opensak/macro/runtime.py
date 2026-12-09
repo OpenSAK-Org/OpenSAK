@@ -39,11 +39,13 @@ import io
 import json
 import locale
 import logging
+import math
 import os
 import queue
 import sqlite3
 import threading
 import time
+import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -121,12 +123,18 @@ from opensak.export.gpx_content import (
     CHILDREN_CHOICES, GPX_VERSIONS, MAX_COUNTS_CHOICES, GpxContent,
 )
 from opensak.export.file_export_settings import (
+    IF_EXISTS_CHOICES,
     FileExportProfile,
     FileExportSettings,
     expand_file_name,
 )
 from opensak.export.poi_export import write_poi_export
-from opensak.export.poi_export_settings import PoiExportProfile, PoiExportSettings
+from opensak.export.poi_export_settings import (
+    EXTRA_FIELD_CHOICES,
+    PROXIMITY_UNITS,
+    PoiExportProfile,
+    PoiExportSettings,
+)
 from opensak.filters.line_polygon import LineShape, read_points_file
 from opensak.importer.gpx_import_settings import (
     FOLDER_IMPORT_SUFFIXES,
@@ -200,6 +208,7 @@ from opensak.macro.permissions import (
     safe_delete,
     safe_write,
     safe_write_stream,
+    safe_zip,
     temp_dir,
     with_grant,
     write_denied_reason,
@@ -263,6 +272,17 @@ SLEEP_BUDGET_S = 60.0
 # largest macro file it reads.
 MAX_MACRO_DEPTH = 10
 MAX_MACRO_BYTES = 1024 * 1024
+# opensak.export_poi(): the settings its overrides table may replace for one
+# call (#1395), with the allowed values of the ones that are a choice.
+POI_OVERRIDE_TEXT_KEYS = ("file_name", "category", "icon", "name", "description", "extra")
+POI_OVERRIDE_CHOICES: dict[str, tuple[str, ...]] = {
+    "if_exists": tuple(IF_EXISTS_CHOICES),
+    "extra_field": tuple(EXTRA_FIELD_CHOICES),
+    "proximity_unit": tuple(PROXIMITY_UNITS),
+}
+POI_OVERRIDE_KEYS = frozenset(
+    {*POI_OVERRIDE_TEXT_KEYS, *POI_OVERRIDE_CHOICES, "proximity"}
+)
 # opensak.set_companion_table{}: the keys of its table.
 _COMPANION_TABLE_KEYS = ("name", "linked", "code_column", "description")
 # opensak.export_gpx{}: the keys of its table, and what to do with an
@@ -306,6 +326,14 @@ FILE_SUFFIXES = WRITE_TEXT_SUFFIXES + (
 )
 MAX_COPY_BYTES = 1024 * 1024 * 1024
 COPY_IF_EXISTS = ("overwrite", "skip")
+# opensak.zip_files() (#1404): the keys of an entry, the most entries and
+# the most bytes (before compression) in one ZIP, the longest name in it,
+# and the size of the pieces a file is copied in.
+ZIP_ENTRY_KEYS = ("name", "path", "text")
+MAX_ZIP_ENTRIES = 10_000
+MAX_ZIP_BYTES = 4 * 1024 * 1024 * 1024
+MAX_ZIP_NAME = 1024
+ZIP_CHUNK_BYTES = 1024 * 1024
 # opensak.open(): the file types it opens in their default app (documents
 # only — never a script, program or shortcut), and how often per run.
 OPEN_SUFFIXES = (".html", ".htm", ".svg", ".txt", ".csv", ".tsv", ".md", ".json",
@@ -4487,6 +4515,170 @@ class MacroRuntime:
             raise MacroError(f"{func}: cannot create {folder}: {exc}") from None
         return str(target)
 
+    # opensak.zip_files (#1404, GSAK's ZipFile without unzipping): a ZIP of
+    # files the macro may read and of texts it passes, written like every
+    # other file through safe_write_stream() (safe_zip()). No database file goes in but
+    # the macro's own (opensak.macro_db()), so a ZIP can never be a way to
+    # read another database or OpenSAK's own files.
+
+    @staticmethod
+    def _zip_entry_name(func: str, where: str, name: Any) -> str:
+        """The archive name *name* of an entry: relative, with "/" between
+        the folders ("\\" is taken as "/"), without a drive, ".." or an
+        empty part, so that unpacking it can never write outside the
+        folder it is unpacked into."""
+        if not isinstance(name, str) or not name:
+            raise MacroError(f'{func}: {where} needs a name, e.g. name = "GSAKValid.txt"')
+        text = name.replace("\\", "/")
+        if len(text) > MAX_ZIP_NAME:
+            raise MacroError(f"{func}: {where}: the name is longer than {MAX_ZIP_NAME} characters")
+        if any(ord(c) < 32 or ord(c) == 127 for c in text):
+            raise MacroError(f"{func}: {where}: the name {name!r} has a control character")
+        if text.startswith("/") or ":" in text:
+            raise MacroError(f"{func}: {where}: the name {name!r} must be relative, "
+                             'e.g. "Found/sqlite.db3" — no drive, no leading "/"')
+        if any(part in ("", ".", "..") for part in text.split("/")):
+            raise MacroError(f"{func}: {where}: the name {name!r} may not have "
+                             '".." or "." or an empty part (e.g. "a//b" or a final "/")')
+        return text
+
+    def _zip_source(self, func: str, where: str, path: Any) -> Path:
+        """The file *path* of an entry, resolved and checked like a file
+        opensak.read_text() reads. A database file only if it is the
+        macro's own database, and then not inside a transaction, whose
+        changes are not in the file yet."""
+        if not isinstance(path, str) or not path.strip():
+            raise MacroError(f"{func}: {where}: path must be a file path")
+        file = self._file_arg(func, path, "file")
+        own_db = self._macro_db_path
+        try:
+            is_own_db = own_db is not None and resolve_macro_path(file, "read") == own_db
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
+        try:
+            source = self._check_access(file, write=False, allow_database=is_own_db)
+        except MacroError as exc:
+            if not str(exc).endswith("it is a database file"):
+                raise
+            raise MacroError(f"{func}: {exc} — only the macro's own database "
+                             "(opensak.macro_db()) can go into a ZIP") from None
+        if is_own_db and self._in_transaction():
+            raise MacroError(f"{func}: the macro's database cannot be zipped inside "
+                             "opensak.transaction() — its changes are not saved yet")
+        if source.is_dir():
+            raise MacroError(f"{func}: {where}: {source} is a folder — add its files one by one")
+        if not source.is_file():
+            raise MacroError(f"{func}: {where}: file not found: {source}")
+        return source
+
+    def _zip_to_append(self, func: str, target: Path, names: dict[str, str],
+                       count: int, total: int) -> Path:
+        """The existing ZIP *target* that `append = true` adds to: readable
+        for the macro, a ZIP, with none of the new *names* (casefolded →
+        name) in it, and within the limits together with the *count* new
+        entries of *total* bytes."""
+        source = self._check_access(target, write=False)
+        try:
+            with zipfile.ZipFile(source) as zf:
+                infos = zf.infolist()
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise MacroError(f"{func}: cannot add to {source} — it is not a ZIP file "
+                             f"({exc})") from None
+        for info in infos:
+            folded = info.filename.casefold()
+            if folded in names:
+                raise MacroError(f"{func}: {source} already has {info.filename!r} "
+                                 f"(the entry {names[folded]!r})")
+        if count + len(infos) > MAX_ZIP_ENTRIES:
+            raise MacroError(f"{func}: at most {MAX_ZIP_ENTRIES} entries")
+        if total + sum(i.file_size for i in infos) > MAX_ZIP_BYTES:
+            raise MacroError(f"{func}: the files are larger than "
+                             f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB together")
+        return source
+
+    def _zip_files(self, target=None, entries=None, options=None) -> str:
+        func = "opensak.zip_files"
+        dest = self._file_arg(func, target, "target ZIP file")
+        opts = self._options(func, {"overwrite": "overwrite", "append": "append"}, options)
+        for key in ("overwrite", "append"):
+            if not isinstance(opts.get(key, False), bool):
+                raise MacroError(f"{func}: {key} must be true or false, got {opts[key]!r}")
+        overwrite, append = opts.get("overwrite", False), opts.get("append", False)
+        if overwrite and append:
+            raise MacroError(f"{func}: overwrite and append exclude each other")
+        items = _from_lua(entries) if _is_lua_table(entries) else None
+        if not isinstance(items, list) or not items:
+            raise MacroError(f'{func}: entries must be a list of tables, e.g. '
+                             f'{{ {{ path = file, name = "a.gpx" }}, '
+                             f'{{ text = "...", name = "readme.txt" }} }}')
+        if len(items) > MAX_ZIP_ENTRIES:
+            raise MacroError(f"{func}: at most {MAX_ZIP_ENTRIES} entries")
+        # (archive name, source file or None, text or None); all checked
+        # before the user is asked about the target's folder.
+        planned: list[tuple[str, Optional[Path], Optional[bytes]]] = []
+        names: dict[str, str] = {}
+        total = 0
+        for index, entry in enumerate(items, start=1):
+            where = f"entry {index}"
+            if not isinstance(entry, dict) or set(entry) - set(ZIP_ENTRY_KEYS):
+                raise MacroError(f"{func}: {where} must be a table with name and path or text, "
+                                 f'e.g. {{ path = file, name = "a.gpx" }}')
+            if ("path" in entry) == ("text" in entry):
+                raise MacroError(f"{func}: {where} needs either path or text, not "
+                                 f"{'both' if 'path' in entry else 'neither'}")
+            name = self._zip_entry_name(func, where, entry.get("name"))
+            # Case-insensitively: unpacked on Windows or macOS, a second
+            # "a.txt" next to "A.txt" would replace the first.
+            folded = name.casefold()
+            if folded in names:
+                raise MacroError(f"{func}: {where}: the name {name!r} is used twice "
+                                 f"(also {names[folded]!r})")
+            names[folded] = name
+            if "text" in entry:
+                text = entry["text"]
+                if not isinstance(text, (str, bytes)):
+                    raise MacroError(f"{func}: {where}: text must be a string, "
+                                     f"got {_lua_kind(text) or repr(text)}")
+                data = text.encode("utf-8") if isinstance(text, str) else text
+                if len(data) > MAX_WRITE_BYTES:
+                    raise MacroError(f"{func}: {where}: the text is larger than "
+                                     f"{MAX_WRITE_BYTES // (1024 * 1024)} MB")
+                total += len(data)
+                planned.append((name, None, data))
+            else:
+                source = self._zip_source(func, where, entry["path"])
+                total += source.stat().st_size
+                planned.append((name, source, None))
+            if total > MAX_ZIP_BYTES:
+                raise MacroError(f"{func}: the files are larger than "
+                                 f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB together")
+        permissions = self._writable(func, dest, (".zip",))
+        resolved = check_access(dest, write=True, permissions=permissions)
+        keep = None
+        if resolved.exists() and append:
+            keep = self._zip_to_append(func, resolved, names, len(planned), total)
+        elif resolved.exists() and not overwrite:
+            raise MacroError(f"{func}: {resolved} exists — pass {{ overwrite = true }} "
+                             "to replace it, or { append = true } to add to it")
+
+        def piece_written() -> None:
+            # A large file goes in piece by piece: the windows keep painting
+            # (#1398), and a cancelled run stops (removing the temporary file).
+            self._check_cancelled()
+            self._keep_windows_alive(KEEP_ALIVE_INTERVAL_S)
+
+        try:
+            final = safe_zip(dest, planned, permissions, ZIP_CHUNK_BYTES, piece_written,
+                             keep=keep)
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
+        except zipfile.BadZipFile as exc:
+            raise MacroError(f"{func}: cannot add to {resolved}: {exc}") from None
+        except OSError as exc:
+            raise MacroError(f"{func}: cannot write {resolved}: {exc}") from None
+        self._written.add(final)
+        return str(final)
+
     def _file_info(self, lua, path=None):
         func = "opensak.file_info"
         # Only looks at the entry, like file_exists(), so a database file
@@ -5594,12 +5786,52 @@ class MacroRuntime:
                 return profile.settings
         raise MacroError(f"no saved POI export setting named {name!r}")
 
-    def _export_poi(self, lua, name=None, folder=None):
+    @staticmethod
+    def _poi_overrides(settings: PoiExportSettings, overrides: Any) -> PoiExportSettings:
+        """*settings* with the values of the Lua table *overrides* of
+        opensak.export_poi() (#1395), for this one call; the saved setting
+        is not changed. Every value is checked here, since
+        PoiExportSettings.from_dict() would quietly use the default for a
+        bad one."""
+        func = "opensak.export_poi"
+        if not _is_lua_table(overrides):
+            raise MacroError(
+                f"{func}: overrides must be a table, e.g. {{ category = \"Mystery\" }}, "
+                f"got {helpers.lua_tostring(overrides)}"
+            )
+        opts = dict(overrides.items())
+        unknown = set(opts) - POI_OVERRIDE_KEYS
+        if unknown:
+            raise MacroError(
+                f"{func}: unknown override(s) {sorted(unknown, key=str)}; "
+                f"valid: {', '.join(sorted(POI_OVERRIDE_KEYS))}"
+            )
+        for key, value in opts.items():
+            if key == "proximity":
+                if (isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not math.isfinite(value) or value < 0):
+                    raise MacroError(
+                        f"{func}: proximity must be a number >= 0, got {value!r}"
+                    )
+            elif not isinstance(value, str):
+                raise MacroError(f"{func}: {key} must be a string, got {value!r}")
+            elif key in POI_OVERRIDE_CHOICES and value not in POI_OVERRIDE_CHOICES[key]:
+                raise MacroError(
+                    f"{func}: {key} must be one of "
+                    f"{', '.join(POI_OVERRIDE_CHOICES[key])}, got {value!r}"
+                )
+        return PoiExportSettings.from_dict({**settings.to_dict(), **opts})
+
+    def _export_poi(self, lua, name=None, folder=None, overrides=None):
         if not isinstance(name, str) or not name.strip():
             raise MacroError("opensak.export_poi expects the name of a saved POI export setting")
         if folder is not None and (not isinstance(folder, str) or not folder.strip()):
-            raise MacroError("opensak.export_poi: folder must be a non-empty string")
+            hint = (" (pass nil as folder to give only overrides)"
+                    if _is_lua_table(folder) else "")
+            raise MacroError(f"opensak.export_poi: folder must be a non-empty string{hint}")
         settings = self._load_poi_settings(name)
+        if overrides is not None:
+            settings = self._poi_overrides(settings, overrides)
         if folder is None and not settings.folder.strip():
             raise MacroError(
                 f"POI export setting {name!r} has no folder — choose one in the "
@@ -6154,7 +6386,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 5
+API_VERSION = 6
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
@@ -7721,6 +7953,58 @@ API: tuple[ApiFunction, ...] = (
         returns=("boolean", "false if the folder did not exist."),
     ),
     ApiFunction(
+        name="zip_files",
+        description="Create a ZIP file (GSAK's ZipFile; there is no unzip) "
+                    "and return it. Each entry adds an existing file "
+                    "(`path`) or a text written as UTF-8 (`text`) under "
+                    "`name` in the ZIP, e.g. a GSAK backup with "
+                    "`<database>/sqlite.db3`, `GSAKValid.txt` and "
+                    "`GsakData.txt`. A name is relative, with `/` between "
+                    "folders; a drive, a leading `/`, `..` and a name used "
+                    "twice are an error. The files' folders need read "
+                    "permission, as for opensak.read_text(), and the "
+                    "target's folder write permission; for an unapproved one "
+                    "the user is asked first. No database file can be added "
+                    "but the macro's own (opensak.macro_db(), not inside "
+                    "opensak.transaction()). An existing target is an error "
+                    "unless `overwrite = true`, or `append = true`, which adds "
+                    "the entries after those already in it (a name it has is "
+                    "an error) and creates the ZIP if there is none. "
+                    "Appending is how one ZIP gets several databases: fill "
+                    "the macro database, add it, empty and fill it again, "
+                    "add it under the next folder. The ZIP is written to a "
+                    "temporary file first, so a failed run leaves no "
+                    "half-written ZIP and the previous one as it was; "
+                    "appending therefore copies the existing entries each "
+                    f"time. At most {MAX_ZIP_ENTRIES} entries and "
+                    f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB before "
+                    "compression.",
+        example='-- a GSAK backup with two databases, built from the macro database\n'
+                'local zip, db = opensak.temp_dir() .. "/backup.zip", opensak.macro_db()\n'
+                'local names = { "Found", "Archive" }\n'
+                'for i, name in ipairs(names) do\n'
+                '    -- ... empty and fill its tables with opensak.sql("INSERT INTO macro.Caches ...") ...\n'
+                '    opensak.zip_files(zip, { { path = db, name = name .. "/sqlite.db3" } },\n'
+                '                      { overwrite = i == 1, append = i > 1 })\n'
+                'end\n'
+                'opensak.zip_files(zip, {\n'
+                '    { text = "Valid GSAK Backup", name = "GSAKValid.txt" },\n'
+                '    { text = table.concat(names, "\\n") .. "\\n", name = "GsakData.txt" },\n'
+                '}, { append = true })',
+        since=6,
+        bind=lambda rt, lua: rt._zip_files,
+        params=(
+            Param("target", "string", "The ZIP file to write (`.zip`)."),
+            Param("entries", "opensak.ZipEntry[]", "What goes into the ZIP, "
+                  "in this order."),
+            Param("options", "{overwrite?: boolean, append?: boolean}",
+                  "`overwrite`: replace an existing target; `append`: add "
+                  "to it (both default false, not both).",
+                  optional=True),
+        ),
+        returns=("string", "The ZIP file written (full path)."),
+    ),
+    ApiFunction(
         name="export_file",
         description="Export the caches of the active filter with a saved export "
                     "setting (File → Export → GPX/LOC/GGZ: format, folder, file "
@@ -7813,15 +8097,30 @@ API: tuple[ApiFunction, ...] = (
                     "(Settings → Folder permissions); for an unapproved one "
                     "the user is asked first. An existing file is skipped "
                     "when the setting says skip (or ask, and the user "
-                    "answers No).",
+                    "answers No). *overrides* replaces some of the "
+                    "setting's values for this call only, so one setting "
+                    "can write several files, each with its own category "
+                    "and icon; the saved setting is not changed.",
         example='local files, n = opensak.export_poi("Garmin POI")\n'
-                'if files then print(n .. " POIs → " .. table.concat(files, ", ")) end',
+                'if files then print(n .. " POIs → " .. table.concat(files, ", ")) end\n'
+                '-- the same setting, with a category and icon of its own\n'
+                'opensak.export_poi("Garmin POI", nil, {\n'
+                '    file_name = "Mystery", category = "Mystery",\n'
+                '    icon = [[C:\\POIIcons\\Mystery.bmp]],\n'
+                '})',
         since=3,
+        changed=((6, "added `overrides`"),),
         bind=lambda rt, lua: lambda *a: rt._export_poi(lua, *a),
         params=(
             Param("setting", "string", "Name of the saved POI export setting."),
             Param("folder", "string", "Folder to write to instead of the "
-                  "setting's folder, e.g. the device's Garmin/POI folder.",
+                  "setting's folder, e.g. the device's Garmin/POI folder; "
+                  "nil to give only *overrides*.",
+                  optional=True),
+            Param("overrides", "opensak.PoiOverrides", "Values of the setting "
+                  "to use instead for this call: file name, category, "
+                  "icon, proximity alert, POI texts, if the file exists. "
+                  "Unknown keys and bad values are an error.",
                   optional=True),
         ),
         returns=("string[]?, integer?",
