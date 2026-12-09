@@ -45,6 +45,13 @@ LOCATION_FIELDS = ("country", "state", "county")
 # existing caches, add none; "add": add new caches, update none.
 UPDATE_MODES = ("always", "newer", "existing", "add")
 
+# #1415: GSAK's "Found status update" — "found_only": a cache the file marks
+# as found by me is set to found, nothing is ever set to not found (what an
+# import always did); "always": a cache already in the database that the
+# file does not mark as found is set to not found as well; "never": caches
+# already in the database keep their found status and date.
+FOUND_STATUS_MODES = ("found_only", "always", "never")
+
 # #1415: GSAK's "Lock fields" — the fields an import can be told never to
 # change on a cache already in the database. A name can stand for several
 # columns (opensak.importer.LOCKED_FIELD_COLUMNS); "attributes" and
@@ -93,6 +100,8 @@ class GpxImportOptions:
     # from the file). A locked country / state / county is not looked up
     # for them either.
     locked_fields: tuple[str, ...] = ()
+    # #1415: how the found status is updated, see FOUND_STATUS_MODES.
+    found_status: str = "found_only"
 
     @property
     def flag_only_matched(self) -> bool:
@@ -119,6 +128,7 @@ class GpxImportOptions:
             "location_only_empty": self.location_only_empty,
             "update_mode": self.update_mode,
             "locked_fields": list(self.locked_fields),
+            "found_status": self.found_status,
         }
 
     @classmethod
@@ -140,7 +150,14 @@ class GpxImportOptions:
             location_only_empty=_flag("location_only_empty"),
             update_mode=cls._update_mode(data.get("update_mode")),
             locked_fields=cls._locked_fields(data.get("locked_fields")),
+            found_status=cls._found_status(data.get("found_status")),
         )
+
+    @staticmethod
+    def _found_status(value) -> str:
+        """The saved found status mode; "found_only" when missing or unknown."""
+        return (value if isinstance(value, str) and value in FOUND_STATUS_MODES
+                else "found_only")
 
     @staticmethod
     def _locked_fields(value) -> tuple[str, ...]:

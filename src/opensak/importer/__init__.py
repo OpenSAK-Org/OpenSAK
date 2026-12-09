@@ -1350,6 +1350,7 @@ def _upsert_cache(
     source_file: str,
     existing_ids: dict[str, int] | None = None,
     locked: frozenset[str] = frozenset(),
+    found_status: str = "found_only",
 ) -> tuple[Cache, bool]:
     """
     Insert or update a Cache row from parsed GPX data.
@@ -1358,6 +1359,14 @@ def _upsert_cache(
     *locked* (#1415, "Lock fields"): names of LOCKED_FIELD_COLUMNS that are
     left as they are when the cache is already in the database. A new cache
     gets every field from the file.
+
+    *found_status* (#1415, GSAK's "Found status update", see
+    gpx_import_settings.FOUND_STATUS_MODES): "found_only" sets a cache the
+    file marks as found by me to found and never clears it; "always" also
+    sets a cache already in the database that the file doesn't mark as
+    found to not found (and clears its found date, as Mark as not found
+    does); "never" leaves the found status, date and count of a cache
+    already in the database alone. A new cache always gets the file's.
 
     *existing_ids* is an optional ``{gc_code: cache.id}`` map preloaded once per
     import (see :func:`_load_existing_gc_map`). When supplied, a brand-new cache
@@ -1692,8 +1701,18 @@ def _upsert_cache(
 
     found_by_me = data.get("found_by_me", False)
     logs_data = data.get("logs", [])
+    # #1415: the found status update mode only applies to existing caches.
+    if created:
+        found_status = "found_only"
 
-    if found_by_me:
+    if found_status == "never":
+        pass
+    elif not found_by_me:
+        if found_status == "always" and cache.found:
+            cache.found = False
+            cache.found_date = None
+            data["_found_cleared"] = True
+    else:
         cache.found = True
         from opensak.gui.settings import get_settings
         from opensak.utils.utils import count_own_found_logs
@@ -2114,11 +2133,11 @@ def _flush_cache_batch(
     result: "ImportResult",
     set_user_flag: bool = False,
     locked: frozenset[str] = frozenset(),
+    found_status: str = "found_only",
 ) -> None:
     """Persist a batch of parsed cache dicts, updating *result* counts in place.
     *set_user_flag* (#1415): set the user flag of every cache saved.
-    *locked* (#1415): fields kept on caches already in the database, see
-    _upsert_cache().
+    *locked*, *found_status* (#1415): see _upsert_cache().
 
     Fast path: the whole batch runs under a single ``SAVEPOINT``. A per-cache
     ``begin_nested()`` is the single most expensive part of a large import (the
@@ -2140,17 +2159,21 @@ def _flush_cache_batch(
         # mid-batch failure leaves both untouched before the replay.
         pending: list[tuple[Cache, bool]] = []
         for data in batch:
-            cache, created = _upsert_cache(session, data, source, existing_ids, locked)
+            cache, created = _upsert_cache(session, data, source, existing_ids, locked,
+                                           found_status)
             if set_user_flag:
                 cache.user_flag = True
             pending.append((cache, created))
         sp.commit()  # RELEASE — flushes, assigning new primary keys
     except Exception:
         sp.rollback()
+        for data in batch:
+            data.pop("_found_cleared", None)
         _flush_cache_batch_isolated(session, batch, source, existing_ids, result,
-                                    set_user_flag, locked)
+                                    set_user_flag, locked, found_status)
         return
 
+    result.found_cleared += sum(1 for d in batch if d.pop("_found_cleared", False))
     for cache, created in pending:
         result.gc_codes.add(cache.gc_code)
         if created:
@@ -2169,15 +2192,19 @@ def _flush_cache_batch_isolated(
     result: "ImportResult",
     set_user_flag: bool = False,
     locked: frozenset[str] = frozenset(),
+    found_status: str = "found_only",
 ) -> None:
     """Replay a batch one cache at a time so a single bad cache only skips itself."""
     for data in batch:
         cell = session.begin_nested()
         try:
-            cache, created = _upsert_cache(session, data, source, existing_ids, locked)
+            cache, created = _upsert_cache(session, data, source, existing_ids, locked,
+                                           found_status)
             if set_user_flag:
                 cache.user_flag = True
             cell.commit()
+            if data.pop("_found_cleared", False):
+                result.found_cleared += 1
             result.gc_codes.add(cache.gc_code)
             if created:
                 result.new_codes.add(cache.gc_code)
@@ -2187,6 +2214,7 @@ def _flush_cache_batch_isolated(
                 result.updated += 1
         except Exception as e:
             cell.rollback()
+            data.pop("_found_cleared", None)
             result.errors.append(_db_error(data, source, e))
             result.skipped += 1
 
@@ -2306,6 +2334,8 @@ class ImportResult:
         # #1415: those of gc_codes the import added (were not in the
         # database), for the lookup of locked location fields.
         self.new_codes: set[str] = set()
+        # #1415, found status "always": caches set to not found.
+        self.found_cleared: int = 0
         # #1415, update mode: caches already in the database it left alone,
         # and new caches it didn't add (not in `skipped`, which counts
         # caches that could not be imported).
@@ -2341,6 +2371,8 @@ class ImportResult:
             lines.append(f"  Not updated    : {self.not_updated}")
         if self.not_added:
             lines.append(f"  Not added      : {self.not_added}")
+        if self.found_cleared:
+            lines.append(f"  Set not found  : {self.found_cleared}")
         if self.warnings:
             for w in self.warnings:
                 lines.append(f"  ⚠ {w}")
@@ -2508,6 +2540,7 @@ def import_gpx(
     db_session = make_session(_bind_of(session))
     set_flag = options is not None and options.set_user_flag
     locked = frozenset(options.locked_fields) if options is not None else frozenset()
+    found_status = options.found_status if options is not None else "found_only"
     kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
     not_added: set[str] = set()  # new caches the update mode left out
     file_time = (_gpx_file_time(gpx_path)
@@ -2569,7 +2602,7 @@ def import_gpx(
                     batch = _apply_update_mode(db_session, batch, existing_ids, options,
                                                result, kept_ids, not_added, file_time)
                     _flush_cache_batch(db_session, batch, source, existing_ids, result,
-                                       set_flag, locked)
+                                       set_flag, locked, found_status)
                     custom_values.collect(batch)
                     batch.clear()
                     db_session.commit()
@@ -2590,7 +2623,7 @@ def import_gpx(
         batch = _apply_update_mode(db_session, batch, existing_ids, options,
                                    result, kept_ids, not_added, file_time)
         _flush_cache_batch(db_session, batch, source, existing_ids, result, set_flag,
-                           locked)
+                           locked, found_status)
         custom_values.collect(batch)
         batch.clear()
         db_session.commit()
@@ -2710,6 +2743,7 @@ def import_zip(
         custom_values = _CustomValueImport(db_session)
         set_flag = options is not None and options.set_user_flag
         locked = frozenset(options.locked_fields) if options is not None else frozenset()
+        found_status = options.found_status if options is not None else "found_only"
         kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
         not_added: set[str] = set()  # new caches the update mode left out
         newer = options is not None and options.update_mode == "newer"
@@ -2727,7 +2761,7 @@ def import_zip(
                                                overall_result, kept_ids, not_added, file_time)
                     _flush_cache_batch(
                         db_session, chunk, source,
-                        existing_ids, overall_result, set_flag, locked,
+                        existing_ids, overall_result, set_flag, locked, found_status,
                     )
                     custom_values.collect(chunk)
                     db_session.commit()

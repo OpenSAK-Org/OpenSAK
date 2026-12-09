@@ -13,6 +13,7 @@ OS's own tools (Task Scheduler, cron, systemd timers, launchd):
                         [--location-always]
                         [--update-mode always|newer|existing|add]
                         [--lock-fields name,coordinates,...|none]
+                        [--found-status found_only|always|never]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -192,6 +193,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="fields to leave as they are on caches already in the "
                           "database, comma-separated, or none (default): "
                           + ", ".join(LOCKABLE_FIELDS))
+    gpx.add_argument("--found-status", choices=("found_only", "always", "never"),
+                     default="found_only",
+                     help="how the found status of caches already in the database "
+                          "is updated: found_only (set found when the file says so, "
+                          "default), always (also set not found when the file doesn't), "
+                          "never (keep it)")
     gpx.add_argument("--location-always", action="store_true",
                      help="replace the chosen fields with the looked-up values "
                           "(default: only fill fields that are empty, nil or none)")

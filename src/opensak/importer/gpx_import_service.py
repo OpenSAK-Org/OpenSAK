@@ -152,6 +152,7 @@ class GpxImportReport:
             lines.append(f"  {f.path.name}: {r.created} new, {r.updated} updated, "
                          f"{_flag_only_text(r.flag_only)}"
                          f"{_mode_text(r.not_added, r.not_updated)}"
+                         f"{_found_cleared_text(r.found_cleared)}"
                          f"{r.skipped} skipped, {r.waypoints} waypoints, "
                          f"{len(r.errors)} errors")
             lines.extend(f"    - {e}" for e in r.errors_shown())
@@ -165,6 +166,7 @@ class GpxImportReport:
             lines.append(f"  Total: {self.total('created')} new, {self.total('updated')} "
                          f"updated, {_flag_only_text(self.total('flag_only'))}"
                          f"{_mode_text(self.total('not_added'), self.total('not_updated'))}"
+                         f"{_found_cleared_text(self.total('found_cleared'))}"
                          f"{self.total('skipped')} skipped, "
                          f"{self.total('waypoints')} waypoints")
         if self.locations is not None:
@@ -185,6 +187,12 @@ def _mode_text(not_added: int, not_updated: int) -> str:
     """The update mode's part of a summary line, "" when it left nothing out."""
     text = f"{not_added} not added, " if not_added else ""
     return text + (f"{not_updated} not updated, " if not_updated else "")
+
+
+def _found_cleared_text(count: int) -> str:
+    """The "set to not found" part of a summary line (#1415, found status
+    "always"), "" when there are none."""
+    return f"{count} set to not found, " if count else ""
 
 
 def _flag_only_text(count: int) -> str:

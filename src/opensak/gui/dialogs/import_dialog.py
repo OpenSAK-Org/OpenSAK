@@ -7,7 +7,7 @@ when the import starts. Files are imported sequentially in a background
 thread.
 
 The target database, the file and folder list and the import options
-(#1415: update mode, locked fields, user flag, country / state / county
+(#1415: update mode, locked fields, found status, user flag, country / state / county
 lookup; #520: move the files to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
@@ -32,7 +32,7 @@ from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
 from opensak.utils.cancel import CancelFlag
 from opensak.importer.gpx_import_settings import (
-    LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, GpxImportOptions, GpxImportProfile, GpxImportSettings,
+    FOUND_STATUS_MODES, LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, GpxImportOptions, GpxImportProfile, GpxImportSettings,
     before_import,
     files_to_trash, folder_import_files, import_file, move_to_trash,
 )
@@ -364,6 +364,22 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         mode_row.addStretch()
         box.addLayout(mode_row)
 
+        # GSAK's "Found status update".
+        found_row = QHBoxLayout()
+        found_row.addWidget(QLabel(tr("import_opt_found_status")))
+        self._found_combo = QComboBox()
+        found_texts = {
+            "found_only": tr("import_found_found_only"),
+            "always":     tr("import_found_always"),
+            "never":      tr("import_found_never"),
+        }
+        for mode in FOUND_STATUS_MODES:
+            self._found_combo.addItem(found_texts[mode], userData=mode)
+        self._found_combo.setToolTip(tr("import_opt_found_status_tip"))
+        found_row.addWidget(self._found_combo)
+        found_row.addStretch()
+        box.addLayout(found_row)
+
         # GSAK's "Lock fields": fields an import leaves as they are on caches
         # already in the database.
         lock_row = QHBoxLayout()
@@ -482,6 +498,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             location_only_empty=not self._rb_loc_always.isChecked(),
             update_mode=self._mode_combo.currentData() or "always",
             locked_fields=self._locked_fields,
+            found_status=self._found_combo.currentData() or "found_only",
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -490,6 +507,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_clear_user_flags.setChecked(options.clear_user_flags)
         self._chk_delete_files.setChecked(options.delete_files)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
+        self._found_combo.setCurrentIndex(
+            max(0, self._found_combo.findData(options.found_status)))
         self._locked_fields = tuple(options.locked_fields)
         self._show_locked_fields()
         for name, chk in self._chk_loc.items():
@@ -775,6 +794,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             lines.append(f"  {tr('import_not_updated'):<20} {result.not_updated}")
         if result.not_added:
             lines.append(f"  {tr('import_not_added'):<20} {result.not_added}")
+        if result.found_cleared:
+            lines.append(f"  {tr('import_found_cleared'):<20} {result.found_cleared}")
         # Issue #648: the importer's warnings (waypoints without a cache,
         # .loc files, unknown custom fields) were never shown here.
         if result.warnings:
