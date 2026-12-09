@@ -2050,6 +2050,8 @@ STRINGS: dict[str, str] = {
     "import_mode_add": "Lägg bara till nya (uppdatera inga)",
     "import_not_updated": "Inte uppdaterade:",
     "import_not_added": "Inte tillagda:",
+    "import_opt_show_summary": "Visa sammanfattningen när importen är klar",
+    "import_opt_show_summary_tip": "Av: efter en import utan fel eller varningar stängs den här dialogen av sig själv och cachelistan visar resultatet. Vid fel, varningar, misslyckade filer eller avbrott förblir den öppen. Ett makro som kör den här inställningen skriver ingen sammanfattning.",
     "import_opt_waypoints": "Extra waypoints:",
     "import_opt_waypoints_tip": "Filernas waypoints (parkering, stages, …; i själva GPX-filen eller i -wpts.gpx-filen bredvid). \"Som underwaypoints\" ersätter de waypoints en cache fått från tidigare filer; waypoints du skapat själv blir kvar. \"Uteslut\" importerar dem inte, och cacherna behåller sina waypoints.",
     "import_wpts_child": "Som underwaypoints till sin cache",

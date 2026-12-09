@@ -3522,7 +3522,10 @@ class MacroRuntime:
             lines.append("  cancelled")
         for line in lines:
             logger.info("%s", line)
-        if not opts.get("quiet", False):
+        # #1415: a setting with "Show summary" off is quiet, unless the
+        # options table says otherwise.
+        quiet = opts.get("quiet", settings is not None and not settings.options.show_summary)
+        if not quiet:
             for line in lines:
                 self._output(line)
         self._check_cancelled()
@@ -7327,6 +7330,8 @@ API: tuple[ApiFunction, ...] = (
                     "`additional_waypoints = \"exclude\"` doesn't import "
                     "the files' waypoints (inline or in the -wpts.gpx file); "
                     "caches keep the waypoints they have. "
+                    "A setting with \"Show summary\" off runs quietly "
+                    "unless *options* sets `quiet`. "
                     "`delete_files` moves the files imported without "
                     "errors (with their waypoints file) to the trash when "
                     "the run was not cancelled; it is never taken from a "

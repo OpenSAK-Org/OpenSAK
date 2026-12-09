@@ -2046,6 +2046,8 @@ STRINGS: dict[str, str] = {
     "import_mode_add": "Jen přidat nové (žádné neaktualizovat)",
     "import_not_updated": "Neaktualizováno:",
     "import_not_added": "Nepřidáno:",
+    "import_opt_show_summary": "Po dokončení importu zobrazit souhrn",
+    "import_opt_show_summary_tip": "Vypnuto: po importu bez chyb a varování se tento dialog sám zavře a seznam keší ukáže výsledek. Při chybách, varováních, neúspěšných souborech nebo zrušení zůstane otevřený. Makro, které spouští toto nastavení, nevypíše žádný souhrn.",
     "import_opt_waypoints": "Další waypointy:",
     "import_opt_waypoints_tip": "Waypointy souborů (parkoviště, stage, …; přímo v GPX nebo v souboru -wpts.gpx vedle něj). „Jako podřízené waypointy“ nahradí waypointy, které keš dostala z dřívějších souborů; vámi vytvořené waypointy zůstanou. „Vynechat“ je neimportuje a keše si ponechají své waypointy.",
     "import_wpts_child": "Jako podřízené waypointy jejich keše",

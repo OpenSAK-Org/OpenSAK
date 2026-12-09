@@ -2051,6 +2051,8 @@ STRINGS: dict[str, str] = {
     "import_mode_add": "Nur neue hinzufügen (keine aktualisieren)",
     "import_not_updated": "Nicht aktualisiert:",
     "import_not_added": "Nicht hinzugefügt:",
+    "import_opt_show_summary": "Zusammenfassung nach dem Import anzeigen",
+    "import_opt_show_summary_tip": "Aus: Nach einem Import ohne Fehler oder Warnungen schließt sich dieser Dialog von selbst, und die Cacheliste zeigt das Ergebnis. Bei Fehlern, Warnungen, fehlgeschlagenen Dateien oder Abbruch bleibt er offen. Ein Makro, das diese Einstellung ausführt, gibt keine Zusammenfassung aus.",
     "import_opt_waypoints": "Zusätzliche Wegpunkte:",
     "import_opt_waypoints_tip": "Die Wegpunkte der Dateien (Parkplatz, Stationen, …; im GPX selbst oder in der -wpts.gpx-Datei daneben). „Als Unterwegpunkte“ ersetzt die Wegpunkte, die ein Cache aus früheren Dateien erhalten hat; von Ihnen erstellte Wegpunkte bleiben. „Ausschließen“ importiert sie nicht, und die Caches behalten ihre Wegpunkte.",
     "import_wpts_child": "Als Unterwegpunkte ihres Caches",

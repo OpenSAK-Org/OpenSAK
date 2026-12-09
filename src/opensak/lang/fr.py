@@ -2051,6 +2051,8 @@ STRINGS: dict[str, str] = {
     "import_mode_add": "Seulement ajouter les nouvelles (n'en mettre à jour aucune)",
     "import_not_updated": "Non mises à jour :",
     "import_not_added": "Non ajoutées :",
+    "import_opt_show_summary": "Afficher le résumé à la fin de l'import",
+    "import_opt_show_summary_tip": "Désactivé : après un import sans erreur ni avertissement, cette fenêtre se ferme d'elle-même et la liste des caches montre le résultat. En cas d'erreurs, d'avertissements, de fichiers en échec ou d'annulation, elle reste ouverte. Une macro qui exécute ce réglage n'affiche pas de résumé.",
     "import_opt_waypoints": "Waypoints supplémentaires :",
     "import_opt_waypoints_tip": "Les waypoints des fichiers (parking, étapes, … ; dans le GPX lui-même ou dans le fichier -wpts.gpx à côté). « Comme waypoints enfants » remplace les waypoints qu'une cache a reçus de fichiers précédents ; les waypoints que vous avez créés restent. « Exclure » ne les importe pas, et les caches gardent leurs waypoints.",
     "import_wpts_child": "Comme waypoints enfants de leur cache",

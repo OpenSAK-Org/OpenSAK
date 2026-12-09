@@ -8,7 +8,7 @@ thread.
 
 The target database, the file and folder list and the import options
 (#1415: update mode, locked fields, found status, additional waypoints,
-user flag, country / state / county
+show summary, user flag, country / state / county
 lookup; #520: move the files to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
@@ -18,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFileDialog, QProgressBar,
@@ -237,6 +237,9 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         # the location lookup afterwards works on these.
         self._imported_codes: set[str] = set()
         self._new_codes: set[str] = set()   # those of them the import added
+        # #1415, "Show summary" off: something the user must see happened
+        # (errors, warnings, failed files), so the dialog stays open.
+        self._had_problems = False
         self._locked_fields: tuple[str, ...] = ()
         self._run_options = GpxImportOptions()
         self._db_combo: QComboBox | None = None
@@ -447,6 +450,11 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         hint_row.addWidget(hint, 1)
         box.addLayout(hint_row)
 
+        # GSAK's "Show summary".
+        self._chk_show_summary = QCheckBox(tr("import_opt_show_summary"))
+        self._chk_show_summary.setToolTip(tr("import_opt_show_summary_tip"))
+        box.addWidget(self._chk_show_summary)
+
         # #1415: country / state / county from the coordinates of the
         # imported caches (GSAK's County/State update, without letter codes).
         self._loc_row = QWidget()
@@ -517,6 +525,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             locked_fields=self._locked_fields,
             found_status=self._found_combo.currentData() or "found_only",
             additional_waypoints=self._wpt_combo.currentData() or "child",
+            show_summary=self._chk_show_summary.isChecked(),
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -524,6 +533,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_flag_only_matched.setChecked(options.user_flag_only_matched)
         self._chk_clear_user_flags.setChecked(options.clear_user_flags)
         self._chk_delete_files.setChecked(options.delete_files)
+        self._chk_show_summary.setChecked(options.show_summary)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
         self._found_combo.setCurrentIndex(
             max(0, self._found_combo.findData(options.found_status)))
@@ -725,6 +735,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._failed_rows = set()
         self._imported_codes = set()
         self._new_codes = set()
+        self._had_problems = False
         self._run_options = self._collect_options()
         self._log.clear()
 
@@ -828,6 +839,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
                 lines.append(f"    - {e}")
 
         self._append_log("\n".join(lines))
+        if result.errors or result.warnings:
+            self._had_problems = True
 
         if result.created > 0 or result.updated > 0 or result.flag_only > 0:
             self._any_success = True
@@ -846,6 +859,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             self._append_log(tr("import_files_trashed", count=len(trashed)))
         for e in errors:
             self._append_log(tr("import_trash_failed", error=e))
+        if errors:
+            self._had_problems = True
         gone = set(trashed)
         for row in reversed(range(len(self._selected_paths))):
             path = self._selected_paths[row]
@@ -863,6 +878,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
 
     def _on_start_failed(self, msg: str) -> None:
         self._append_log(tr("import_start_failed", error=msg))
+        self._had_problems = True
 
     def _on_file_error(self, index: int, msg: str) -> None:
         path = self._run_paths[index]
@@ -870,12 +886,14 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._failed_rows.add(row)
         self._set_row_icon(row, "❌")
         self._append_log(f"{tr('import_failed')} {path.name}\n{msg}")
+        self._had_problems = True
 
     def _on_all_done(self) -> None:
         self._progress.setVisible(False)
 
         cancelled = self._import_cancel is not None and self._import_cancel.is_set()
         if cancelled:
+            self._had_problems = True
             self._append_log(tr("import_cancelled"))
         else:
             self._append_log(tr("import_all_done", count=len(self._run_paths)))
@@ -896,6 +914,15 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             self._import_btn.setEnabled(True)
             self._close_btn.setText(tr("close"))
             self._close_btn.setEnabled(True)
+            self._close_if_quiet()
+
+    def _close_if_quiet(self) -> None:
+        """#1415, "Show summary" off: close the dialog once everything is
+        done, unless there is something to read (errors, warnings, failed
+        files, cancelled). Queued, so the workers' finished handlers run
+        first; the main window's status bar then shows the result."""
+        if not self._run_options.show_summary and not self._had_problems:
+            QTimer.singleShot(0, self.accept)
 
     def _start_geocoding(self) -> None:
         from opensak.gui.dialogs.update_location_dialog import ReverseGeocodeWorker
@@ -951,6 +978,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         ))
         if result.updated > 0:
             self.import_completed.emit()
+        if result.errors or getattr(result, "cancelled", False):
+            self._had_problems = True
         self._finish_geocoding()
 
     def _finish_geocoding(self) -> None:
@@ -963,6 +992,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         # Issue #802: revert Close back from its "Cancel" state.
         self._close_btn.setText(tr("close"))
         self._close_btn.setEnabled(True)
+        self._close_if_quiet()
 
     def _on_worker_finished(self) -> None:
         """run() has returned and the thread has stopped — only now is it

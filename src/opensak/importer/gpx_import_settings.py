@@ -112,6 +112,10 @@ class GpxImportOptions:
     found_status: str = "found_only"
     # #1415: what happens to the additional waypoints, see WAYPOINT_MODES.
     additional_waypoints: str = "child"
+    # #1415, GSAK's "Show summary": off = the import dialog closes by itself
+    # after an import without errors or warnings, and a Lua macro running
+    # the setting prints nothing (unless its options table sets `quiet`).
+    show_summary: bool = True
 
     @property
     def flag_only_matched(self) -> bool:
@@ -140,6 +144,7 @@ class GpxImportOptions:
             "locked_fields": list(self.locked_fields),
             "found_status": self.found_status,
             "additional_waypoints": self.additional_waypoints,
+            "show_summary": self.show_summary,
         }
 
     @classmethod
@@ -163,6 +168,7 @@ class GpxImportOptions:
             locked_fields=cls._locked_fields(data.get("locked_fields")),
             found_status=cls._found_status(data.get("found_status")),
             additional_waypoints=cls._waypoint_mode(data.get("additional_waypoints")),
+            show_summary=_flag("show_summary"),
         )
 
     @property

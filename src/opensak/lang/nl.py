@@ -2048,6 +2048,8 @@ STRINGS: dict[str, str] = {
     "import_mode_add": "Alleen nieuwe toevoegen (geen bijwerken)",
     "import_not_updated": "Niet bijgewerkt:",
     "import_not_added": "Niet toegevoegd:",
+    "import_opt_show_summary": "Samenvatting tonen als de import klaar is",
+    "import_opt_show_summary_tip": "Uit: na een import zonder fouten of waarschuwingen sluit dit venster vanzelf en toont de cachelijst het resultaat. Bij fouten, waarschuwingen, mislukte bestanden of annuleren blijft het open. Een macro die deze instelling uitvoert, toont geen samenvatting.",
     "import_opt_waypoints": "Extra waypoints:",
     "import_opt_waypoints_tip": "De waypoints van de bestanden (parkeerplaats, stages, …; in het GPX zelf of in het -wpts.gpx-bestand ernaast). \"Als onderliggende waypoints\" vervangt de waypoints die een cache uit eerdere bestanden kreeg; waypoints die u zelf maakte blijven. \"Uitsluiten\" importeert ze niet, en de caches houden hun waypoints.",
     "import_wpts_child": "Als onderliggende waypoints van hun cache",

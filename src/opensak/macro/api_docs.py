@@ -1596,7 +1596,7 @@ def render_lua_stub() -> str:
         "---Options of `opensak.import_gpx()`.",
         "---@class opensak.GpxImportOptions",
         "---@field database? string OpenSAK database to import into (default: the setting's database, else the active one).",
-        "---@field quiet? boolean Don't print the summary (default false).",
+        "---@field quiet? boolean Don't print the summary (default: true for a setting with \"Show summary\" off, else false).",
         "---@field set_user_flag? boolean Set the user flag of every cache in the files, new and updated ones; flags already set stay set (default: the setting's, else false).",
         "---@field user_flag_only_matched? boolean With `set_user_flag`: a cache already in the database only gets the user flag, its data and waypoints are not updated; new caches are added (default: the setting's, else false).",
         "---@field clear_user_flags? boolean With `set_user_flag`: clear the user flag of every cache in the database before the import (default: the setting's, else false).",

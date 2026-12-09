@@ -2051,6 +2051,8 @@ STRINGS: dict[str, str] = {
     "import_mode_add": "Tylko dodaj nowe (nie aktualizuj)",
     "import_not_updated": "Niezaktualizowane:",
     "import_not_added": "Niedodane:",
+    "import_opt_show_summary": "Pokaż podsumowanie po zakończeniu importu",
+    "import_opt_show_summary_tip": "Wyłączone: po imporcie bez błędów i ostrzeżeń to okno zamyka się samo, a lista skrzynek pokazuje wynik. Przy błędach, ostrzeżeniach, nieudanych plikach lub anulowaniu pozostaje otwarte. Makro uruchamiające to ustawienie nie wypisuje podsumowania.",
     "import_opt_waypoints": "Dodatkowe waypointy:",
     "import_opt_waypoints_tip": "Waypointy z plików (parking, etapy, …; w samym GPX lub w pliku -wpts.gpx obok). „Jako podrzędne waypointy” zastępuje waypointy, które skrzynka dostała z wcześniejszych plików; waypointy utworzone przez Ciebie zostają. „Pomiń” ich nie importuje, a skrzynki zachowują swoje waypointy.",
     "import_wpts_child": "Jako podrzędne waypointy ich skrzynki",
