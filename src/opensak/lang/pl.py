@@ -118,6 +118,7 @@ STRINGS: dict[str, str] = {
     "macro_mgr_unreadable":         "Nie można odczytać tego makra: {msg}",
     "macro_mgr_api_newer":          "Wymaga API makr w wersji {needed}; ten OpenSAK ma wersję {have}.",
     "macro_mgr_col_permissions":    "Uprawnienia",
+    "macro_repo_col_updated":       "Zaktualizowano",
     "macro_mgr_col_headless":       "Bez okna",
     "macro_mgr_col_toolbar":        "Na pasku narzędzi",
     "macro_mgr_toolbar_tip":        "Zaznacz, aby dodać przycisk tego makra do paska narzędzi Makra w oknie głównym.",
