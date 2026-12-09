@@ -1695,6 +1695,7 @@ STRINGS: dict[str, str] = {
     "map_tiles_offline":            "Offline – mosaicos do mapa indisponíveis",
     "map_layer_kind_topo":          "Mapa topográfico",
     "map_layer_kind_aerial":        "Imagem aérea",
+    "map_layer_large_labels":       "rótulos grandes",
     "map_clustering_tooltip":       "Agrupamento ligado/desligado",
     "map_separation_tooltip":       "Círculos de separação ligar/desligar (visíveis com zoom)",
     "map_single_cache_tooltip":     "Apenas a cache selecionada e os seus waypoints ligar/desligar",

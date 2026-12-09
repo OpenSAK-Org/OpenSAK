@@ -1693,6 +1693,7 @@ STRINGS: dict[str, str] = {
     "map_tiles_offline":            "Offline – map tiles unavailable",
     "map_layer_kind_topo":          "Topographic map",
     "map_layer_kind_aerial":        "Aerial imagery",
+    "map_layer_large_labels":       "large labels",
     "map_clustering_tooltip":       "Clustering on/off",
     "map_separation_tooltip":       "Separation circles on/off (shown when zoomed in)",
     "map_single_cache_tooltip":     "Only the selected cache and its waypoints on/off",
