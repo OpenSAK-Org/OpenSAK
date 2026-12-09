@@ -122,6 +122,11 @@ class GpxImportOptions:
     # (GpxImportProfile.save_last_used); Lua macros only take it from their
     # own options, never from a saved setting.
     clear_database: bool = False
+    # #1415, GSAK's "Post load macro": the path of a Lua macro the import
+    # dialog runs (as from the macro toolbar) when it closes after an
+    # import into the open database ("" = none). Not run by Lua macros or
+    # the command line (`opensak run` can follow `opensak import gpx`).
+    post_macro: str = ""
 
     @property
     def flag_only_matched(self) -> bool:
@@ -152,6 +157,7 @@ class GpxImportOptions:
             "additional_waypoints": self.additional_waypoints,
             "show_summary": self.show_summary,
             "clear_database": self.clear_database,
+            "post_macro": self.post_macro,
         }
 
     @classmethod
@@ -177,6 +183,7 @@ class GpxImportOptions:
             additional_waypoints=cls._waypoint_mode(data.get("additional_waypoints")),
             show_summary=_flag("show_summary"),
             clear_database=_flag("clear_database"),
+            post_macro=data["post_macro"] if isinstance(data.get("post_macro"), str) else "",
         )
 
     @property

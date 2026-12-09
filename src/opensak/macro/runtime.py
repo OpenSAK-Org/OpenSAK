@@ -7348,6 +7348,7 @@ API: tuple[ApiFunction, ...] = (
                     "database (with logs, waypoints, notes and custom "
                     "fields) before the first file; it is never taken from "
                     "a setting, only from *options*. "
+                    "A setting's macro after the import is not run. "
                     "`delete_files` moves the files imported without "
                     "errors (with their waypoints file) to the trash when "
                     "the run was not cancelled; it is never taken from a "

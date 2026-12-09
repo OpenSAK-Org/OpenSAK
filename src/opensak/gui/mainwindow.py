@@ -2396,6 +2396,7 @@ class MainWindow(QMainWindow):
         dlg = ImportDialog(self, paths=paths)
         dlg.import_completed.connect(self._refresh_after_import)
         dlg.exec()
+        self._run_post_import_macro(dlg)
 
     def _open_import_dialog(self) -> None:
         if self._trip_planner_active():
@@ -2405,6 +2406,15 @@ class MainWindow(QMainWindow):
         dlg = ImportDialog(self)
         dlg.import_completed.connect(self._refresh_after_import)
         dlg.exec()
+        self._run_post_import_macro(dlg)
+
+    def _run_post_import_macro(self, dlg) -> None:
+        """#1415, "Post load macro": run the macro the import dialog chose,
+        now that it is closed, as the macro toolbar does (output in the
+        Macro manager, an error shown with the choice to edit it)."""
+        path = getattr(dlg, "post_macro_to_run", None)
+        if path is not None:
+            self._run_macro_shortcut(path)
 
     def _open_gsak_import_dialog(self) -> None:
         if self._trip_planner_active():

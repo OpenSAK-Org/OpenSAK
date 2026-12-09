@@ -8,7 +8,7 @@ thread.
 
 The target database, the file and folder list and the import options
 (#1415: update mode, locked fields, found status, additional waypoints,
-show summary, clear database, user flag, country / state / county
+show summary, clear database, macro after the import, user flag, country / state / county
 lookup; #520: move the files to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
@@ -244,6 +244,10 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         # #1415, "Show summary" off: something the user must see happened
         # (errors, warnings, failed files), so the dialog stays open.
         self._had_problems = False
+        self._post_macro = ""   # the macro chosen in the options (#1415)
+        # #1415: the macro to run when the dialog closes (set by a finished
+        # import, read by the main window after exec()).
+        self.post_macro_to_run: Path | None = None
         self._locked_fields: tuple[str, ...] = ()
         self._run_options = GpxImportOptions()
         self._db_combo: QComboBox | None = None
@@ -460,6 +464,24 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_clear_db.setToolTip(tr("import_opt_clear_database_tip"))
         box.addWidget(self._chk_clear_db)
 
+        # GSAK's "Post load macro".
+        macro_row = QHBoxLayout()
+        macro_label = QLabel(tr("import_opt_post_macro"))
+        macro_label.setToolTip(tr("import_opt_post_macro_tip"))
+        macro_row.addWidget(macro_label)
+        self._post_macro_label = QLabel()
+        macro_row.addWidget(self._post_macro_label, 1)
+        self._post_macro_btn = QPushButton(tr("import_browse"))
+        self._post_macro_btn.clicked.connect(self._choose_post_macro)
+        macro_row.addWidget(self._post_macro_btn)
+        self._post_macro_clear = QPushButton("✕")
+        self._post_macro_clear.setToolTip(tr("import_post_macro_clear_tip"))
+        self._post_macro_clear.setFixedWidth(self._post_macro_clear.sizeHint().height())
+        self._post_macro_clear.clicked.connect(lambda: self._set_post_macro(""))
+        macro_row.addWidget(self._post_macro_clear)
+        box.addLayout(macro_row)
+        self._set_post_macro("")
+
         # GSAK's "Show summary".
         self._chk_show_summary = QCheckBox(tr("import_opt_show_summary"))
         self._chk_show_summary.setToolTip(tr("import_opt_show_summary_tip"))
@@ -501,6 +523,43 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._update_option_states()
         return group
 
+    def _set_post_macro(self, path: str) -> None:
+        """#1415: show *path* as the macro to run after the import."""
+        self._post_macro = path
+        self._post_macro_label.setText(Path(path).name if path else tr("import_lock_none"))
+        self._post_macro_label.setToolTip(path or tr("import_opt_post_macro_tip"))
+        self._post_macro_clear.setEnabled(bool(path))
+
+    def _choose_post_macro(self) -> None:
+        from opensak.macro.permissions import macros_dir
+        start = str(Path(self._post_macro).parent) if self._post_macro else str(macros_dir())
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("import_post_macro_choose_title"), start, "Lua (*.lua)")
+        if path:
+            self._set_post_macro(str(Path(path)))
+
+    def _queue_post_macro(self) -> None:
+        """#1415: after an import that went through (something imported, not
+        cancelled), remember the macro to run when the dialog closes. It
+        runs on the open database, so not after an import into another one."""
+        path = self._run_options.post_macro
+        cancelled = self._import_cancel is not None and self._import_cancel.is_set()
+        if not path or not self._any_success or cancelled:
+            return
+        from opensak.db.manager import get_db_manager
+        active = get_db_manager().active_path
+        if (self._target_db_path is not None and active is not None
+                and Path(self._target_db_path).resolve() != Path(active).resolve()):
+            self._append_log(tr("import_post_macro_other_db", name=Path(path).name))
+            return
+        if not Path(path).is_file():
+            self._append_log(tr("import_post_macro_missing", path=path))
+            self._had_problems = True
+            return
+        self.post_macro_to_run = Path(path)
+        if self._run_options.show_summary:
+            self._append_log(tr("import_post_macro_queued", name=Path(path).name))
+
     def _show_locked_fields(self) -> None:
         """The locked fields as text next to the "Choose…" button."""
         self._lock_summary.setText(
@@ -537,6 +596,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             additional_waypoints=self._wpt_combo.currentData() or "child",
             show_summary=self._chk_show_summary.isChecked(),
             clear_database=self._chk_clear_db.isChecked(),
+            post_macro=self._post_macro,
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -546,6 +606,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_delete_files.setChecked(options.delete_files)
         self._chk_show_summary.setChecked(options.show_summary)
         self._chk_clear_db.setChecked(options.clear_database)
+        self._set_post_macro(options.post_macro)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
         self._found_combo.setCurrentIndex(
             max(0, self._found_combo.findData(options.found_status)))
@@ -750,6 +811,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._imported_codes = set()
         self._new_codes = set()
         self._had_problems = False
+        self.post_macro_to_run = None
         self._run_options = self._collect_options()
         self._log.clear()
 
@@ -965,7 +1027,10 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         """#1415, "Show summary" off: close the dialog once everything is
         done, unless there is something to read (errors, warnings, failed
         files, cancelled). Queued, so the workers' finished handlers run
-        first; the main window's status bar then shows the result."""
+        first; the main window's status bar then shows the result.
+        Everything is done here, so the macro after the import is queued
+        first."""
+        self._queue_post_macro()
         if not self._run_options.show_summary and not self._had_problems:
             QTimer.singleShot(0, self.accept)
 
