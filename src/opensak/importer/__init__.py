@@ -1360,6 +1360,9 @@ def _upsert_cache(
     left as they are when the cache is already in the database. A new cache
     gets every field from the file.
 
+    *locked* may also hold "waypoints" (#1415, additional waypoints
+    excluded): the cache's waypoints from earlier files are not deleted.
+
     *found_status* (#1415, GSAK's "Found status update", see
     gpx_import_settings.FOUND_STATUS_MODES): "found_only" sets a cache the
     file marks as found by me to found and never clears it; "always" also
@@ -1416,10 +1419,11 @@ def _upsert_cache(
             session.query(Trackable).filter_by(cache_id=cache.id).delete(
                 synchronize_session=False)
         # #1388: only the waypoints that came from a file; user waypoints stay
-        # and still count.
-        session.query(Waypoint).filter_by(
-            cache_id=cache.id, created_by_user=False
-        ).delete(synchronize_session=False)
+        # and still count. #1415: kept when the file's waypoints are excluded.
+        if "waypoints" not in locked:
+            session.query(Waypoint).filter_by(
+                cache_id=cache.id, created_by_user=False
+            ).delete(synchronize_session=False)
         cache.waypoint_count = session.query(Waypoint).filter_by(cache_id=cache.id).count()
         session.flush()
 
@@ -2125,6 +2129,16 @@ def _drop_companion_wpts_of(extra: dict[str, list[dict]], codes: set[str]) -> No
             del extra[suffix]
 
 
+def _locked_for(options: "Optional[GpxImportOptions]") -> frozenset[str]:
+    """#1415: what _upsert_cache() leaves alone on caches already in the
+    database: the locked fields, and "waypoints" when the additional
+    waypoints are excluded."""
+    if options is None:
+        return frozenset()
+    locked = frozenset(options.locked_fields)
+    return locked | {"waypoints"} if options.exclude_waypoints else locked
+
+
 def _flush_cache_batch(
     session: Session,
     batch: list[dict],
@@ -2539,7 +2553,8 @@ def import_gpx(
     source = gpx_path.name
     db_session = make_session(_bind_of(session))
     set_flag = options is not None and options.set_user_flag
-    locked = frozenset(options.locked_fields) if options is not None else frozenset()
+    locked = _locked_for(options)
+    exclude_wpts = options is not None and options.exclude_waypoints
     found_status = options.found_status if options is not None else "found_only"
     kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
     not_added: set[str] = set()  # new caches the update mode left out
@@ -2583,7 +2598,8 @@ def import_gpx(
                         # Attempt to parse as an additional waypoint
                         extra = _parse_extra_wpt(elem)
                         if extra is not None:
-                            extra_wpts.append(extra)
+                            if not exclude_wpts:   # #1415
+                                extra_wpts.append(extra)
                         else:
                             result.skipped += 1
                 except Exception as e:
@@ -2648,7 +2664,8 @@ def import_gpx(
             _report_unmatched_wpts(result, unmatched)
 
         # Process companion waypoint files (_wpts.gpx) if present
-        if wpts_path and wpts_path.exists():
+        # (#1415: not when the additional waypoints are excluded)
+        if wpts_path and wpts_path.exists() and not exclude_wpts:
             try:
                 wpts_tree = _parse_xml(wpts_path)
                 extra_data = _parse_extra_waypoints(wpts_tree)
@@ -2742,7 +2759,8 @@ def import_zip(
         existing_ids = _load_existing_gc_map(db_session)
         custom_values = _CustomValueImport(db_session)
         set_flag = options is not None and options.set_user_flag
-        locked = frozenset(options.locked_fields) if options is not None else frozenset()
+        locked = _locked_for(options)
+        exclude_wpts = options is not None and options.exclude_waypoints
         found_status = options.found_status if options is not None else "found_only"
         kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
         not_added: set[str] = set()  # new caches the update mode left out
@@ -2773,7 +2791,7 @@ def import_zip(
                     custom_values.report(overall_result)
                     return overall_result
 
-                if extra_wpts:
+                if extra_wpts and not exclude_wpts:   # #1415
                     seen: set = set()
                     unique_wpts: list = []
                     for wp in extra_wpts:
@@ -2792,7 +2810,7 @@ def import_zip(
             custom_values.report(overall_result)
 
             # Step 3: Link all companion files against the now-complete cache table.
-            for companion_path in companions:
+            for companion_path in [] if exclude_wpts else companions:   # #1415
                 try:
                     wpts_tree = _parse_xml(companion_path)
                     companion_data = _parse_extra_waypoints(wpts_tree)

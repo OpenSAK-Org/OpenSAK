@@ -52,6 +52,14 @@ UPDATE_MODES = ("always", "newer", "existing", "add")
 # already in the database keep their found status and date.
 FOUND_STATUS_MODES = ("found_only", "always", "never")
 
+# #1415: GSAK's "Additional waypoints" — "child": the waypoints in the file
+# (inline or in the -wpts.gpx companion) replace the cache's waypoints from
+# earlier files (what an import always did); "exclude": they are not
+# imported, and a cache already in the database keeps the waypoints it has.
+# GSAK's third choice, as normal waypoints (own cache rows), needs cache
+# types OpenSAK doesn't have yet (#684).
+WAYPOINT_MODES = ("child", "exclude")
+
 # #1415: GSAK's "Lock fields" — the fields an import can be told never to
 # change on a cache already in the database. A name can stand for several
 # columns (opensak.importer.LOCKED_FIELD_COLUMNS); "attributes" and
@@ -102,6 +110,8 @@ class GpxImportOptions:
     locked_fields: tuple[str, ...] = ()
     # #1415: how the found status is updated, see FOUND_STATUS_MODES.
     found_status: str = "found_only"
+    # #1415: what happens to the additional waypoints, see WAYPOINT_MODES.
+    additional_waypoints: str = "child"
 
     @property
     def flag_only_matched(self) -> bool:
@@ -129,6 +139,7 @@ class GpxImportOptions:
             "update_mode": self.update_mode,
             "locked_fields": list(self.locked_fields),
             "found_status": self.found_status,
+            "additional_waypoints": self.additional_waypoints,
         }
 
     @classmethod
@@ -151,7 +162,18 @@ class GpxImportOptions:
             update_mode=cls._update_mode(data.get("update_mode")),
             locked_fields=cls._locked_fields(data.get("locked_fields")),
             found_status=cls._found_status(data.get("found_status")),
+            additional_waypoints=cls._waypoint_mode(data.get("additional_waypoints")),
         )
+
+    @property
+    def exclude_waypoints(self) -> bool:
+        """The additional waypoints are not imported."""
+        return self.additional_waypoints == "exclude"
+
+    @staticmethod
+    def _waypoint_mode(value) -> str:
+        """The saved waypoint mode; "child" when missing or unknown."""
+        return value if isinstance(value, str) and value in WAYPOINT_MODES else "child"
 
     @staticmethod
     def _found_status(value) -> str:

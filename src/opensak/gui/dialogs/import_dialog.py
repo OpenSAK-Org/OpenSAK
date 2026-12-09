@@ -7,7 +7,8 @@ when the import starts. Files are imported sequentially in a background
 thread.
 
 The target database, the file and folder list and the import options
-(#1415: update mode, locked fields, found status, user flag, country / state / county
+(#1415: update mode, locked fields, found status, additional waypoints,
+user flag, country / state / county
 lookup; #520: move the files to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
@@ -32,7 +33,8 @@ from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
 from opensak.utils.cancel import CancelFlag
 from opensak.importer.gpx_import_settings import (
-    FOUND_STATUS_MODES, LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, GpxImportOptions, GpxImportProfile, GpxImportSettings,
+    FOUND_STATUS_MODES, LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, WAYPOINT_MODES,
+    GpxImportOptions, GpxImportProfile, GpxImportSettings,
     before_import,
     files_to_trash, folder_import_files, import_file, move_to_trash,
 )
@@ -380,6 +382,21 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         found_row.addStretch()
         box.addLayout(found_row)
 
+        # GSAK's "Additional waypoints".
+        wpt_row = QHBoxLayout()
+        wpt_row.addWidget(QLabel(tr("import_opt_waypoints")))
+        self._wpt_combo = QComboBox()
+        wpt_texts = {
+            "child":   tr("import_wpts_child"),
+            "exclude": tr("import_wpts_exclude"),
+        }
+        for mode in WAYPOINT_MODES:
+            self._wpt_combo.addItem(wpt_texts[mode], userData=mode)
+        self._wpt_combo.setToolTip(tr("import_opt_waypoints_tip"))
+        wpt_row.addWidget(self._wpt_combo)
+        wpt_row.addStretch()
+        box.addLayout(wpt_row)
+
         # GSAK's "Lock fields": fields an import leaves as they are on caches
         # already in the database.
         lock_row = QHBoxLayout()
@@ -499,6 +516,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             update_mode=self._mode_combo.currentData() or "always",
             locked_fields=self._locked_fields,
             found_status=self._found_combo.currentData() or "found_only",
+            additional_waypoints=self._wpt_combo.currentData() or "child",
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -509,6 +527,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
         self._found_combo.setCurrentIndex(
             max(0, self._found_combo.findData(options.found_status)))
+        self._wpt_combo.setCurrentIndex(
+            max(0, self._wpt_combo.findData(options.additional_waypoints)))
         self._locked_fields = tuple(options.locked_fields)
         self._show_locked_fields()
         for name, chk in self._chk_loc.items():

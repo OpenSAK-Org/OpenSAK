@@ -297,7 +297,8 @@ GPX_IMPORT_KEYS = ("database", "quiet",
                    # #1415: the options of the import dialog
                    "set_user_flag", "user_flag_only_matched", "clear_user_flags",
                    "delete_files", "location_fields", "location_only_empty",
-                   "update_mode", "locked_fields", "found_status")
+                   "update_mode", "locked_fields", "found_status",
+                   "additional_waypoints")
 GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags",
                     "delete_files", "location_only_empty")
 GPX_REPORT_MAX_ERRORS = 20
@@ -3353,6 +3354,8 @@ class MacroRuntime:
             **({"update_mode": opts["update_mode"]} if "update_mode" in opts else {}),
             **({"locked_fields": opts["locked_fields"]} if "locked_fields" in opts else {}),
             **({"found_status": opts["found_status"]} if "found_status" in opts else {}),
+            **({"additional_waypoints": opts["additional_waypoints"]}
+               if "additional_waypoints" in opts else {}),
             "location_fields": list(opts.get("location_fields", ())),
         })
         if not import_options.set_user_flag and any(
@@ -3608,6 +3611,11 @@ class MacroRuntime:
             if raw["found_status"] not in FOUND_STATUS_MODES:
                 raise MacroError(f"{func}: found_status must be one of "
                                  f"{', '.join(repr(m) for m in FOUND_STATUS_MODES)}")
+        if "additional_waypoints" in raw:
+            from opensak.importer.gpx_import_settings import WAYPOINT_MODES
+            if raw["additional_waypoints"] not in WAYPOINT_MODES:
+                raise MacroError(f"{func}: additional_waypoints must be one of "
+                                 f"{', '.join(repr(m) for m in WAYPOINT_MODES)}")
         return raw
 
     @staticmethod
@@ -7306,7 +7314,8 @@ API: tuple[ApiFunction, ...] = (
                     "as empty), or always with `location_only_empty = false`; "
                     "a field the lookup finds no value for is never "
                     "cleared. The import options of a saved setting (user "
-                    "flag, update mode, locked fields, found status) apply; "
+                    "flag, update mode, locked fields, found status, "
+                    "additional waypoints) apply; "
                     "the same keys in *options* replace them. "
                     "`locked_fields` names fields an import leaves as they "
                     "are on caches already in the database (new caches get "
@@ -7315,6 +7324,9 @@ API: tuple[ApiFunction, ...] = (
                     "\"always\" also sets caches already in the database "
                     "that the file doesn't mark as found to not found; "
                     "\"never\" keeps their found status. "
+                    "`additional_waypoints = \"exclude\"` doesn't import "
+                    "the files' waypoints (inline or in the -wpts.gpx file); "
+                    "caches keep the waypoints they have. "
                     "`delete_files` moves the files imported without "
                     "errors (with their waypoints file) to the trash when "
                     "the run was not cancelled; it is never taken from a "
@@ -7331,7 +7343,7 @@ API: tuple[ApiFunction, ...] = (
         changed=((6, "added the options `set_user_flag`, `user_flag_only_matched`, "
                      "`clear_user_flags`, `delete_files`, `location_fields` and "
                      "`location_only_empty`, `update_mode`, `locked_fields`, "
-                     "`found_status`, and `flag_only`, "
+                     "`found_status`, `additional_waypoints`, and `flag_only`, "
                      "`not_added`, `not_updated`, `found_cleared`, `user_flags_cleared`, `trashed`, "
                      "`trash_errors` and `locations` in the report"),),
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
@@ -7341,7 +7353,8 @@ API: tuple[ApiFunction, ...] = (
             Param("options", "opensak.GpxImportOptions",
                   "database, quiet, set_user_flag, user_flag_only_matched, "
                   "clear_user_flags, delete_files, location_fields, "
-                  "location_only_empty, update_mode, locked_fields, found_status.",
+                  "location_only_empty, update_mode, locked_fields, found_status, "
+                  "additional_waypoints.",
                   optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),
