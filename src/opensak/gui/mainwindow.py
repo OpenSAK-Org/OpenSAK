@@ -2358,14 +2358,14 @@ class MainWindow(QMainWindow):
     # ── Drag & drop ───────────────────────────────────────────────────────────
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        """Accept drag if it contains GPX or ZIP files, or folders."""
+        """Accept drag if it contains GPX, ZIP or GGZ files, or folders."""
         from pathlib import Path
 
         mime = event.mimeData()
         if mime.hasUrls():
             paths = [u.toLocalFile() for u in mime.urls()]
             if any(
-                p.lower().endswith((".gpx", ".zip", ".loc")) or (p and Path(p).is_dir())
+                p.lower().endswith((".gpx", ".zip", ".ggz", ".loc")) or (p and Path(p).is_dir())
                 for p in paths
             ):
                 event.acceptProposedAction()
@@ -2373,7 +2373,7 @@ class MainWindow(QMainWindow):
         event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        """Open import dialog with dropped GPX/ZIP files or folders pre-loaded."""
+        """Open import dialog with dropped GPX/ZIP/GGZ files or folders pre-loaded."""
         from pathlib import Path
         from opensak.gui.dialogs.import_dialog import ImportDialog
 
@@ -2385,7 +2385,7 @@ class MainWindow(QMainWindow):
         paths = [
             Path(u.toLocalFile())
             for u in event.mimeData().urls()
-            if u.toLocalFile().lower().endswith((".gpx", ".zip", ".loc"))
+            if u.toLocalFile().lower().endswith((".gpx", ".zip", ".ggz", ".loc"))
             or (u.toLocalFile() and Path(u.toLocalFile()).is_dir())
         ]
         if not paths:
