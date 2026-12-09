@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OpenSAK User Guide — v1.23.0</title>
+<title>OpenSAK User Guide — v1.24.0-beta.1</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Source+Serif+4:ital,wght@0,300;0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap');
 
@@ -473,7 +473,7 @@
 <nav>
   <div class="nav-header">
     <span class="nav-logo">OpenSAK</span>
-    <div class="nav-version">User Guide · v1.23.0</div>
+    <div class="nav-version">User Guide · v1.24.0-beta.1</div>
   </div>
 
   <div class="nav-section-heading">Getting Started</div>
@@ -538,7 +538,7 @@
     <div class="hero-eyebrow">Complete User Guide</div>
     <h1>OpenSAK</h1>
     <p class="hero-sub">The open-source geocache management tool for Windows, Linux, and macOS.</p>
-    <div class="hero-meta">Version 1.23.0 &nbsp;·&nbsp; MIT Licence &nbsp;·&nbsp; <a href="https://github.com/OpenSAK-Org/opensak">github.com/OpenSAK-Org/opensak</a></div>
+    <div class="hero-meta">Version 1.24.0-beta.1 &nbsp;·&nbsp; MIT Licence &nbsp;·&nbsp; <a href="https://github.com/OpenSAK-Org/opensak">github.com/OpenSAK-Org/opensak</a></div>
   </div>
 
   <figure class="screenshot" style="margin-top:-0.5rem;">
@@ -891,7 +891,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
         <tr><td>Placed by</td><td>Cache owner name</td></tr>
         <tr><td>Favorite pts</td><td>Community favorite points</td></tr>
         <tr><td>Trackables 🐞</td><td>Number of trackables (travel bugs/geocoins) logged in the cache</td></tr>
-        <tr><td>📍</td><td>Corrected coordinates set indicator</td></tr>
+        <tr><td>📍</td><td>Corrected coordinates set indicator (a blue puzzle piece with the <em>Official Geocaching</em> cache icons, see <a href="#settings">Settings</a>)</td></tr>
         <tr><td>FTF 🥇</td><td>First to Find indicator</td></tr>
         <tr><td>Flag 🚩</td><td>User flag for batch operations</td></tr>
         <tr><td>🔒</td><td>Locked against import overwrites</td></tr>
@@ -909,7 +909,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
       <li><strong>Description</strong> — full HTML cache description as published on geocaching.com</li>
       <li><strong>Hint</strong> — encrypted hint; click the <strong>Decode hint (ROT13)</strong> button to toggle decoding</li>
       <li><strong>Logs</strong> — recent logs from all finders; includes a search box to find specific entries. Links in log text are clickable.</li>
-      <li><strong>Attributes</strong> — all Groundspeak attributes set on the cache (dogs, parking, etc.)</li>
+      <li><strong>Attributes</strong> — all Groundspeak attributes set on the cache (dogs, parking, etc.), named in your language. With the <em>Official Geocaching</em> cache icons each attribute is shown with its geocaching.com icon; a "no" attribute has a red line through it.</li>
       <li><strong>Notes</strong> — your own free-text notes for this cache, separate from the published description and logs. Round-trips with GSAK: a note survives export → GSAK → re-import.</li>
       <li><strong>Trackables</strong> — travel bugs and geocoins logged in the cache, each with a clickable <code>coord.info</code> link.</li>
       <li><strong>Waypoints</strong> — child waypoints belonging to this cache (e.g. parking, stages), with prefix, type, name, coordinates, description and comment for each. Caches with waypoints show their name in <strong>bold</strong> in the cache list, and the waypoints appear as separate markers on the map when the cache is selected.</li>
@@ -1751,6 +1751,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
         <tr><td>Text and icon size</td><td>Small, Medium, or Large — affects the cache list grid (font and row height), the detail panel, and the tab labels</td></tr>
         <tr><td>Show hints decoded by default</td><td>Skip the decode-click and show hints already readable when you open a cache. Off by default (hints start hidden, as before).</td></tr>
         <tr><td>Theme</td><td>Automatic (follow OS), Light, or Dark</td></tr>
+        <tr><td>Cache icons</td><td><em>Official Geocaching</em> (default): geocaching.com's own cache type and attribute icons, used with permission. A found cache is shown on the map and in the detail panel as a large smiley with the cache type icon small in its corner, disabled and archived caches in grey, and corrected coordinates as a blue puzzle piece. <em>OpenSAK classic</em>: OpenSAK's own icons, which you can replace with your own (see <a href="#custom-icon-packs">Custom Icon Packs</a>). Takes effect on OK.</td></tr>
         <tr><td>Language</td><td>Choose UI language (restart required)</td></tr>
       </tbody>
     </table>
@@ -1801,8 +1802,8 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <h4>Uninstall (macOS only)</h4>
     <p>Shown only in the macOS app. <strong>Uninstall OpenSAK</strong> moves OpenSAK to the Trash and lets you choose whether to keep or delete your caches, databases and settings — see <a href="#installation">Uninstalling</a>. If OpenSAK is running straight from the disk image, or you don't have permission to change the folder it's in, you'll be asked to drag it to the Trash in Finder instead.</p>
 
-    <h4>Custom Icon Packs</h4>
-    <p>Want cache-type or found-smiley icons that look different from the bundled set? Click <strong>Open icons folder</strong> to reveal a folder alongside your settings file where you can drop replacement SVG files — no code changes or rebuilding required. File names must match the bundled assets exactly; click <strong>View icon naming guide</strong> for the full list of file names, recommended canvas sizes, and export tips. A missing or invalid custom file automatically falls back to the bundled default — it's never a crash. This folder lives alongside your settings, so it survives future OpenSAK updates.</p>
+    <h4 id="custom-icon-packs">Custom Icon Packs</h4>
+    <p>Want cache-type or found-smiley icons that look different from the bundled set? Your own cache type icons are used with the <em>OpenSAK classic</em> cache icons (Settings → General → Cache icons); the official Geocaching icons can't be replaced. Click <strong>Open icons folder</strong> to reveal a folder alongside your settings file where you can drop replacement SVG files — no code changes or rebuilding required. File names must match the bundled assets exactly; click <strong>View icon naming guide</strong> for the full list of file names, recommended canvas sizes, and export tips. A missing or invalid custom file automatically falls back to the bundled default — it's never a crash. This folder lives alongside your settings, so it survives future OpenSAK updates.</p>
 
     <div class="callout tip"><div class="callout-icon">💡</div><div>Enjoying OpenSAK? Look for the <strong>♥ Support OpenSAK…</strong> entry in the <a href="#help">Help menu</a> — it takes you straight to the project's Open Collective page, which covers costs like code signing so releases keep arriving safely.</div></div>
   </section>
@@ -1982,7 +1983,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
         <tr><td>Questions and ideas on GitHub</td><td><a href="https://github.com/OpenSAK-Org/OpenSAK/discussions">GitHub Discussions</a></td></tr>
         <tr><td>GSAK forum</td><td><a href="https://forum.gsak.net/index.php?showforum=52">OpenSAK section of the GSAK forum</a></td></tr>
         <tr><td>Releases &amp; downloads</td><td><a href="https://github.com/OpenSAK-Org/opensak/releases">github.com/OpenSAK-Org/opensak/releases</a></td></tr>
-        <tr><td>Changelog</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/v1.23.0/CHANGELOG.md">CHANGELOG.md on GitHub</a></td></tr>
+        <tr><td>Changelog</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/v1.24.0-beta.1/CHANGELOG.md">CHANGELOG.md on GitHub</a></td></tr>
         <tr><td>Contributing</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/main/CONTRIBUTING.md">CONTRIBUTING.md on GitHub</a></td></tr>
         <tr><td>Support the project</td><td><a href="https://opencollective.com/opensak">opencollective.com/opensak</a></td></tr>
         <tr><td>Website</td><td><a href="https://opensak.com">opensak.com</a></td></tr>
@@ -1996,7 +1997,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <p>The official Geocaching.com icons are not covered by OpenSAK's MIT licence. OpenSAK is not affiliated with or endorsed by Groundspeak, Inc. DBA Geocaching. Geocaching&reg; is a registered trademark of Groundspeak, Inc.</p>
 
     <p style="margin-top:2rem;color:var(--ink-light);font-size:0.85rem;font-style:italic;">
-      This guide was generated from the OpenSAK source code (v1.23.0). Last updated December 2026.
+      This guide was generated from the OpenSAK source code (v1.24.0-beta.1). Last updated December 2026.
     </p>
   </section>
 

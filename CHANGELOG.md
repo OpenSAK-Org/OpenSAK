@@ -4,6 +4,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.24.0-beta.1] — 2026-12-09
+
+> First beta of the 1.24.0 cycle. Headline: **official Geocaching.com cache
+> type and attribute icons**, used with permission from Geocaching HQ — with
+> a choice between them and OpenSAK's own icons. Texts new in this beta are
+> machine-translated in all languages except Danish and English —
+> corrections from native speakers are very welcome.
+
+### Added
+
+- **Official Geocaching.com icons (#1441)** — OpenSAK can now show
+  geocaching.com's own cache type and attribute icons, used with permission
+  from Geocaching HQ. The icons are shipped unchanged in their own folder
+  with a NOTICE: they belong to Groundspeak and are not covered by
+  OpenSAK's open source licence. The required credit line is in
+  Help → About, on opensak.com, in the README and in the User Guide (#1442).
+- **Cache icons setting: Official Geocaching or OpenSAK classic (#1443)** —
+  Settings → General → Appearance → Cache icons. *Official Geocaching* is
+  the default; *OpenSAK classic* keeps OpenSAK's own icons. Takes effect on
+  OK, no restart. If you already replaced cache type icons with your own
+  (custom icons folder), OpenSAK keeps OpenSAK classic for you, because your
+  own icons are only used with that set. The official icons can't be
+  replaced.
+- **Official cache type icons everywhere (#1444)** — in the cache list, the
+  detail panel, the filter dialog and on the map. With the official icons:
+  - a found cache is shown on the map and in the detail panel as a large
+    round smiley (blue for DNF) with the cache type icon small in its
+    corner, as on geocaching.com, so you can still see the type;
+  - disabled and archived caches are shown in a light grey, in the list,
+    the detail panel and on the map;
+  - corrected coordinates are marked with a blue puzzle piece — in the
+    list, the detail panel, the right-click menu and beside the pin on the
+    map.
+- **Official attribute icons (#1445)** — with the official icons, the
+  detail panel's Attributes tab lists each attribute with its geocaching.com
+  icon, "no" attributes with a red line through it, and the filter dialog's
+  attribute list shows the icon before each name. Power trail has no
+  official icon yet and shows a placeholder.
+
+### Fixed
+
+- **Attributes tab in your language (#1445)** — the detail panel's
+  Attributes tab named attributes in English, whatever the UI language. It
+  now uses the translated names, as the filter dialog already did.
+
+---
+
 ## [1.23.0] — 2026-12-07
 
 > First stable release of the 1.23.0 cycle. Replaces the `1.23.0-beta.1`
