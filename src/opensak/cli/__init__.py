@@ -12,6 +12,7 @@ OS's own tools (Task Scheduler, cron, systemd timers, launchd):
                         [--location-fields country,state,county|none]
                         [--location-always]
                         [--update-mode always|newer|existing|add]
+                        [--lock-fields name,coordinates,...|none]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -186,6 +187,11 @@ def build_parser() -> argparse.ArgumentParser:
                           "default), newer (existing ones only when the file is newer "
                           "than their last import), existing (update, add none), add "
                           "(add new ones, update none)")
+    from opensak.importer.gpx_import_settings import LOCKABLE_FIELDS
+    gpx.add_argument("--lock-fields", metavar="LIST", default="none",
+                     help="fields to leave as they are on caches already in the "
+                          "database, comma-separated, or none (default): "
+                          + ", ".join(LOCKABLE_FIELDS))
     gpx.add_argument("--location-always", action="store_true",
                      help="replace the chosen fields with the looked-up values "
                           "(default: only fill fields that are empty, nil or none)")
@@ -285,6 +291,18 @@ def _parse_macro_args(pairs: list[str]) -> Optional[dict[str, str]]:
     return result
 
 
+def _parse_lock_fields(text: str) -> Optional[tuple[str, ...]]:
+    """#1415: "county,name" → ("name", "county") in the fixed order;
+    "none" → (); None for an unknown name."""
+    from opensak.importer.gpx_import_settings import LOCKABLE_FIELDS
+    names = {n.strip().lower() for n in text.split(",") if n.strip()}
+    if names == {"none"}:
+        return ()
+    if not names or not names <= set(LOCKABLE_FIELDS):
+        return None
+    return tuple(f for f in LOCKABLE_FIELDS if f in names)
+
+
 def _parse_location_fields(text: str) -> Optional[tuple[str, ...]]:
     """#1415: "country,state" → ("country", "state") in the fixed order;
     "none" → (); None for an unknown name."""
@@ -313,6 +331,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             parser.error("--location-fields expects country, state, county "
                          "(comma-separated) or none")
         args.location_fields = fields
+        locked = _parse_lock_fields(args.lock_fields)
+        if locked is None:
+            from opensak.importer.gpx_import_settings import LOCKABLE_FIELDS
+            parser.error("--lock-fields expects none or a comma-separated list of "
+                         + ", ".join(LOCKABLE_FIELDS))
+        args.lock_fields = locked
     if args.command == "run":
         macro_args = _parse_macro_args(args.macro_args)
         if macro_args is None:

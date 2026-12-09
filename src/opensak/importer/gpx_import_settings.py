@@ -45,6 +45,18 @@ LOCATION_FIELDS = ("country", "state", "county")
 # existing caches, add none; "add": add new caches, update none.
 UPDATE_MODES = ("always", "newer", "existing", "add")
 
+# #1415: GSAK's "Lock fields" — the fields an import can be told never to
+# change on a cache already in the database. A name can stand for several
+# columns (opensak.importer.LOCKED_FIELD_COLUMNS); "attributes" and
+# "trackables" are the cache's lists, which are then neither deleted nor
+# rebuilt.
+LOCKABLE_FIELDS = (
+    "name", "cache_type", "container", "coordinates", "difficulty", "terrain",
+    "placed_by", "owner", "hidden_date", "status",
+    "country", "state", "county",
+    "descriptions", "hint", "attributes", "trackables",
+)
+
 
 @dataclass
 class GpxImportOptions:
@@ -76,6 +88,11 @@ class GpxImportOptions:
     location_only_empty: bool = True
     # #1415: which caches the import adds or updates, see UPDATE_MODES.
     update_mode: str = "always"
+    # #1415, GSAK's "Lock fields": the LOCKABLE_FIELDS an import leaves as
+    # they are on caches already in the database (new caches get them all
+    # from the file). A locked country / state / county is not looked up
+    # for them either.
+    locked_fields: tuple[str, ...] = ()
 
     @property
     def flag_only_matched(self) -> bool:
@@ -101,6 +118,7 @@ class GpxImportOptions:
             "location_fields": list(self.location_fields),
             "location_only_empty": self.location_only_empty,
             "update_mode": self.update_mode,
+            "locked_fields": list(self.locked_fields),
         }
 
     @classmethod
@@ -121,7 +139,21 @@ class GpxImportOptions:
             location_fields=cls._location_fields(data.get("location_fields")),
             location_only_empty=_flag("location_only_empty"),
             update_mode=cls._update_mode(data.get("update_mode")),
+            locked_fields=cls._locked_fields(data.get("locked_fields")),
         )
+
+    @staticmethod
+    def _locked_fields(value) -> tuple[str, ...]:
+        """The saved locked fields in their fixed order, unknown names left
+        out; none when the key is missing or not a list."""
+        if not isinstance(value, list):
+            return ()
+        return tuple(f for f in LOCKABLE_FIELDS if f in value)
+
+    def locked_location_fields(self) -> frozenset[str]:
+        """The locked fields the location lookup must leave alone on caches
+        that were already in the database."""
+        return frozenset(self.locked_fields) & frozenset(LOCATION_FIELDS)
 
     @staticmethod
     def _update_mode(value) -> str:

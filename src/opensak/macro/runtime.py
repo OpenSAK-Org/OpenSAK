@@ -297,7 +297,7 @@ GPX_IMPORT_KEYS = ("database", "quiet",
                    # #1415: the options of the import dialog
                    "set_user_flag", "user_flag_only_matched", "clear_user_flags",
                    "delete_files", "location_fields", "location_only_empty",
-                   "update_mode")
+                   "update_mode", "locked_fields")
 GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags",
                     "delete_files", "location_only_empty")
 GPX_REPORT_MAX_ERRORS = 20
@@ -3351,6 +3351,7 @@ class MacroRuntime:
             **setting_options,
             **{k: opts[k] for k in GPX_IMPORT_FLAGS if k in opts},
             **({"update_mode": opts["update_mode"]} if "update_mode" in opts else {}),
+            **({"locked_fields": opts["locked_fields"]} if "locked_fields" in opts else {}),
             "location_fields": list(opts.get("location_fields", ())),
         })
         if not import_options.set_user_flag and any(
@@ -3431,16 +3432,20 @@ class MacroRuntime:
         # the options table asks (location_fields) and the run went through.
         locations: Optional[dict[str, Any]] = None
         codes: set[str] = set()
+        new_codes: set[str] = set()
         for _f, r_ in done:
             if r_ is not None:
                 codes |= r_.gc_codes
+                new_codes |= r_.new_codes
         if import_options.location_fields and codes and not cancelled \
                 and flags.reverse_geocoding:
             from opensak.geo.reverse_geocode import reverse_geocode, rows_for_codes
             try:
                 geo_rows = rows_for_codes(codes, db.path,
                                           fields=import_options.location_fields,
-                                          only_empty=import_options.location_only_empty)
+                                          only_empty=import_options.location_only_empty,
+                                          locked=import_options.locked_location_fields(),
+                                          new_codes=new_codes)
                 geo = reverse_geocode(geo_rows, db.path,
                                       fields=import_options.location_fields,
                                       only_empty=import_options.location_only_empty,
@@ -3583,6 +3588,16 @@ class MacroRuntime:
             if raw["update_mode"] not in UPDATE_MODES:
                 raise MacroError(f"{func}: update_mode must be one of "
                                  f"{', '.join(repr(m) for m in UPDATE_MODES)}")
+        if "locked_fields" in raw:
+            from opensak.importer.gpx_import_settings import LOCKABLE_FIELDS
+            value = raw["locked_fields"]
+            if value == {}:
+                value = []
+            if not isinstance(value, list) or not set(value) <= set(LOCKABLE_FIELDS):
+                raise MacroError(f"{func}: locked_fields must be a list of "
+                                 f"{', '.join(repr(f) for f in LOCKABLE_FIELDS)}, "
+                                 'e.g. { "county", "name" }')
+            raw["locked_fields"] = [f for f in LOCKABLE_FIELDS if f in value]
         return raw
 
     @staticmethod
@@ -7281,8 +7296,12 @@ API: tuple[ApiFunction, ...] = (
                     "as empty), or always with `location_only_empty = false`; "
                     "a field the lookup finds no value for is never "
                     "cleared. The import options of a saved setting (user "
-                    "flag, update mode) apply; "
+                    "flag, update mode, locked fields) apply; "
                     "the same keys in *options* replace them. "
+                    "`locked_fields` names fields an import leaves as they "
+                    "are on caches already in the database (new caches get "
+                    "them all); a locked country / state / county is not "
+                    "looked up for them either. "
                     "`delete_files` moves the files imported without "
                     "errors (with their waypoints file) to the trash when "
                     "the run was not cancelled; it is never taken from a "
@@ -7298,7 +7317,7 @@ API: tuple[ApiFunction, ...] = (
         since=3,
         changed=((6, "added the options `set_user_flag`, `user_flag_only_matched`, "
                      "`clear_user_flags`, `delete_files`, `location_fields` and "
-                     "`location_only_empty`, `update_mode`, and `flag_only`, "
+                     "`location_only_empty`, `update_mode`, `locked_fields`, and `flag_only`, "
                      "`not_added`, `not_updated`, `user_flags_cleared`, `trashed`, "
                      "`trash_errors` and `locations` in the report"),),
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
@@ -7308,7 +7327,7 @@ API: tuple[ApiFunction, ...] = (
             Param("options", "opensak.GpxImportOptions",
                   "database, quiet, set_user_flag, user_flag_only_matched, "
                   "clear_user_flags, delete_files, location_fields, "
-                  "location_only_empty, update_mode.", optional=True),
+                  "location_only_empty, update_mode, locked_fields.", optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),
         write=True,

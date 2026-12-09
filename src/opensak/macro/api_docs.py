@@ -1602,6 +1602,7 @@ def render_lua_stub() -> str:
         "---@field clear_user_flags? boolean With `set_user_flag`: clear the user flag of every cache in the database before the import (default: the setting's, else false).",
         "---@field delete_files? boolean Move the files imported without errors to the trash when the run was not cancelled; needs write permission. Never taken from a setting (default false).",
         '---@field location_fields? ("country"|"state"|"county")[] Look these up from the coordinates of the imported caches afterwards. Never taken from a setting (default: no lookup).',
+        '---@field locked_fields? ("name"|"cache_type"|"container"|"coordinates"|"difficulty"|"terrain"|"placed_by"|"owner"|"hidden_date"|"status"|"country"|"state"|"county"|"descriptions"|"hint"|"attributes"|"trackables")[] Fields left as they are on caches already in the database; a locked country / state / county is not looked up for them either (default: from the setting, else none).',
         '---@field update_mode? "always"|"newer"|"existing"|"add" Which caches to add or update: new and existing ones; existing ones only when the file is newer than their last import; only existing ones; only new ones (default: from the setting, else "always").',
         "---@field location_only_empty? boolean With `location_fields`: only fill empty fields (\"nil\" / \"none\" count as empty); false replaces them (default true).",
         "",

@@ -85,6 +85,7 @@ def _import_gpx(args: argparse.Namespace, files: list[Path], db, out: TextIO,
         location_fields=args.location_fields,
         location_only_empty=not args.location_always,
         update_mode=args.update_mode,
+        locked_fields=args.lock_fields,
     )
     progress = _Progress(err, not (args.quiet or args.json))
     report = run_gpx_import(files, db.path, options=options, progress_cb=progress)

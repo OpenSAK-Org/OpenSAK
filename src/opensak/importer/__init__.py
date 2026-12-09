@@ -1319,15 +1319,45 @@ def _log_content_key(
     return (log_date, (log_type or "").strip(), (finder or "").strip(), normalize_note(text))
 
 
+# #1415, "Lock fields": the Cache columns of each name in
+# gpx_import_settings.LOCKABLE_FIELDS that _upsert_cache() writes from the
+# file. "attributes" and "trackables" are handled on their own.
+LOCKED_FIELD_COLUMNS: dict[str, tuple[str, ...]] = {
+    "name":         ("name",),
+    "cache_type":   ("cache_type",),
+    "container":    ("container",),
+    "coordinates":  ("latitude", "longitude"),
+    "difficulty":   ("difficulty",),
+    "terrain":      ("terrain",),
+    "placed_by":    ("placed_by",),
+    "owner":        ("owner_name", "owner_id"),
+    "hidden_date":  ("hidden_date",),
+    "status":       ("available", "archived"),
+    "country":      ("country",),
+    "state":        ("state",),
+    "county":       ("county",),
+    "descriptions": ("short_description", "short_desc_html",
+                     "long_description", "long_desc_html"),
+    "hint":         ("encoded_hints",),
+    "attributes":   (),
+    "trackables":   (),
+}
+
+
 def _upsert_cache(
     session: Session,
     data: dict,
     source_file: str,
     existing_ids: dict[str, int] | None = None,
+    locked: frozenset[str] = frozenset(),
 ) -> tuple[Cache, bool]:
     """
     Insert or update a Cache row from parsed GPX data.
     Returns (cache_object, created: bool).
+
+    *locked* (#1415, "Lock fields"): names of LOCKED_FIELD_COLUMNS that are
+    left as they are when the cache is already in the database. A new cache
+    gets every field from the file.
 
     *existing_ids* is an optional ``{gc_code: cache.id}`` map preloaded once per
     import (see :func:`_load_existing_gc_map`). When supplied, a brand-new cache
@@ -1344,6 +1374,9 @@ def _upsert_cache(
     else:
         existing = session.query(Cache).filter_by(gc_code=gc_code).first()
     created = existing is None
+    if created:
+        locked = frozenset()
+    locked_columns = {c for name in locked for c in LOCKED_FIELD_COLUMNS.get(name, ())}
 
     if existing is None:
         cache = Cache(gc_code=gc_code)
@@ -1366,8 +1399,13 @@ def _upsert_cache(
         # Logs are now merged further down: matching log_id's are updated in
         # place, new ones are added, and anything already in the database
         # that isn't in this file is left untouched.
-        session.query(Attribute).filter_by(cache_id=cache.id).delete(synchronize_session=False)
-        session.query(Trackable).filter_by(cache_id=cache.id).delete(synchronize_session=False)
+        # #1415: locked attributes / trackables are kept as they are.
+        if "attributes" not in locked:
+            session.query(Attribute).filter_by(cache_id=cache.id).delete(
+                synchronize_session=False)
+        if "trackables" not in locked:
+            session.query(Trackable).filter_by(cache_id=cache.id).delete(
+                synchronize_session=False)
         # #1388: only the waypoints that came from a file; user waypoints stay
         # and still count.
         session.query(Waypoint).filter_by(
@@ -1394,7 +1432,8 @@ def _upsert_cache(
             "long_description",  "long_desc_html",
             "encoded_hints",
         ):
-            setattr(cache, field, data.get(field))
+            if field not in locked_columns:   # #1415, "Lock fields"
+                setattr(cache, field, data.get(field))
 
     # Issue #695: the real Geocaching.com numeric cache ID (used e.g. in
     # GPX/GGZ export). Historically parsed from the GPX but never stored,
@@ -1420,7 +1459,7 @@ def _upsert_cache(
     cache.source_file = source_file
 
     # Attributes
-    for a in data.get("attributes", []):
+    for a in [] if "attributes" in locked else data.get("attributes", []):
         session.add(Attribute(
             cache=cache,
             attribute_id=a["attribute_id"],
@@ -1619,16 +1658,17 @@ def _upsert_cache(
     # activity, not listing content, same as source_file above) ───────────
     cache.last_gpx_update = datetime.now(timezone.utc)
 
-    # Trackables
-    for tb in data.get("trackables", []):
-        session.add(Trackable(cache=cache, ref=tb["ref"], name=tb["name"],
-                              tracking_code=tb.get("tracking_code")))
+    # Trackables (#1415: locked ones are kept, with their count)
+    if "trackables" not in locked:
+        for tb in data.get("trackables", []):
+            session.add(Trackable(cache=cache, ref=tb["ref"], name=tb["name"],
+                                  tracking_code=tb.get("tracking_code")))
 
-    # ── Issue #489/#491: Cache trackable count for fast UI display ──────────
-    # Mirrors log_count above: old trackables were deleted at the start of
-    # this function (re-import), so the length of the list we just added
-    # from the GPX equals the new total trackable count for this cache.
-    cache.trackable_count = len(data.get("trackables", []))
+        # ── Issue #489/#491: Cache trackable count for fast UI display ──────
+        # Mirrors log_count above: old trackables were deleted at the start
+        # of this function (re-import), so the length of the list we just
+        # added from the GPX equals the new total trackable count.
+        cache.trackable_count = len(data.get("trackables", []))
 
     # ── Found by me (sym=Geocache Found) + found_date fra brugerens log ────────
     # Vi sætter kun found=True hvis GPX'en eksplicit markerer cachen som fundet
@@ -1887,8 +1927,10 @@ def _upsert_cache(
     gsak_orig_lat = data.get("gsak_original_lat")
     gsak_orig_lon = data.get("gsak_original_lon")
     if gsak_clat is not None and gsak_clon is not None:
-        # Format B: restore original coordinates on the Cache row
-        if gsak_orig_lat is not None and gsak_orig_lon is not None:
+        # Format B: restore original coordinates on the Cache row (#1415:
+        # not when the coordinates are locked)
+        if (gsak_orig_lat is not None and gsak_orig_lon is not None
+                and "latitude" not in locked_columns):
             cache.latitude  = gsak_orig_lat
             cache.longitude = gsak_orig_lon
         if cache.user_note is None:
@@ -2071,9 +2113,12 @@ def _flush_cache_batch(
     existing_ids: dict[str, int],
     result: "ImportResult",
     set_user_flag: bool = False,
+    locked: frozenset[str] = frozenset(),
 ) -> None:
     """Persist a batch of parsed cache dicts, updating *result* counts in place.
     *set_user_flag* (#1415): set the user flag of every cache saved.
+    *locked* (#1415): fields kept on caches already in the database, see
+    _upsert_cache().
 
     Fast path: the whole batch runs under a single ``SAVEPOINT``. A per-cache
     ``begin_nested()`` is the single most expensive part of a large import (the
@@ -2095,7 +2140,7 @@ def _flush_cache_batch(
         # mid-batch failure leaves both untouched before the replay.
         pending: list[tuple[Cache, bool]] = []
         for data in batch:
-            cache, created = _upsert_cache(session, data, source, existing_ids)
+            cache, created = _upsert_cache(session, data, source, existing_ids, locked)
             if set_user_flag:
                 cache.user_flag = True
             pending.append((cache, created))
@@ -2103,12 +2148,13 @@ def _flush_cache_batch(
     except Exception:
         sp.rollback()
         _flush_cache_batch_isolated(session, batch, source, existing_ids, result,
-                                    set_user_flag)
+                                    set_user_flag, locked)
         return
 
     for cache, created in pending:
         result.gc_codes.add(cache.gc_code)
         if created:
+            result.new_codes.add(cache.gc_code)
             result.created += 1
             existing_ids[cache.gc_code] = cache.id
         else:
@@ -2122,17 +2168,19 @@ def _flush_cache_batch_isolated(
     existing_ids: dict[str, int],
     result: "ImportResult",
     set_user_flag: bool = False,
+    locked: frozenset[str] = frozenset(),
 ) -> None:
     """Replay a batch one cache at a time so a single bad cache only skips itself."""
     for data in batch:
         cell = session.begin_nested()
         try:
-            cache, created = _upsert_cache(session, data, source, existing_ids)
+            cache, created = _upsert_cache(session, data, source, existing_ids, locked)
             if set_user_flag:
                 cache.user_flag = True
             cell.commit()
             result.gc_codes.add(cache.gc_code)
             if created:
+                result.new_codes.add(cache.gc_code)
                 result.created += 1
                 existing_ids[cache.gc_code] = cache.id
             else:
@@ -2255,6 +2303,9 @@ class ImportResult:
         # #1415: the caches the import saved (new and updated), for the
         # steps after it (country / state / county lookup).
         self.gc_codes: set[str] = set()
+        # #1415: those of gc_codes the import added (were not in the
+        # database), for the lookup of locked location fields.
+        self.new_codes: set[str] = set()
         # #1415, update mode: caches already in the database it left alone,
         # and new caches it didn't add (not in `skipped`, which counts
         # caches that could not be imported).
@@ -2456,6 +2507,7 @@ def import_gpx(
     source = gpx_path.name
     db_session = make_session(_bind_of(session))
     set_flag = options is not None and options.set_user_flag
+    locked = frozenset(options.locked_fields) if options is not None else frozenset()
     kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
     not_added: set[str] = set()  # new caches the update mode left out
     file_time = (_gpx_file_time(gpx_path)
@@ -2517,7 +2569,7 @@ def import_gpx(
                     batch = _apply_update_mode(db_session, batch, existing_ids, options,
                                                result, kept_ids, not_added, file_time)
                     _flush_cache_batch(db_session, batch, source, existing_ids, result,
-                                       set_flag)
+                                       set_flag, locked)
                     custom_values.collect(batch)
                     batch.clear()
                     db_session.commit()
@@ -2537,7 +2589,8 @@ def import_gpx(
                                    options, result, kept_ids)
         batch = _apply_update_mode(db_session, batch, existing_ids, options,
                                    result, kept_ids, not_added, file_time)
-        _flush_cache_batch(db_session, batch, source, existing_ids, result, set_flag)
+        _flush_cache_batch(db_session, batch, source, existing_ids, result, set_flag,
+                           locked)
         custom_values.collect(batch)
         batch.clear()
         db_session.commit()
@@ -2656,6 +2709,7 @@ def import_zip(
         existing_ids = _load_existing_gc_map(db_session)
         custom_values = _CustomValueImport(db_session)
         set_flag = options is not None and options.set_user_flag
+        locked = frozenset(options.locked_fields) if options is not None else frozenset()
         kept_ids: set[int] = set()   # caches left alone (only flagged, update mode)
         not_added: set[str] = set()  # new caches the update mode left out
         newer = options is not None and options.update_mode == "newer"
@@ -2673,7 +2727,7 @@ def import_zip(
                                                overall_result, kept_ids, not_added, file_time)
                     _flush_cache_batch(
                         db_session, chunk, source,
-                        existing_ids, overall_result, set_flag,
+                        existing_ids, overall_result, set_flag, locked,
                     )
                     custom_values.collect(chunk)
                     db_session.commit()

@@ -7,8 +7,8 @@ when the import starts. Files are imported sequentially in a background
 thread.
 
 The target database, the file and folder list and the import options
-(#1415: update mode, user flag, country / state / county lookup; #520:
-move the files to the trash) can be saved under a name and loaded again (see
+(#1415: update mode, locked fields, user flag, country / state / county
+lookup; #520: move the files to the trash) can be saved under a name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
 """
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton, QFileDialog, QProgressBar,
     QTextEdit, QListWidget, QListWidgetItem,
     QAbstractItemView, QComboBox, QCheckBox, QGroupBox, QRadioButton,
-    QButtonGroup, QWidget,
+    QButtonGroup, QWidget, QDialog, QDialogButtonBox, QGridLayout,
 )
 
 from opensak.gui.settings import get_settings
@@ -32,13 +32,66 @@ from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
 from opensak.utils.cancel import CancelFlag
 from opensak.importer.gpx_import_settings import (
-    LOCATION_FIELDS, UPDATE_MODES, GpxImportOptions, GpxImportProfile, GpxImportSettings,
+    LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, GpxImportOptions, GpxImportProfile, GpxImportSettings,
     before_import,
     files_to_trash, folder_import_files, import_file, move_to_trash,
 )
 
 if TYPE_CHECKING:
     from opensak.gui.dialogs.update_location_dialog import ReverseGeocodeWorker
+
+def locked_field_label(name: str) -> str:
+    """The text of a field of GpxImportOptions.locked_fields (#1415)."""
+    keys = {
+        "name": "col_name", "cache_type": "import_lock_cache_type",
+        "container": "col_container", "coordinates": "detail_coords",
+        "difficulty": "import_lock_difficulty", "terrain": "import_lock_terrain",
+        "placed_by": "col_placed_by", "owner": "import_lock_owner",
+        "hidden_date": "col_hidden_date", "status": "import_lock_status",
+        "country": "col_country", "state": "col_state", "county": "col_county",
+        "descriptions": "import_lock_descriptions", "hint": "col_hints",
+        "attributes": "filter_tab_attributes", "trackables": "col_trackables",
+    }
+    return tr(keys[name])
+
+
+class LockedFieldsDialog(QDialog):
+    """#1415, GSAK's "Lock fields": choose the fields an import leaves as
+    they are on caches already in the database."""
+
+    COLUMNS = 3
+
+    def __init__(self, locked: tuple[str, ...], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("import_lock_dialog_title"))
+        layout = QVBoxLayout(self)
+        hint = QLabel(tr("import_lock_dialog_hint"))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        grid = QGridLayout()
+        self._checks: dict[str, QCheckBox] = {}
+        for i, name in enumerate(LOCKABLE_FIELDS):
+            chk = QCheckBox(locked_field_label(name))
+            chk.setChecked(name in locked)
+            self._checks[name] = chk
+            grid.addWidget(chk, i // self.COLUMNS, i % self.COLUMNS)
+        layout.addLayout(grid)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        clear_btn = buttons.addButton(tr("import_lock_clear"),
+                                      QDialogButtonBox.ButtonRole.ResetRole)
+        clear_btn.clicked.connect(self._clear)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _clear(self) -> None:
+        for chk in self._checks.values():
+            chk.setChecked(False)
+
+    def locked_fields(self) -> tuple[str, ...]:
+        return tuple(n for n in LOCKABLE_FIELDS if self._checks[n].isChecked())
+
 
 class ImportWorker(QThread):
     """Imports a list of files sequentially in a background thread."""
@@ -181,6 +234,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         # #1415: the caches the running import saved, and its options —
         # the location lookup afterwards works on these.
         self._imported_codes: set[str] = set()
+        self._new_codes: set[str] = set()   # those of them the import added
+        self._locked_fields: tuple[str, ...] = ()
         self._run_options = GpxImportOptions()
         self._db_combo: QComboBox | None = None
         self._setup_ui()
@@ -309,6 +364,23 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         mode_row.addStretch()
         box.addLayout(mode_row)
 
+        # GSAK's "Lock fields": fields an import leaves as they are on caches
+        # already in the database.
+        lock_row = QHBoxLayout()
+        lock_label = QLabel(tr("import_opt_lock_fields"))
+        lock_label.setToolTip(tr("import_opt_lock_fields_tip"))
+        lock_row.addWidget(lock_label)
+        self._lock_summary = QLabel()
+        self._lock_summary.setWordWrap(True)
+        self._lock_summary.setToolTip(tr("import_opt_lock_fields_tip"))
+        lock_row.addWidget(self._lock_summary, 1)
+        self._lock_btn = QPushButton(tr("import_lock_choose"))
+        self._lock_btn.setToolTip(tr("import_opt_lock_fields_tip"))
+        self._lock_btn.clicked.connect(self._choose_locked_fields)
+        lock_row.addWidget(self._lock_btn)
+        box.addLayout(lock_row)
+        self._show_locked_fields()
+
         self._chk_set_user_flag = QCheckBox(tr("import_opt_set_user_flag"))
         self._chk_set_user_flag.setToolTip(tr("import_opt_set_user_flag_tip"))
         box.addWidget(self._chk_set_user_flag)
@@ -378,6 +450,18 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._update_option_states()
         return group
 
+    def _show_locked_fields(self) -> None:
+        """The locked fields as text next to the "Choose…" button."""
+        self._lock_summary.setText(
+            ", ".join(locked_field_label(f) for f in self._locked_fields)
+            or tr("import_lock_none"))
+
+    def _choose_locked_fields(self) -> None:
+        dlg = LockedFieldsDialog(self._locked_fields, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._locked_fields = dlg.locked_fields()
+            self._show_locked_fields()
+
     def _update_option_states(self) -> None:
         on = self._chk_set_user_flag.isChecked()
         self._chk_flag_only_matched.setEnabled(on)
@@ -397,6 +481,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             location_fields=tuple(n for n in LOCATION_FIELDS if self._chk_loc[n].isChecked()),
             location_only_empty=not self._rb_loc_always.isChecked(),
             update_mode=self._mode_combo.currentData() or "always",
+            locked_fields=self._locked_fields,
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -405,6 +490,8 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_clear_user_flags.setChecked(options.clear_user_flags)
         self._chk_delete_files.setChecked(options.delete_files)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
+        self._locked_fields = tuple(options.locked_fields)
+        self._show_locked_fields()
         for name, chk in self._chk_loc.items():
             chk.setChecked(name in options.location_fields)
         (self._rb_loc_empty if options.location_only_empty
@@ -598,6 +685,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._any_success = False
         self._failed_rows = set()
         self._imported_codes = set()
+        self._new_codes = set()
         self._run_options = self._collect_options()
         self._log.clear()
 
@@ -703,6 +791,7 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         if result.created > 0 or result.updated > 0 or result.flag_only > 0:
             self._any_success = True
         self._imported_codes |= result.gc_codes
+        self._new_codes |= result.new_codes
 
     def _on_flags_cleared(self, count: int) -> None:
         self._append_log(tr("import_user_flags_cleared", count=count))
@@ -778,7 +867,9 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         options = self._run_options
         rows = rows_for_codes(self._imported_codes, self._target_db_path,
                               fields=options.location_fields,
-                              only_empty=options.location_only_empty)
+                              only_empty=options.location_only_empty,
+                              locked=options.locked_location_fields(),
+                              new_codes=self._new_codes)
 
         if not rows:
             self._finish_geocoding()

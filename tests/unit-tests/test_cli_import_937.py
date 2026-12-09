@@ -378,7 +378,7 @@ def test_after_import_geocodes_and_recalculates_the_target(tmp_path, nightly, mo
     # #1415: only the imported caches, with the fields of the options
     # (default: all three, only empty ones).
     monkeypatch.setattr(geo, "rows_for_codes",
-                        lambda codes, db_path, fields, only_empty: calls.append(
+                        lambda codes, db_path, fields, only_empty, **kw: calls.append(
                             ("rows", db_path, sorted(codes), fields, only_empty)) or ["row"])
     monkeypatch.setattr(geo, "reverse_geocode",
                         lambda rows, db_path, fields, only_empty: calls.append(

@@ -280,11 +280,15 @@ def after_import(report: GpxImportReport, geocode: Optional[bool] = None,
         from opensak.geo.reverse_geocode import reverse_geocode, rows_for_codes
         try:
             codes: set[str] = set()
+            new_codes: set[str] = set()
             for f in report.files:
                 if f.result is not None:
                     codes |= f.result.gc_codes
+                    new_codes |= f.result.new_codes
             rows = rows_for_codes(codes, report.database, fields=options.location_fields,
-                                  only_empty=options.location_only_empty)
+                                  only_empty=options.location_only_empty,
+                                  locked=options.locked_location_fields(),
+                                  new_codes=new_codes)
             if rows:
                 report.locations = reverse_geocode(
                     rows, report.database, fields=options.location_fields,

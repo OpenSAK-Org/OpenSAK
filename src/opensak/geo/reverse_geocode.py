@@ -40,13 +40,17 @@ def is_empty_location(value: Optional[str]) -> bool:
 class CacheRow:
     """One cache to resolve: the coordinates used and which ones they are."""
 
-    __slots__ = ("gc_code", "lat", "lon", "basis")
+    __slots__ = ("gc_code", "lat", "lon", "basis", "keep")
 
-    def __init__(self, gc_code: str, lat: float, lon: float, basis: str = "posted") -> None:
+    def __init__(self, gc_code: str, lat: float, lon: float, basis: str = "posted",
+                 keep: frozenset[str] = frozenset()) -> None:
         self.gc_code = gc_code
         self.lat = lat
         self.lon = lon
         self.basis = basis
+        # #1415: location fields reverse_geocode(fields=...) must not write
+        # for this cache (locked by the import).
+        self.keep = keep
 
 
 @dataclass
@@ -64,11 +68,17 @@ def rows_for_codes(
     *,
     fields: Iterable[str] = LOCATION_FIELDS,
     only_empty: bool = True,
+    locked: Iterable[str] = (),
+    new_codes: Iterable[str] = (),
 ) -> list[CacheRow]:
     """#1415: the caches *codes* of *db_path* (default: the active
     database) to look up after an import: with *only_empty* those with at
     least one of *fields* empty (see is_empty_location), otherwise all of
     them. Corrected coordinates are used where a cache has them.
+
+    *locked* (#1415, "Lock fields"): fields that are not looked up for the
+    caches that were in the database before the import, i.e. those not in
+    *new_codes*; a cache with nothing left to look up is left out.
 
     Replaces rows_missing_location(), which took every cache of the
     database that missed any of the three fields."""
@@ -78,6 +88,8 @@ def rows_for_codes(
     from opensak.db.models import Cache
 
     wanted = [f for f in LOCATION_FIELDS if f in set(fields)]
+    keep_old = frozenset(locked) & frozenset(wanted)
+    new = set(new_codes)
     codes = list(dict.fromkeys(codes))
     rows: list[CacheRow] = []
     if not wanted or not codes:
@@ -87,8 +99,12 @@ def rows_for_codes(
             query = session.query(Cache).options(joinedload(Cache.user_note)).filter(
                 Cache.gc_code.in_(codes[i:i + 500]))
             for cache in query.all():
+                keep = frozenset() if cache.gc_code in new else keep_old
+                todo = [f for f in wanted if f not in keep]
+                if not todo:
+                    continue
                 if only_empty and not any(
-                        is_empty_location(getattr(cache, f)) for f in wanted):
+                        is_empty_location(getattr(cache, f)) for f in todo):
                     continue
                 lat, lon = cache.latitude, cache.longitude
                 basis = "posted"
@@ -99,7 +115,8 @@ def rows_for_codes(
                         lat, lon = clat, clon
                         basis = "corrected"
                 if lat is not None and lon is not None:
-                    rows.append(CacheRow(gc_code=cache.gc_code, lat=lat, lon=lon, basis=basis))
+                    rows.append(CacheRow(gc_code=cache.gc_code, lat=lat, lon=lon,
+                                         basis=basis, keep=keep))
     return rows
 
 
@@ -118,7 +135,7 @@ def reverse_geocode(
     *fields* (#1415, after an import): only these of country / state /
     county are written, each on its own — with *only_empty* only where it
     is empty (is_empty_location) — and a lookup without a value never
-    clears one. A cache counts as updated when a field changed, otherwise
+    clears one. A row's ``keep`` fields (#1415) are never written. A cache counts as updated when a field changed, otherwise
     as skipped. None (Update locations dialog): all three are written as
     resolved, as before.
 
@@ -273,6 +290,8 @@ def reverse_geocode(
                     else:
                         changed = False
                         for name in chosen:
+                            if name in row.keep:
+                                continue
                             new, old = getattr(loc, name), getattr(cache, name)
                             if not new or new == old:
                                 continue

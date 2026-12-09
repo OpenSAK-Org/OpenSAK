@@ -407,7 +407,7 @@ def test_dialog_looks_up_the_imported_caches_with_the_chosen_fields(dlg, monkeyp
     from unittest.mock import MagicMock
     seen: dict = {}
     monkeypatch.setattr(geo, "rows_for_codes",
-                        lambda codes, db_path, fields, only_empty: seen.update(
+                        lambda codes, db_path, fields, only_empty, **kw: seen.update(
                             codes=set(codes), fields=fields, only_empty=only_empty) or ["row"])
 
     class FakeGeo:
