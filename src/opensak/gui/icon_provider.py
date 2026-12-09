@@ -40,6 +40,10 @@ _CACHE_FOUND_DIR = _ASSETS_DIR / "cache_found"
 _OFFICIAL_CACHE_TYPES_DIR = (
     Path(__file__).parent.parent / "assets" / "geocaching" / "cache_types"
 )
+# Issue #1445: Geocaching.com's official attribute icons (#1442), same terms.
+_OFFICIAL_ATTRIBUTES_DIR = (
+    Path(__file__).parent.parent / "assets" / "geocaching" / "attributes"
+)
 
 # Issue #519 follow-up: bundled offline HTML reference listing every custom
 # icon file name, recommended canvas size and tips (Inkscape, Plain SVG
@@ -117,6 +121,53 @@ _OFFICIAL_TYPE_FILE_MAP: dict[str, str] = {
     "geocaching_hq_celebration": "cache_icon_type_laf_02",
     "geocaching_hq_block_party": "cache_icon_type_blockparty",
 }
+
+
+# Issue #1445: Groundspeak attribute ID (utils.constants.ATTRIBUTES) → official
+# attribute icon file (without .svg). Every ID has one except 70 (Power
+# trail), which was not in the files Geocaching HQ sent — it gets OpenSAK's
+# own placeholder until it is. attr_AR matches no known ID and is unused.
+_OFFICIAL_ATTRIBUTE_FILE_MAP: dict[int, str] = {
+    # Permissions
+    1: "attr_dogs", 32: "attr_bike", 33: "attr_moto", 34: "attr_quad",
+    35: "attr_car", 36: "attr_snowmobile", 37: "attr_horses",
+    38: "attr_campfire", 46: "attr_rv",
+    # Conditions
+    6: "attr_kids", 7: "attr_time", 8: "attr_scenic", 9: "attr_hike",
+    10: "attr_climb", 11: "attr_wade", 12: "attr_swim", 13: "attr_247",
+    14: "attr_night", 15: "attr_winter", 40: "attr_stealth", 42: "attr_nm",
+    43: "attr_livestock", 47: "attr_puzzle", 52: "attr_nightcache",
+    53: "attr_parkgrab", 54: "attr_abandoned", 55: "attr_short",
+    56: "attr_medium", 57: "attr_long", 62: "attr_seasonal",
+    63: "attr_tourist", 65: "attr_frontyard", 66: "attr_team",
+    69: "attr_Bonus_Cache", 71: "attr_Challenge_Cache",
+    # Special
+    45: "attr_laf", 61: "attr_partnership", 67: "attr_geotour",
+    72: "attr_Native_Solution_Checker",
+    # Equipment
+    2: "attr_fee", 3: "attr_climbgear", 4: "attr_boat", 5: "attr_scuba",
+    44: "attr_flashlight", 48: "attr_uv", 49: "attr_snowshoe", 50: "attr_ski",
+    51: "attr_tool", 60: "attr_beacon", 64: "attr_treeclimb",
+    # Hazards
+    17: "attr_poisonous", 18: "attr_animals", 19: "attr_tick", 20: "attr_mine",
+    21: "attr_cliff", 22: "attr_hunt", 23: "attr_danger", 39: "attr_thorns",
+    # Facilities
+    24: "attr_wheelchair", 25: "attr_park", 26: "attr_transport",
+    27: "attr_water", 28: "attr_restroom", 29: "attr_phone", 30: "attr_picnic",
+    31: "attr_camp", 41: "attr_stroller", 58: "attr_fuel", 59: "attr_food",
+}
+_OFFICIAL_ATTRIBUTE_STRIKE = "attr_strike"   # overlay for "no" (approved)
+
+# OpenSAK's own placeholder for an attribute without an official icon.
+_ATTRIBUTE_PLACEHOLDER_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">'
+    '<rect x="1.5" y="1.5" width="37" height="37" rx="5" fill="#ffffff" '
+    'stroke="#8a8a8a" stroke-width="3"/>'
+    '<path d="M14.5 15 A5.5 5.5 0 1 1 22 20 C20.5 20.8 20 21.8 20 23.5 V24.5" '
+    'fill="none" stroke="#8a8a8a" stroke-width="3.2" stroke-linecap="round"/>'
+    '<circle cx="20" cy="30" r="2" fill="#8a8a8a"/>'
+    '</svg>'
+)
 
 
 # ── Mapping: database cache_type streng → intern nøgle ───────────────────────
@@ -969,6 +1020,57 @@ def get_cache_type_pixmap_composite(
     return canvas
 
 
+# ── Attribute icons (issue #1445) ────────────────────────────────────────────
+
+def has_official_attribute_icon(attr_id: int) -> bool:
+    """True when Geocaching HQ's icon set has an icon for *attr_id*."""
+    return attr_id in _OFFICIAL_ATTRIBUTE_FILE_MAP
+
+
+@lru_cache(maxsize=512)
+def get_attribute_image(attr_id: int, is_on: bool, size: int) -> QImage:
+    """
+    Issue #1445: the official icon for attribute *attr_id* at *size* px,
+    as it is for "yes" and with the approved attr_strike.svg drawn over it
+    for "no". OpenSAK's own placeholder when there is no official icon
+    (struck through too for "no"). QImage, so it can go straight into a
+    QTextDocument (the detail panel's Attributes tab) as well as a QIcon.
+    """
+    filename = _OFFICIAL_ATTRIBUTE_FILE_MAP.get(attr_id)
+    svg = (_read_svg_file(_OFFICIAL_ATTRIBUTES_DIR / f"{filename}.svg")
+           if filename else None) or _ATTRIBUTE_PLACEHOLDER_SVG
+    image = _svg_to_image(svg, size)
+    if not is_on:
+        strike = _read_svg_file(_OFFICIAL_ATTRIBUTES_DIR / f"{_OFFICIAL_ATTRIBUTE_STRIKE}.svg")
+        if strike:
+            painter = QPainter(image)
+            QSvgRenderer(QByteArray(strike.encode())).render(painter)
+            painter.end()
+    return image
+
+
+@lru_cache(maxsize=512)
+def get_attribute_icon(attr_id: int, is_on: bool = True, size: int = 20) -> QIcon:
+    """
+    Issue #1445: QIcon of get_attribute_image(). The same pixmap for every
+    mode and state, so the Qt style never tints or greys an official icon
+    (see _unaltered_icon(), #1444).
+    """
+    pixmap = QPixmap.fromImage(get_attribute_image(attr_id, is_on, size))
+    icon = QIcon()
+    for state in (QIcon.State.Off, QIcon.State.On):
+        for mode in (QIcon.Mode.Normal, QIcon.Mode.Active,
+                     QIcon.Mode.Selected, QIcon.Mode.Disabled):
+            icon.addPixmap(pixmap, mode, state)
+    return icon
+
+
+def use_attribute_icons() -> bool:
+    """Issue #1445: attribute icons follow the icon set — official icons
+    with Official Geocaching, the ✓/✗ text with OpenSAK classic."""
+    return _is_official()
+
+
 def reload_icons() -> None:
     """
     Issue #1443: forget every cached icon, so the next lookup uses the icon
@@ -979,7 +1081,7 @@ def reload_icons() -> None:
     for cached in (
         active_icon_set, _user_icons_dir, _read_svg_file, _status_pixmap,
         get_map_pin_html, get_found_icon, get_corrected_coords_icon,
-        get_corrected_coords_map_badge,
+        get_corrected_coords_map_badge, get_attribute_image, get_attribute_icon,
         get_premium_icon, get_favorite_points_icon, get_trackable_icon,
     ):
         cached.cache_clear()

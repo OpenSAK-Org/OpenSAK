@@ -178,7 +178,11 @@ from opensak.filters.line_polygon import (
 
 from opensak.utils.constants import ATTRIBUTES, CACHE_TYPES, CONTAINER_SIZES, LOG_TYPES
 from opensak.utils.types import TEXT_SIZE_MAP
-from opensak.gui.icon_provider import get_cache_type_icon
+from opensak.gui.icon_provider import (
+    get_attribute_icon,
+    get_cache_type_icon,
+    use_attribute_icons,
+)
 from opensak.gui.settings import get_settings
 
 
@@ -1694,9 +1698,18 @@ class FilterDialog(QDialog):
         table.setShowGrid(False)
         table.setAlternatingRowColors(True)
 
+        # Issue #1445: with the Official Geocaching icon set each name gets
+        # its official attribute icon ("yes" version), as on geocaching.com.
+        attr_icons = use_attribute_icons()
+        attr_icon_size = 20
+        if attr_icons:
+            table.setIconSize(QSize(attr_icon_size, attr_icon_size))
+
         for i, (attr_id, attr_key) in enumerate(unique_attrs):
             name_item = QTableWidgetItem(tr(attr_key))
             name_item.setToolTip(tr("filter_attr_id_tip", id=attr_id))
+            if attr_icons:
+                name_item.setIcon(get_attribute_icon(attr_id, True, attr_icon_size))
             table.setItem(i, _ATTR_COL_NAME, name_item)
 
             ja_cb    = QCheckBox()

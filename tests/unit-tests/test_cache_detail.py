@@ -511,23 +511,35 @@ def test_attrs_tab_count_in_title(monkeypatch, qapp):
     assert panel._tabs.tabText(4) == tr("detail_tab_attrs_count", count=2)
 
 
+def _use_classic_icons():
+    # #1445: the ✓/✗ text is the OpenSAK classic icon set's attribute view.
+    from opensak.gui import icon_provider
+    from opensak.gui.settings import ICON_SET_CLASSIC
+    from opensak.settings_store import get_store
+    get_store().set("display.icon_set", ICON_SET_CLASSIC)
+    icon_provider.reload_icons()
+
+
 def test_attrs_tab_renders_yes_attribute(monkeypatch, qapp):
     # Regression for #417: is_on=True attribute is shown with a check mark.
+    # #1445: named in the UI language by its id, not by the GPX text.
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
+    _use_classic_icons()
     panel = CacheDetailPanel()
     panel._render_attributes(SimpleNamespace(attributes=[_fake_attr("Dogs allowed", is_on=True)]))
     html = panel._attr_browser.toHtml()
-    assert "Dogs allowed" in html
+    assert tr("attr_dogs") in html
     assert "✓" in html
 
 
 def test_attrs_tab_renders_no_attribute(monkeypatch, qapp):
     # Regression for #417: is_on=False attribute is shown with a cross mark.
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
+    _use_classic_icons()
     panel = CacheDetailPanel()
     panel._render_attributes(SimpleNamespace(attributes=[_fake_attr("Dogs allowed", is_on=False)]))
     html = panel._attr_browser.toHtml()
-    assert "Dogs allowed" in html
+    assert tr("attr_dogs") in html
     assert "✗" in html
 
 

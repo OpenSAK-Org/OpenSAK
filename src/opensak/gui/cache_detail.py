@@ -11,7 +11,7 @@ import sqlite3
 import webbrowser
 from datetime import datetime
 from typing import Optional
-from opensak.utils.constants import FOUND_LOG_TYPES, LOG_COLOURS
+from opensak.utils.constants import ATTRIBUTES, FOUND_LOG_TYPES, LOG_COLOURS
 from opensak.utils.log_dates import is_own_log, shown_log_date
 from PySide6.QtCore import Qt, QUrl, Signal, QEvent, QSize
 from PySide6.QtWidgets import (
@@ -37,11 +37,16 @@ from opensak.gui.date_format import format_date
 from opensak.gui.theme import hint_style, hint_text_color
 from opensak.gui.icon_provider import (
     cache_icon_status,
+    get_attribute_image,
     get_cache_type_pixmap_composite,
     get_corrected_coords_icon,
+    use_attribute_icons,
 )
 from opensak.utils.types import TEXT_SIZE_MAP
 from opensak.hint_detect import split_hint, render_hint_breaks
+
+# Issue #1445: Groundspeak attribute id → its translation key.
+_ATTRIBUTE_KEYS: dict[int, str] = dict(ATTRIBUTES)
 
 # Issue #1335: cache types where corrected coordinates are typically needed
 # (puzzles, multi-stage caches). For these the "Add corrected coordinates"
@@ -968,23 +973,67 @@ class CacheDetailPanel(QWidget):
         if self._tabs.currentIndex() == 3:
             self._emit_waypoint_markers()
 
+    @staticmethod
+    def _attribute_name(attr) -> str:
+        """Issue #1445: the attribute's name in the UI language, looked up by
+        its Groundspeak id — the name stored from the GPX file is English.
+        That stored name (or the bare id) only for an id OpenSAK doesn't know."""
+        key = _ATTRIBUTE_KEYS.get(attr.attribute_id)
+        if key:
+            return tr(key)
+        return attr.name or str(attr.attribute_id)
+
     def _render_attributes(self, cache: Cache) -> None:
-        attrs = sorted(cache.attributes, key=lambda a: (not a.is_on, a.name or ""))
+        attrs = sorted(
+            cache.attributes,
+            key=lambda a: (not a.is_on, self._attribute_name(a).casefold()),
+        )
         tab_idx = 4
         if not attrs:
             self._tabs.setTabText(tab_idx, tr("filter_tab_attributes"))
             self._attr_browser.setPlainText(tr("detail_no_attrs"))
             return
         self._tabs.setTabText(tab_idx, tr("detail_tab_attrs_count", count=len(attrs)))
-        html = []
+        if use_attribute_icons():
+            self._attr_browser.setHtml(self._attributes_icon_html(attrs))
+            return
+        parts = []
         for attr in attrs:
             symbol = "✓" if attr.is_on else "✗"
             colour = "#2e7d32" if attr.is_on else "#c62828"
-            name = attr.name or str(attr.attribute_id)
-            html.append(
+            name = html.escape(self._attribute_name(attr))
+            parts.append(
                 f'<p><span style="color:{colour};font-weight:bold">{symbol}</span> {name}</p>'
             )
-        self._attr_browser.setHtml("".join(html))
+        self._attr_browser.setHtml("".join(parts))
+
+    def _attributes_icon_html(self, attrs) -> str:
+        """
+        Issue #1445, Official Geocaching icon set: one row per attribute with
+        its official icon and name; "no" is the icon with the approved strike
+        overlay. The icons are added to the browser's document as image
+        resources, drawn at the screen's pixel ratio so they stay sharp.
+        """
+        from PySide6.QtGui import QTextDocument
+
+        size = TEXT_SIZE_MAP[get_settings().text_size]["grid_icon"] + 4
+        ratio = max(1.0, self._attr_browser.devicePixelRatioF())
+        doc = self._attr_browser.document()
+        rows = []
+        for attr in attrs:
+            url = f"opensak-attr:{attr.attribute_id}-{int(bool(attr.is_on))}-{size}"
+            doc.addResource(
+                QTextDocument.ResourceType.ImageResource, QUrl(url),
+                get_attribute_image(attr.attribute_id, bool(attr.is_on),
+                                    round(size * ratio)),
+            )
+            name = html.escape(self._attribute_name(attr))
+            rows.append(
+                f'<tr><td style="padding:2px 8px 2px 0">'
+                f'<img src="{url}" width="{size}" height="{size}"/></td>'
+                f'<td style="vertical-align:middle">{name}</td></tr>'
+            )
+        return f'<table cellspacing="0" cellpadding="0">{"".join(rows)}</table>'
 
     def _render_trackables(self, cache: Cache) -> None:
         # Issue #538/#546: trackables imported via GSAK/GPX, shown with a
