@@ -6,6 +6,10 @@ Fills country / state / county from the boundary polygon engine
 same code runs in the Update locations dialog, after a GPX import in the
 GUI and after a headless import (#937): ReverseGeocodeWorker only runs
 reverse_geocode() on a QThread and turns its callbacks into signals.
+
+#1415: an import chooses which of the three fields it looks up and whether
+only empty ones are filled (GSAK's County/State update of Load GPX); see
+rows_for_codes() and the *fields* / *only_empty* arguments.
 """
 
 from __future__ import annotations
@@ -17,23 +21,36 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from opensak.lang import tr
 
 log = logging.getLogger(__name__)
 
+# The fields a lookup can fill, in the order they are shown.
+LOCATION_FIELDS = ("country", "state", "county")
+
+
+def is_empty_location(value: Optional[str]) -> bool:
+    """#1415: a location field counts as empty without a value, or with
+    "nil" / "none" in it (any case), as in GSAK."""
+    return value is None or value.strip().lower() in ("", "nil", "none")
+
 
 class CacheRow:
     """One cache to resolve: the coordinates used and which ones they are."""
 
-    __slots__ = ("gc_code", "lat", "lon", "basis")
+    __slots__ = ("gc_code", "lat", "lon", "basis", "keep")
 
-    def __init__(self, gc_code: str, lat: float, lon: float, basis: str = "posted") -> None:
+    def __init__(self, gc_code: str, lat: float, lon: float, basis: str = "posted",
+                 keep: frozenset[str] = frozenset()) -> None:
         self.gc_code = gc_code
         self.lat = lat
         self.lon = lon
         self.basis = basis
+        # #1415: location fields reverse_geocode(fields=...) must not write
+        # for this cache (locked by the import).
+        self.keep = keep
 
 
 @dataclass
@@ -45,33 +62,61 @@ class UpdateLocationResult:
     cancelled: bool = False
 
 
-def rows_missing_location(db_path: Optional[Path] = None) -> list[CacheRow]:
-    """The caches of *db_path* (default: the active database) that lack a
-    country, state or county — what is resolved after an import. Corrected
-    coordinates are used where a cache has them."""
+def rows_for_codes(
+    codes: Iterable[str],
+    db_path: Optional[Path] = None,
+    *,
+    fields: Iterable[str] = LOCATION_FIELDS,
+    only_empty: bool = True,
+    locked: Iterable[str] = (),
+    new_codes: Iterable[str] = (),
+) -> list[CacheRow]:
+    """#1415: the caches *codes* of *db_path* (default: the active
+    database) to look up after an import: with *only_empty* those with at
+    least one of *fields* empty (see is_empty_location), otherwise all of
+    them. Corrected coordinates are used where a cache has them.
+
+    *locked* (#1415, "Lock fields"): fields that are not looked up for the
+    caches that were in the database before the import, i.e. those not in
+    *new_codes*; a cache with nothing left to look up is left out.
+
+    Replaces rows_missing_location(), which took every cache of the
+    database that missed any of the three fields."""
     from sqlalchemy.orm import joinedload
 
     from opensak.db.database import session_on
     from opensak.db.models import Cache
 
+    wanted = [f for f in LOCATION_FIELDS if f in set(fields)]
+    keep_old = frozenset(locked) & frozenset(wanted)
+    new = set(new_codes)
+    codes = list(dict.fromkeys(codes))
     rows: list[CacheRow] = []
+    if not wanted or not codes:
+        return rows
     with session_on(db_path) as session:
-        query = session.query(Cache).options(joinedload(Cache.user_note)).filter(
-            (Cache.country == None) | (Cache.country == "") |
-            (Cache.state   == None) | (Cache.state   == "") |
-            (Cache.county  == None) | (Cache.county  == "")
-        )
-        for cache in query.all():
-            lat, lon = cache.latitude, cache.longitude
-            basis = "posted"
-            if cache.user_note and cache.user_note.is_corrected:
-                clat = cache.user_note.corrected_lat
-                clon = cache.user_note.corrected_lon
-                if clat is not None and clon is not None:
-                    lat, lon = clat, clon
-                    basis = "corrected"
-            if lat is not None and lon is not None:
-                rows.append(CacheRow(gc_code=cache.gc_code, lat=lat, lon=lon, basis=basis))
+        for i in range(0, len(codes), 500):
+            query = session.query(Cache).options(joinedload(Cache.user_note)).filter(
+                Cache.gc_code.in_(codes[i:i + 500]))
+            for cache in query.all():
+                keep = frozenset() if cache.gc_code in new else keep_old
+                todo = [f for f in wanted if f not in keep]
+                if not todo:
+                    continue
+                if only_empty and not any(
+                        is_empty_location(getattr(cache, f)) for f in todo):
+                    continue
+                lat, lon = cache.latitude, cache.longitude
+                basis = "posted"
+                if cache.user_note and cache.user_note.is_corrected:
+                    clat = cache.user_note.corrected_lat
+                    clon = cache.user_note.corrected_lon
+                    if clat is not None and clon is not None:
+                        lat, lon = clat, clon
+                        basis = "corrected"
+                if lat is not None and lon is not None:
+                    rows.append(CacheRow(gc_code=cache.gc_code, lat=lat, lon=lon,
+                                         basis=basis, keep=keep))
     return rows
 
 
@@ -81,9 +126,18 @@ def reverse_geocode(
     *,
     on_row: Optional[Callable[[str, str], None]] = None,
     is_cancelled: Callable[[], bool] = lambda: False,
+    fields: Optional[Iterable[str]] = None,
+    only_empty: bool = False,
 ) -> UpdateLocationResult:
     """Resolve *rows* and write the result to *db_path* (default: the
     active database).
+
+    *fields* (#1415, after an import): only these of country / state /
+    county are written, each on its own — with *only_empty* only where it
+    is empty (is_empty_location) — and a lookup without a value never
+    clears one. A row's ``keep`` fields (#1415) are never written. A cache counts as updated when a field changed, otherwise
+    as skipped. None (Update locations dialog): all three are written as
+    resolved, as before.
 
     *on_row(gc_code, log_line)* reports each resolved cache, and the
     county-pack download with an empty gc_code. *is_cancelled()* is checked
@@ -217,6 +271,7 @@ def reverse_geocode(
     # is chunked to stay under SQLite's bound-parameter limit (large DBs).
     resolved_map = {row.gc_code: (row, loc) for row, loc in resolved}
     gc_codes = list(resolved_map)
+    chosen = None if fields is None else [f for f in LOCATION_FIELDS if f in set(fields)]
     try:
         with session_on(db_path) as session:
             for i in range(0, len(gc_codes), 500):
@@ -228,9 +283,25 @@ def reverse_geocode(
                 )
                 for cache in caches:
                     row, loc = resolved_map[cache.gc_code]
-                    cache.country          = loc.country
-                    cache.state            = loc.state
-                    cache.county           = loc.county
+                    if chosen is None:
+                        cache.country = loc.country
+                        cache.state   = loc.state
+                        cache.county  = loc.county
+                    else:
+                        changed = False
+                        for name in chosen:
+                            if name in row.keep:
+                                continue
+                            new, old = getattr(loc, name), getattr(cache, name)
+                            if not new or new == old:
+                                continue
+                            if only_empty and not is_empty_location(old):
+                                continue
+                            setattr(cache, name, new)
+                            changed = True
+                        if not changed:
+                            result.skipped += 1
+                            continue
                     cache.location_source  = "boundary"
                     cache.location_basis   = row.basis
                     cache.location_updated = now
