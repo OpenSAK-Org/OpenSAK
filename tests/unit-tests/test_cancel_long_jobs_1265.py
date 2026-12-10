@@ -106,7 +106,7 @@ class TestImportCancel:
         init_db(db_path=tmp_path / "t.db")
         imported: list[str] = []
 
-        def fake_import(path, session, progress_cb=None, should_cancel=None):
+        def fake_import(path, session, progress_cb=None, should_cancel=None, options=None):
             imported.append(path.name)
             worker.cancel.set()   # the user presses Cancel during the first file
             return ImportResult()
