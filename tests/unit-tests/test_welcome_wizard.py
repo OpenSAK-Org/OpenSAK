@@ -862,5 +862,5 @@ class TestFreshInstallCustomDbDir:
         assert active.name == "Default"
         assert active.path == custom_db / "Default.db"
         assert ss.get_store().get("databases.list") == [
-            {"name": "Default", "path": str(custom_db / "Default.db")}
+            {"name": "Default", "path": str(custom_db / "Default.db"), "managed_folder": False}
         ]
