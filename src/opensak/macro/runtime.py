@@ -298,9 +298,11 @@ GPX_IMPORT_KEYS = ("database", "quiet",
                    "set_user_flag", "user_flag_only_matched", "clear_user_flags",
                    "delete_files", "location_fields", "location_only_empty",
                    "update_mode", "locked_fields", "found_status",
-                   "additional_waypoints", "clear_database")
+                   "additional_waypoints", "clear_database",
+                   "found_symbol", "update_symbol", "decode_html")
 GPX_IMPORT_FLAGS = ("set_user_flag", "user_flag_only_matched", "clear_user_flags",
-                    "delete_files", "location_only_empty", "clear_database")
+                    "delete_files", "location_only_empty", "clear_database",
+                    "update_symbol", "decode_html")
 GPX_REPORT_MAX_ERRORS = 20
 # Formats a Garmin device reads from its GPX / GGZ folder.
 DEVICE_FORMATS = ("gpx", "ggz")
@@ -3359,6 +3361,7 @@ class MacroRuntime:
             **({"found_status": opts["found_status"]} if "found_status" in opts else {}),
             **({"additional_waypoints": opts["additional_waypoints"]}
                if "additional_waypoints" in opts else {}),
+            **({"found_symbol": opts["found_symbol"]} if "found_symbol" in opts else {}),
             "location_fields": list(opts.get("location_fields", ())),
         })
         if not import_options.set_user_flag and any(
@@ -3631,6 +3634,10 @@ class MacroRuntime:
             if raw["additional_waypoints"] not in WAYPOINT_MODES:
                 raise MacroError(f"{func}: additional_waypoints must be one of "
                                  f"{', '.join(repr(m) for m in WAYPOINT_MODES)}")
+        if "found_symbol" in raw and not (
+                isinstance(raw["found_symbol"], str) and raw["found_symbol"].strip()):
+            raise MacroError(f'{func}: found_symbol must be a symbol name, '
+                             'e.g. "Geocache Found"')
         return raw
 
     @staticmethod
@@ -7330,7 +7337,8 @@ API: tuple[ApiFunction, ...] = (
                     "a field the lookup finds no value for is never "
                     "cleared. The import options of a saved setting (user "
                     "flag, update mode, locked fields, found status, "
-                    "additional waypoints) apply; "
+                    "additional waypoints, found symbol, update symbol, "
+                    "decode HTML entities) apply; "
                     "the same keys in *options* replace them. "
                     "`locked_fields` names fields an import leaves as they "
                     "are on caches already in the database (new caches get "
@@ -7342,6 +7350,12 @@ API: tuple[ApiFunction, ...] = (
                     "`additional_waypoints = \"exclude\"` doesn't import "
                     "the files' waypoints (inline or in the -wpts.gpx file); "
                     "caches keep the waypoints they have. "
+                    "`found_symbol` is the waypoint symbol that marks a "
+                    "cache as found by you (default \"Geocache Found\"); "
+                    "`update_symbol = false` keeps the stored symbol of "
+                    "caches already in the database; `decode_html = true` "
+                    "decodes HTML entities left in the name, placed by and "
+                    "owner. "
                     "A setting with \"Show summary\" off runs quietly "
                     "unless *options* sets `quiet`. "
                     "`clear_database = true` deletes every cache of the "
@@ -7366,6 +7380,7 @@ API: tuple[ApiFunction, ...] = (
                      "`clear_user_flags`, `delete_files`, `location_fields` and "
                      "`location_only_empty`, `update_mode`, `locked_fields`, "
                      "`found_status`, `additional_waypoints`, `clear_database`, "
+                     "`found_symbol`, `update_symbol`, `decode_html`, "
                      "and `flag_only`, `caches_deleted`, "
                      "`not_added`, `not_updated`, `found_cleared`, `user_flags_cleared`, `trashed`, "
                      "`trash_errors` and `locations` in the report"),),
@@ -7377,7 +7392,8 @@ API: tuple[ApiFunction, ...] = (
                   "database, quiet, set_user_flag, user_flag_only_matched, "
                   "clear_user_flags, delete_files, location_fields, "
                   "location_only_empty, update_mode, locked_fields, found_status, "
-                  "additional_waypoints, clear_database.",
+                  "additional_waypoints, clear_database, found_symbol, "
+                  "update_symbol, decode_html.",
                   optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),

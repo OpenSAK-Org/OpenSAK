@@ -60,6 +60,10 @@ FOUND_STATUS_MODES = ("found_only", "always", "never")
 # types OpenSAK doesn't have yet (#684).
 WAYPOINT_MODES = ("child", "exclude")
 
+# #1415: GSAK's "Found symbol" — the <sym> of a waypoint that marks the cache
+# as found by me; Pocket Queries of geocaching.com use this one.
+FOUND_SYMBOL = "Geocache Found"
+
 # #1415: GSAK's "Lock fields" — the fields an import can be told never to
 # change on a cache already in the database. A name can stand for several
 # columns (opensak.importer.LOCKED_FIELD_COLUMNS); "attributes" and
@@ -127,6 +131,20 @@ class GpxImportOptions:
     # import into the open database ("" = none). Not run by Lua macros or
     # the command line (`opensak run` can follow `opensak import gpx`).
     post_macro: str = ""
+    # #1415, GSAK's "Decode HTML entities": decode the HTML entities some
+    # sources leave in the name, placed by and owner (&amp;, &#39;, …).
+    # Off by default: an import never did it.
+    decode_html: bool = False
+    # #1415, GSAK's "Found symbol": the <sym> that marks a cache as found by
+    # me (case ignored). Empty or missing = FOUND_SYMBOL.
+    found_symbol: str = FOUND_SYMBOL
+    # #1415, GSAK's "Update symbol": off = a cache already in the database
+    # keeps its stored symbol (#1140); new caches get the file's.
+    update_symbol: bool = True
+    # #1415, GSAK's "Keep current cache focus": after the import, the main
+    # window selects the cache that was selected before (if it is still in
+    # the list). Only the import dialog uses it.
+    keep_focus: bool = False
 
     @property
     def flag_only_matched(self) -> bool:
@@ -158,6 +176,10 @@ class GpxImportOptions:
             "show_summary": self.show_summary,
             "clear_database": self.clear_database,
             "post_macro": self.post_macro,
+            "decode_html": self.decode_html,
+            "found_symbol": self.found_symbol,
+            "update_symbol": self.update_symbol,
+            "keep_focus": self.keep_focus,
         }
 
     @classmethod
@@ -184,7 +206,19 @@ class GpxImportOptions:
             show_summary=_flag("show_summary"),
             clear_database=_flag("clear_database"),
             post_macro=data["post_macro"] if isinstance(data.get("post_macro"), str) else "",
+            decode_html=_flag("decode_html"),
+            found_symbol=cls._found_symbol(data.get("found_symbol")),
+            update_symbol=_flag("update_symbol"),
+            keep_focus=_flag("keep_focus"),
         )
+
+    @staticmethod
+    def _found_symbol(value) -> str:
+        """The saved found symbol, stripped; FOUND_SYMBOL when missing,
+        empty or not a string."""
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return FOUND_SYMBOL
 
     @property
     def exclude_waypoints(self) -> bool:

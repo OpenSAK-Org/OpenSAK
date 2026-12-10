@@ -16,6 +16,8 @@ OS's own tools (Task Scheduler, cron, systemd timers, launchd):
                         [--found-status found_only|always|never]
                         [--waypoints child|exclude]
                         [--clear-database]
+                        [--found-symbol SYMBOL] [--keep-symbol]
+                        [--decode-html]
     opensak import gsak <zip|folder|sqlite.db3> --db "My Caches"
                         [--if-exists merge|overwrite]
     opensak run <macro.lua> [--db "My Caches"] [--arg key=value ...] [--yes]
@@ -209,6 +211,16 @@ def build_parser() -> argparse.ArgumentParser:
                      help="delete every cache of the database (with its logs, "
                           "waypoints, notes and custom fields) before the import; "
                           "this can't be undone, make a backup first")
+    gpx.add_argument("--found-symbol", metavar="SYMBOL", default="Geocache Found",
+                     help="the waypoint symbol (<sym>) that marks a cache as found "
+                          "by you, case ignored (default: \"Geocache Found\", as in "
+                          "Pocket Queries)")
+    gpx.add_argument("--keep-symbol", action="store_true",
+                     help="caches already in the database keep their GPX symbol "
+                          "(default: take the one from the file)")
+    gpx.add_argument("--decode-html", action="store_true",
+                     help="decode HTML entities left in the name, placed by and "
+                          "owner (&amp;, &#39;, ...)")
     gpx.add_argument("--location-always", action="store_true",
                      help="replace the chosen fields with the looked-up values "
                           "(default: only fill fields that are empty, nil or none)")

@@ -9,7 +9,9 @@ thread.
 The target database, the file and folder list and the import options
 (#1415: update mode, locked fields, found status, additional waypoints,
 show summary, clear database, macro after the import, user flag, country / state / county
-lookup; #520: move the files to the trash) can be saved under a name and loaded again (see
+lookup, found symbol, update symbol, decode HTML entities, keep the
+selected cache; #520: move the files to the trash) can be saved under a
+name and loaded again (see
 opensak.importer.gpx_import_settings); the settings of the most recent
 import are restored when the dialog opens.
 """
@@ -24,7 +26,7 @@ from PySide6.QtWidgets import (
     QPushButton, QFileDialog, QProgressBar,
     QTextEdit, QListWidget, QListWidgetItem,
     QAbstractItemView, QComboBox, QCheckBox, QGroupBox, QRadioButton,
-    QButtonGroup, QWidget, QDialog, QDialogButtonBox, QGridLayout,
+    QButtonGroup, QWidget, QDialog, QDialogButtonBox, QGridLayout, QLineEdit,
 )
 
 from opensak.gui.settings import get_settings
@@ -34,7 +36,7 @@ from opensak.gui.dialogs.widgets import WorkerGuardMixin, clamp_dialog_height_to
 from opensak.gui.dialogs.file_export_dialog import SavedSettingsDialog
 from opensak.utils.cancel import CancelFlag
 from opensak.importer.gpx_import_settings import (
-    FOUND_STATUS_MODES, LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, WAYPOINT_MODES,
+    FOUND_STATUS_MODES, FOUND_SYMBOL, LOCATION_FIELDS, LOCKABLE_FIELDS, UPDATE_MODES, WAYPOINT_MODES,
     GpxImportOptions, GpxImportProfile, GpxImportSettings,
     before_import,
     files_to_trash, folder_import_files, import_file, move_to_trash,
@@ -393,6 +395,23 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         found_row.addStretch()
         box.addLayout(found_row)
 
+        # GSAK's "Found symbol" and "Update symbol".
+        sym_row = QHBoxLayout()
+        sym_label = QLabel(tr("import_opt_found_symbol"))
+        sym_label.setToolTip(tr("import_opt_found_symbol_tip"))
+        sym_row.addWidget(sym_label)
+        self._found_symbol_edit = QLineEdit()
+        self._found_symbol_edit.setPlaceholderText(FOUND_SYMBOL)
+        self._found_symbol_edit.setToolTip(tr("import_opt_found_symbol_tip"))
+        self._found_symbol_edit.setMaximumWidth(200)
+        sym_row.addWidget(self._found_symbol_edit)
+        sym_row.addSpacing(12)
+        self._chk_update_symbol = QCheckBox(tr("import_opt_update_symbol"))
+        self._chk_update_symbol.setToolTip(tr("import_opt_update_symbol_tip"))
+        sym_row.addWidget(self._chk_update_symbol)
+        sym_row.addStretch()
+        box.addLayout(sym_row)
+
         # GSAK's "Additional waypoints".
         wpt_row = QHBoxLayout()
         wpt_row.addWidget(QLabel(tr("import_opt_waypoints")))
@@ -487,6 +506,14 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_show_summary.setToolTip(tr("import_opt_show_summary_tip"))
         box.addWidget(self._chk_show_summary)
 
+        # GSAK's "Decode HTML entities" and "Keep current cache focus".
+        self._chk_decode_html = QCheckBox(tr("import_opt_decode_html"))
+        self._chk_decode_html.setToolTip(tr("import_opt_decode_html_tip"))
+        box.addWidget(self._chk_decode_html)
+        self._chk_keep_focus = QCheckBox(tr("import_opt_keep_focus"))
+        self._chk_keep_focus.setToolTip(tr("import_opt_keep_focus_tip"))
+        box.addWidget(self._chk_keep_focus)
+
         # #1415: country / state / county from the coordinates of the
         # imported caches (GSAK's County/State update, without letter codes).
         self._loc_row = QWidget()
@@ -520,8 +547,28 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         from opensak.utils import flags
         self._loc_row.setVisible(flags.reverse_geocoding)
 
+        # GSAK's "Use defaults": the options only, not the database or files.
+        reset_row = QHBoxLayout()
+        reset_row.addStretch()
+        self._reset_btn = QPushButton(tr("import_opt_reset"))
+        self._reset_btn.setToolTip(tr("import_opt_reset_tip"))
+        self._reset_btn.clicked.connect(self._reset_options)
+        reset_row.addWidget(self._reset_btn)
+        box.addLayout(reset_row)
+
         self._update_option_states()
         return group
+
+    def _reset_options(self) -> None:
+        """#1415: all options back to their defaults (GSAK's "Use defaults");
+        the database and the file list stay."""
+        self._apply_options(GpxImportOptions())
+
+    @property
+    def keep_focus(self) -> bool:
+        """#1415, "Keep the selected cache": the main window selects the
+        cache it showed before, after an import that changed the list."""
+        return self._run_options.keep_focus and self._any_success
 
     def _set_post_macro(self, path: str) -> None:
         """#1415: show *path* as the macro to run after the import."""
@@ -597,6 +644,10 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
             show_summary=self._chk_show_summary.isChecked(),
             clear_database=self._chk_clear_db.isChecked(),
             post_macro=self._post_macro,
+            decode_html=self._chk_decode_html.isChecked(),
+            found_symbol=self._found_symbol_edit.text().strip() or FOUND_SYMBOL,
+            update_symbol=self._chk_update_symbol.isChecked(),
+            keep_focus=self._chk_keep_focus.isChecked(),
         )
 
     def _apply_options(self, options: GpxImportOptions) -> None:
@@ -607,6 +658,10 @@ class ImportDialog(WorkerGuardMixin, SavedSettingsDialog):
         self._chk_show_summary.setChecked(options.show_summary)
         self._chk_clear_db.setChecked(options.clear_database)
         self._set_post_macro(options.post_macro)
+        self._chk_decode_html.setChecked(options.decode_html)
+        self._found_symbol_edit.setText(options.found_symbol)
+        self._chk_update_symbol.setChecked(options.update_symbol)
+        self._chk_keep_focus.setChecked(options.keep_focus)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(options.update_mode)))
         self._found_combo.setCurrentIndex(
             max(0, self._found_combo.findData(options.found_status)))

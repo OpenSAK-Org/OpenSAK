@@ -2393,9 +2393,11 @@ class MainWindow(QMainWindow):
             return
 
         event.acceptProposedAction()
+        focus = self._focused_gc_code()
         dlg = ImportDialog(self, paths=paths)
         dlg.import_completed.connect(self._refresh_after_import)
         dlg.exec()
+        self._restore_focus_after_import(dlg, focus)
         self._run_post_import_macro(dlg)
 
     def _open_import_dialog(self) -> None:
@@ -2403,10 +2405,24 @@ class MainWindow(QMainWindow):
             self._warn_trip_planner_active()
             return
         from opensak.gui.dialogs.import_dialog import ImportDialog
+        focus = self._focused_gc_code()
         dlg = ImportDialog(self)
         dlg.import_completed.connect(self._refresh_after_import)
         dlg.exec()
+        self._restore_focus_after_import(dlg, focus)
         self._run_post_import_macro(dlg)
+
+    def _focused_gc_code(self) -> Optional[str]:
+        """The code of the cache shown in the detail panel, or None."""
+        code = getattr(self._detail_panel, "_current_gc_code", None)
+        return code if isinstance(code, str) and code else None
+
+    def _restore_focus_after_import(self, dlg, gc_code: Optional[str]) -> None:
+        """#1415, "Keep the selected cache": select the cache that was shown
+        before the import again (the reload after an import clears the
+        selection). Nothing happens when it is no longer in the list."""
+        if gc_code and getattr(dlg, "keep_focus", False):
+            self.select_cache(gc_code)
 
     def _run_post_import_macro(self, dlg) -> None:
         """#1415, "Post load macro": run the macro the import dialog chose,
