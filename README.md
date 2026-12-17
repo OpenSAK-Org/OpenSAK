@@ -10,6 +10,18 @@ A modern, cross-platform geocaching management tool for **Linux**, **Windows** a
 
 ---
 
+## Why open source?
+
+GSAK has been a fantastic tool for geocachers for many years, and huge respect
+goes to Clyde and to those who have kept it running. But because GSAK is closed
+source, its future depends on very few people.
+
+OpenSAK exists so geocachers never end up in that situation again. The code
+belongs to the community: anyone can read, check, improve or fork it, so the
+project can always be continued, whoever is maintaining it. That's also why
+OpenSAK is completely free. There are no subscriptions, no Pro tiers and no
+paid features. Ever.
+
 > **ℹ️ Built by volunteers, for geocachers**
 >
 > OpenSAK is developed by a small international team of volunteers — geocachers
