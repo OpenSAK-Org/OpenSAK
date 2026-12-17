@@ -236,13 +236,13 @@ DATE_OP_NO_COMPARE: dict[int, Optional[str]] = {
     6: None,          # "Beliebig" = criterion off
 }
 
-# "Mein Funddatum" (cbxUserFound) does NOT use the list above: its stored value
-# is 0 in every saved filter while every other date combo in the same blob
-# holds 7 ("Beliebig"), and filters that store 0 also tick both "Gefunden" and
-# "Nicht gefunden" — which would contradict any my-found-date restriction. So 0
-# is this combo's "off" state and the date boxes beside it are stale UI values.
-# The remaining indices are unknown and are reported rather than guessed.
-DATE_OP_MY_FOUND: dict[int, Optional[str]] = {0: None}
+# "Mein Funddatum" (cbxUserFound): index 0 is "Am oder vor" with the date in
+# edtDateMeF — GSAK shows exactly that when such a filter is opened, and a
+# reference run drops finds after that date (#1466). Caches without a found
+# date still pass it in GSAK (its empty date sorts before every date), so
+# _convert_dates() lets them through too. The remaining indices are
+# unconfirmed and are reported rather than guessed.
+DATE_OP_MY_FOUND: dict[int, Optional[str]] = {0: "on_or_before"}
 
 # GSAK's rolling-window row reads "Während den letzten [n] [unit]": the edit
 # box holds n, the combo beside it the unit. ASSUMED (every real filter leaves
@@ -1952,6 +1952,13 @@ def _convert_dates(gf: GsakFilter, c: Conversion) -> None:
                 compare_op=spec.compare_op, compare_days=spec.compare_days,
             ))
         elif osak_field is not None:
+            if op_key == "cbxUserFound" and spec.op == "on_or_before":
+                # GSAK keeps caches without a found date here (#1466), but
+                # DateFilter never matches a missing date — and an OR group
+                # would not survive the Set Filter dialog, which reads every
+                # nested OR group as "any of the attributes".
+                c.sql(label, f"{column} IS NULL OR {_date_sql(column, spec)}")
+                continue
             c.native(label, DateFilter(
                 field=osak_field, op=spec.op,
                 date1=spec.date1, date2=spec.date2,
