@@ -1832,8 +1832,8 @@ def test_generated_log_id_does_not_take_a_matched_row(db_session, tmp_path):
     ("2020-01-05 13:04:05", datetime(2020, 1, 5, 13, 4, 5)),
     ("2020-1-5", datetime(2020, 1, 5)),          # not ISO, strptime still accepts it
     (" 2020-01-05 ", datetime(2020, 1, 5)),
-    ("2020-01-05T13:04:05", None),               # never accepted, fast path or not
     ("2020-W01-1", None),                        # ISO week date: fromisoformat would take it
+    ("20200105", None),                          # ISO basic format: same
     ("2020-13-01", None),
     ("", None),
     (None, None),
@@ -1842,6 +1842,68 @@ def test_gsak_date_parsing_accepts_the_same_inputs_as_before(raw, expected):
     from opensak.importer.gsak_importer import _d
 
     assert _d(raw) == expected
+
+
+# ── Issue #1464: ISO dates with 'T' and milliseconds (Adventure Labs) ────────
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("2026-09-11T06:37:31.847", datetime(2026, 9, 11, 6, 37, 31, 847000)),
+    ("2026-09-11T06:37:31", datetime(2026, 9, 11, 6, 37, 31)),
+    ("2026-09-11T06:37", datetime(2026, 9, 11, 6, 37)),
+    ("2026-09-11 06:37:31.847", datetime(2026, 9, 11, 6, 37, 31, 847000)),
+    ("1970-01-01T00:00:00.000", None),           # GSAK's "no date" in ISO form
+    ("2026-09-11T06:37:31Z", None),              # time zone: would be an aware datetime
+    ("2026-09-11T06:37:31+02:00", None),
+    ("2026-09-11T25:00:00", None),
+])
+def test_gsak_date_parsing_accepts_iso_t_and_fraction_1464(raw, expected):
+    from opensak.importer.gsak_importer import _d
+
+    assert _d(raw) == expected
+
+
+def test_lab_placed_date_with_time_part_is_imported_1464(db_session, tmp_path):
+    # Regression: GSAK stores Adventure Lab dates as '2026-09-11T06:37:31.847';
+    # the parser only knew 'YYYY-MM-DD[ HH:MM:SS]', so the placed date (and any
+    # other date column in that form) was imported as NULL without a word.
+    db = _make_gsak_db(tmp_path / "gsak.db3", caches=[{
+        "CacheType": "Q",
+        "PlacedDate": "2026-09-11T06:37:31.847",
+        "Changed": "2026-09-12T07:00:00.000",
+        "Found": 1,
+        "FoundByMeDate": "2026-10-01T00:00:00.000",
+    }])
+    import_gsak_db(db, db_session)
+    cache = db_session.query(Cache).filter_by(gc_code="GC1TEST").one()
+    assert cache.hidden_date == datetime(2026, 9, 11, 6, 37, 31, 847000)
+    assert cache.last_updated == datetime(2026, 9, 12, 7, 0)
+    assert cache.found_date == datetime(2026, 10, 1)
+
+
+def test_unrecognised_gsak_date_is_logged_a_limited_number_of_times_1464(
+    db_session, tmp_path, caplog
+):
+    from opensak.importer import gsak_importer
+
+    caches = [
+        {"Code": f"GC1T{i:03d}", "PlacedDate": f"11.09.2026 #{i}"}
+        for i in range(gsak_importer._UNPARSED_DATE_LOG_LIMIT + 5)
+    ]
+    memos = [{"Code": c["Code"], "Url": ""} for c in caches]
+    db = _make_gsak_db(tmp_path / "gsak.db3", caches=caches, memos=memos)
+    with caplog.at_level("WARNING", logger=gsak_importer.__name__):
+        import_gsak_db(db, db_session)
+    warnings = [r for r in caplog.records if "not recognised" in r.getMessage()]
+    assert len(warnings) == gsak_importer._UNPARSED_DATE_LOG_LIMIT
+    assert "11.09.2026 #0" in warnings[0].getMessage()
+    assert db_session.query(Cache).filter(Cache.hidden_date.isnot(None)).count() == 0
+
+    # The limit is per import, not per process.
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=gsak_importer.__name__):
+        import_gsak_db(db, db_session)
+    assert any("not recognised" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("enabled_before", [True, False])
