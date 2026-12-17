@@ -1695,6 +1695,7 @@ STRINGS: dict[str, str] = {
     "map_tiles_offline":            "Offline – kafelki mapy niedostępne",
     "map_layer_kind_topo":          "Mapa topograficzna",
     "map_layer_kind_aerial":        "Zdjęcie lotnicze",
+    "map_layer_large_labels":       "duże etykiety",
     "map_clustering_tooltip":       "Grupowanie wł./wył.",
     "map_separation_tooltip":       "Okręgi odstępu wł./wył. (widoczne po przybliżeniu)",
     "map_single_cache_tooltip":     "Tylko wybrana skrytka i jej punkty wł./wył.",
