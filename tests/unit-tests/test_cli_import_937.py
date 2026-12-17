@@ -187,7 +187,7 @@ def test_collect_files_rejects_missing_and_other_types(tmp_path):
     with pytest.raises(GpxImportError, match="does not exist"):
         collect_files([tmp_path / "gone"])
     (tmp_path / "a.loc").write_text("x")
-    with pytest.raises(GpxImportError, match="not a .gpx or .zip"):
+    with pytest.raises(GpxImportError, match="not a .gpx, .zip or .ggz"):
         collect_files([tmp_path / "a.loc"])
 
 

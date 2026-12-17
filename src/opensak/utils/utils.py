@@ -24,6 +24,7 @@ def get_import_type(path: Path) -> ImportType:
     mapping = {
         ".gpx": ImportType.GPX,
         ".zip": ImportType.ZIP,
+        ".ggz": ImportType.ZIP,   # #694: a GGZ is a zip with its GPX under data/
     }
     
     if suffix not in mapping:

@@ -47,7 +47,7 @@ class GpxImportError(Exception):
 def collect_files(paths: Iterable[Path], recursive: bool = False) -> list[Path]:
     """The files to import for *paths*, each once, in the order given.
 
-    A file must be a .gpx or .zip. A folder adds every .gpx / .zip directly
+    A file must be a .gpx, .zip or .ggz. A folder adds every .gpx / .zip / .ggz directly
     in it, as a folder entry of the import dialog does (companion waypoint
     files left out, see folder_import_files); with *recursive* its
     subfolders too, each folder sorted by name. Raises GpxImportError for a
@@ -70,7 +70,7 @@ def collect_files(paths: Iterable[Path], recursive: bool = False) -> list[Path]:
                     add(f)
         elif path.is_file():
             if path.suffix.lower() not in FOLDER_IMPORT_SUFFIXES:
-                raise GpxImportError(f"{path} is not a .gpx or .zip file")
+                raise GpxImportError(f"{path} is not a .gpx, .zip or .ggz file")
             add(path)
         else:
             raise GpxImportError(f"{path} does not exist")
@@ -142,7 +142,7 @@ class GpxImportReport:
                          f"{len(r.errors)} errors")
             lines.extend(f"    - {e}" for e in r.errors_shown())
         if not self.files:
-            lines.append("  no .gpx or .zip files to import")
+            lines.append("  no .gpx, .zip or .ggz files to import")
         else:
             lines.append(f"  Total: {self.total('created')} new, {self.total('updated')} "
                          f"updated, {self.total('skipped')} skipped, "
