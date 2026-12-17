@@ -107,6 +107,12 @@ def status_tooltip(status: repo.MacroStatus) -> str:
     return "\n".join(lines)
 
 
+def updated_at(macro: repo.IndexMacro) -> str:
+    """When *macro* was last published (ISO 8601, UTC), "" if unknown. The
+    index's ``updated``, else the newest version's ``published``."""
+    return macro.updated or (macro.versions[0].published if macro.versions else "")
+
+
 def _permission_lines(declared: tuple[str, ...]) -> list[str]:
     from opensak.gui.dialogs.macro_manager import _PERMISSION_KEYS
 
@@ -236,7 +242,7 @@ def confirm_remove(parent: Optional[QWidget], name: str, lua: Path,
 
 # ── Browse ──────────────────────────────────────────────────────────────────
 
-(B_NAME, B_VERSION, B_AUTHOR, B_API, B_PERMISSIONS, B_STATUS) = range(6)
+(B_NAME, B_VERSION, B_UPDATED, B_AUTHOR, B_API, B_PERMISSIONS, B_STATUS) = range(7)
 _ID_ROLE = Qt.ItemDataRole.UserRole
 # The full list is in the tooltip and the details below the list.
 _MAX_PERMISSIONS_WIDTH = 220
@@ -278,7 +284,8 @@ class MacroBrowseDialog(QDialog):
         self._tree.setAlternatingRowColors(True)
         self._tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._tree.setHeaderLabels([
-            tr("col_name"), tr("macro_mgr_col_version"), tr("macro_mgr_col_author"),
+            tr("col_name"), tr("macro_mgr_col_version"), tr("macro_repo_col_updated"),
+            tr("macro_mgr_col_author"),
             tr("macro_mgr_col_api"), tr("macro_mgr_col_permissions"), tr("macro_repo_button"),
         ])
         self._tree.setSortingEnabled(True)
@@ -351,14 +358,16 @@ class MacroBrowseDialog(QDialog):
             perms = ", ".join([*macro.permissions,
                                *(["network: " + ", ".join(macro.network)] if macro.network
                                  else [])])
+            updated = updated_at(macro)
             item = QTreeWidgetItem([
-                macro.name, macro.version, macro.author,
+                macro.name, macro.version, updated[:10], macro.author,
                 "" if macro.requires_api is None else str(macro.requires_api), perms,
                 self._status(macro, installed),
             ])
             item.setData(B_NAME, _ID_ROLE, macro.id)
             item.setToolTip(B_NAME, macro.description)
             item.setToolTip(B_PERMISSIONS, perms)
+            item.setToolTip(B_UPDATED, updated)
             self._tree.addTopLevelItem(item)
             if macro.id == selected:
                 self._tree.setCurrentItem(item)
