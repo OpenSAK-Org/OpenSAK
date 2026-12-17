@@ -93,7 +93,87 @@ def test_html_functions_from_lua():
     ]
 
 
+@pytest.mark.parametrize("args, expected", [
+    ((12345.678, 1, "'"), "12'345.7"),
+    ((1234.5, 2, ".", ","), "1.234,50"),
+    ((2.5, 0), "3"),                        # half up, not to even
+    ((999.5, 0, ","), "1,000"),
+    ((2.675, 2), "2.68"),                   # as written, not as stored in binary
+    ((-0.4, 0), "0"),                       # no "-0"
+    ((-1234.5, None, "'"), "-1'234.5"),
+    ((1234567, None, " "), "1 234 567"),
+    ((0.333, None), "0.33"),                # without decimals as text()
+    ((3, 2), "3.00"),
+    ((123, 0, "'"), "123"),
+    ((1e20, 1, ","), "100,000,000,000,000,000,000.0"),
+    ((float("inf"), 2, "'"), "inf"),
+])
+def test_format_number(args, expected):
+    # #1432: fixed decimals, half up, thousands separator and decimal mark.
+    assert report_html.format_number(*args) == expected
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    ({"decimals": -1}, "decimals must be a whole number"),
+    ({"decimals": 11}, "decimals must be a whole number"),
+    ({"decimals": 1.5}, "decimals must be a whole number"),
+    ({"thousands": "1"}, "thousands must be a string"),
+    ({"thousands": "''''"}, "thousands must be a string"),
+    ({"decimal": ""}, "decimal must be a non-empty string"),
+    ({"thousands": ",", "decimal": ","}, "must differ"),
+])
+def test_format_number_errors(kwargs, message):
+    with pytest.raises(report_html.HtmlError, match=message):
+        report_html.format_number(1.5, **kwargs)
+
+
+def test_table_number_format():
+    # #1432: one consistent format per column; the column stays a number
+    # column (right-aligned) and the bars use the exact value.
+    rows = [{"y": "2024", "km": 12345.678, "n": 3, "s": "x"},
+            {"y": "2025", "km": 56.5, "n": 1234.25, "s": "1.5"}]
+    plain = report_html.table(rows, columns=["y", "km", "n", "s"], bars=["km"])
+    assert ">12345.68<" in plain and ">56.5<" in plain        # unchanged without options
+    out = report_html.table(rows, columns=["y", ["km", "Distance"], "n", "s"], bars=["km"],
+                            decimals={"km": 0}, thousands="'", decimal=",")
+    assert '<th class="num">Distance</th>' in out
+    assert '<td class="num">12&#x27;346</td>' in out and '<td class="num">57</td>' in out
+    assert '<td class="num">1&#x27;234,25</td>' in out    # not in decimals: up to 2
+    assert "<td>2024</td>" in out and "<td>1.5</td>" in out  # text stays as it is
+    assert "width:0.5%" in out                               # 56.5 / 12345.678
+    with pytest.raises(report_html.HtmlError, match="'kms' is not a column"):
+        report_html.table(rows, columns=["km"], decimals={"kms": 0})
+    with pytest.raises(report_html.HtmlError, match="decimals.km must be"):
+        report_html.table(rows, columns=["km"], decimals={"km": 20})
+    with pytest.raises(report_html.HtmlError, match="decimal must be"):
+        report_html.table([], columns=["km"], decimal="")
+
+
+def test_number_format_from_lua():
+    out = _run("""
+        print(opensak.text.format_number(12345.678, 1, "'"), opensak.text.format_number(2.5, 0),
+              opensak.text.format_number(1234.5, 2, ".", ","), opensak.text.format_number(7))
+        local rows = { { year = "2024", km = 1234.56, n = 3 }, { year = "2025", km = 7.2, n = 9 } }
+        local t = opensak.html.table(rows, { columns = { "year", {"km", "Distance, km"}, "n" },
+                                             decimals = { km = 0 }, thousands = "'", bars = { "n" } })
+        print(t:find('<td class="num">1&#x27;235</td>', 1, true) ~= nil,
+              t:find('<td class="num">7</td>', 1, true) ~= nil,
+              t:find('<th class="num">Distance, km</th>', 1, true) ~= nil)
+    """)
+    assert out == ["12'345.7\t3\t1.234,50\t7", "true\ttrue\ttrue"]
+
+
 @pytest.mark.parametrize("call, message", [
+    ('opensak.text.format_number("1")', "expects a number, got string"),
+    ('opensak.text.format_number(nil)', "expects a number, got nil"),
+    ('opensak.text.format_number(1, 11)', "decimals must be a whole number"),
+    ('opensak.text.format_number(1, 0, {})', "thousands must be a string .* got a table"),
+    ('opensak.html.table({ {n = 1} }, { columns = { "n" }, decimals = { 1 } })',
+     "decimals must be a table of field = digits"),
+    ('opensak.html.table({ {n = 1} }, { columns = { "n" }, decimals = { x = 1 } })',
+     "'x' is not a column"),
+    ('opensak.html.table({ {n = 1} }, { columns = { "n" }, thousands = 1 })',
+     "thousands must be a string"),
     ('opensak.html.escape({})', "expects a string"),
     ('opensak.html.table("x")', "expects a list of rows"),
     ('opensak.html.table({ 1 })', "row 1 is not a table"),

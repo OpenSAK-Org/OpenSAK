@@ -560,6 +560,22 @@ def _refresh_owned(execute: Executor, ids: set[int]) -> None:
 
 _FOUND_TYPES = ", ".join(f"'{t}'" for t in sorted(FOUND_LOG_TYPES))
 
+# The log totals of the caches in {ids} (":i0, :i1, …" from _chunks()), as
+# the importer derives them. Also used by the log purge (db/log_purge.py).
+LOG_TOTALS_SQL = (
+    "UPDATE caches SET "
+    "log_count = (SELECT COUNT(*) FROM logs WHERE logs.cache_id = caches.id), "
+    "last_log_date = (SELECT MAX(log_date) FROM logs WHERE logs.cache_id = caches.id), "
+    "last_found_date = (SELECT MAX(log_date) FROM logs WHERE logs.cache_id = caches.id "
+    f"  AND logs.log_type IN ({_FOUND_TYPES})), "
+    "last_four_logs = (SELECT group_concat(line, char(10)) FROM ("
+    "  SELECT strftime('%Y-%m-%dT%H:%M:%S', log_date) || char(9) || log_type "
+    "         || char(9) || COALESCE(finder, '') AS line "
+    "  FROM logs WHERE logs.cache_id = caches.id AND log_date IS NOT NULL "
+    "  ORDER BY log_date DESC LIMIT 4)) "
+    "WHERE id IN ({ids})"
+)
+
 
 def _refresh_logs(execute: Executor, ids: set[int]) -> None:
     """The log counts and dates, as the importer derives them."""
@@ -570,20 +586,7 @@ def _refresh_logs(execute: Executor, ids: set[int]) -> None:
 
     settings = get_settings()
     for marks, params in _chunks(ids):
-        execute(
-            "UPDATE caches SET "
-            "log_count = (SELECT COUNT(*) FROM logs WHERE logs.cache_id = caches.id), "
-            "last_log_date = (SELECT MAX(log_date) FROM logs WHERE logs.cache_id = caches.id), "
-            "last_found_date = (SELECT MAX(log_date) FROM logs WHERE logs.cache_id = caches.id "
-            f"  AND logs.log_type IN ({_FOUND_TYPES})), "
-            "last_four_logs = (SELECT group_concat(line, char(10)) FROM ("
-            "  SELECT strftime('%Y-%m-%dT%H:%M:%S', log_date) || char(9) || log_type "
-            "         || char(9) || COALESCE(finder, '') AS line "
-            "  FROM logs WHERE logs.cache_id = caches.id AND log_date IS NOT NULL "
-            "  ORDER BY log_date DESC LIMIT 4)) "
-            f"WHERE id IN ({marks})",
-            params,
-        )
+        execute(LOG_TOTALS_SQL.format(ids=marks), params)
         logs: dict[int, list[dict]] = {i: [] for i in params.values()}
         for cache_id, log_type, finder, finder_id in execute(
             f"SELECT cache_id, log_type, finder, finder_id FROM logs WHERE cache_id IN ({marks})",

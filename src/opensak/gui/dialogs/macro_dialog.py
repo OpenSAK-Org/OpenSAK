@@ -15,6 +15,10 @@ the file on disk and the editor text. Questions wait until the window is
 active, and the same check runs before saving and running, so an external
 change is never overwritten without asking.
 
+Code a macro hands over with opensak.new_macro() (#1424) opens as a new,
+unsaved macro, under a note naming the macro it came from; its suggested
+file name never names an existing file.
+
 Non-modal, so the cache list behind it can be watched while a macro changes
 the filter. The script runs synchronously on the GUI thread; the runtime's
 instruction limit guards against endless loops.
@@ -39,7 +43,7 @@ from opensak.gui.dialogs.macro_manager import shift_held
 from opensak.gui.dialogs.widgets import clamp_dialog_height_to_screen
 from opensak.lang import tr
 from opensak.macro import FolderApproval, MacroError, MacroHost, MacroRuntime, WriteApproval
-from opensak.macro.db_access import MacroChange, carry_over, source_hash
+from opensak.macro.db_access import MacroChange, carry_over, forget_unsaved, source_hash
 from opensak.macro.net_access import HostPermission
 from opensak.macro.permissions import FolderPermission
 from opensak.macro.metadata import parse_header
@@ -89,6 +93,21 @@ NEW_MACRO = f"""\
 
 _LUA_FILTER = "Lua (*.lua);;* (*)"
 
+# The note above code handed over by opensak.new_macro(): fixed colours, so
+# it reads the same in light and dark mode.
+_ORIGIN_NOTE_STYLE = "background: #fff3cd; color: #664d03; padding: 4px 6px;"
+
+
+def free_macro_name(folder: Path, name: str) -> Path:
+    """*folder*/*name*.lua, or name-2.lua, name-3.lua, ... if that exists:
+    the file name suggested for code from opensak.new_macro()."""
+    path = folder / f"{name}.lua"
+    n = 2
+    while path.exists():
+        path = folder / f"{name}-{n}.lua"
+        n += 1
+    return path
+
 
 class MacroDialog(QDialog):
     """Editor for Lua macros with a menu bar, toolbar, find/replace bar,
@@ -116,6 +135,9 @@ class MacroDialog(QDialog):
         # ran: its text is an edit of those, so a write approval of one of
         # them still counts (db_access.py). Reset when the file is (re)read.
         self._edited_from: set[str] = set()
+        # Suggested file name (without ".lua") of the unsaved code a macro
+        # handed over (opensak.new_macro()); None otherwise.
+        self._suggested_name: str | None = None
         self._checking_disk = False
         self._watcher = QFileSystemWatcher(self)
         # Editors often save by writing a temp file and renaming it, which
@@ -245,6 +267,11 @@ class MacroDialog(QDialog):
         editor_layout = QVBoxLayout(editor_box)
         editor_layout.setContentsMargins(0, 0, 0, 0)
         editor_layout.setSpacing(0)
+        self._origin_note = QLabel()
+        self._origin_note.setWordWrap(True)
+        self._origin_note.setStyleSheet(_ORIGIN_NOTE_STYLE)
+        self._origin_note.hide()
+        editor_layout.addWidget(self._origin_note)
         editor_layout.addWidget(self._editor)
         editor_layout.addWidget(self._find_bar)
 
@@ -294,18 +321,29 @@ class MacroDialog(QDialog):
         """Re-apply the Text size setting after Settings was saved."""
         self._editor.refresh_sizes()
 
-    def _set_text(self, text: str, path: Path | None) -> None:
+    def _set_text(self, text: str, path: Path | None, clear_output: bool = True) -> None:
         self._editor.setPlainText(text)
         self._editor.document().setModified(False)
-        self._output.clear()
+        if clear_output:
+            self._output.clear()
         self._disk_text = text if path else None
         self._edited_from = {source_hash(text)} if path else set()
+        self._suggested_name = None
+        self._origin_note.hide()
         self._set_path(path)
 
     def _set_path(self, path: Path | None) -> None:
         self._path = path
         self._watch()
-        name = path.name if path else tr("macro_untitled")
+        if path is not None:
+            self._suggested_name = None
+            self._origin_note.hide()
+        if path:
+            name = path.name
+        elif self._suggested_name:
+            name = f"{self._suggested_name}.lua"
+        else:
+            name = tr("macro_untitled")
         self.setWindowTitle(f"{name}[*] — {tr('macro_title')}")
         self.setWindowModified(self._editor.document().isModified())
         self._path_label.setText(str(path) if path else "")
@@ -336,7 +374,12 @@ class MacroDialog(QDialog):
         the user chose to discard the changes."""
         if not self._editor.document().isModified():
             return True
-        name = self._path.name if self._path else tr("macro_untitled")
+        if self._path:
+            name = self._path.name
+        elif self._suggested_name:
+            name = f"{self._suggested_name}.lua"
+        else:
+            name = tr("macro_untitled")
         buttons = QMessageBox.StandardButton
         answer = QMessageBox.question(
             self, tr("macro_unsaved_title"), tr("macro_unsaved_msg", name=name),
@@ -410,7 +453,12 @@ class MacroDialog(QDialog):
         return self._write(self._path)
 
     def _save_as(self) -> bool:
-        start = self._path or self._start_dir() / "macro.lua"
+        if self._path is not None:
+            start = self._path
+        elif self._suggested_name:
+            start = free_macro_name(self._start_dir(), self._suggested_name)
+        else:
+            start = self._start_dir() / "macro.lua"
         chosen, _ = QFileDialog.getSaveFileName(
             self, tr("macro_save_title"), str(start), _LUA_FILTER
         )
@@ -441,6 +489,34 @@ class MacroDialog(QDialog):
     def _open_macros_folder(self) -> None:
         from opensak.config import get_macros_dir
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(get_macros_dir())))
+
+    # -- Code from opensak.new_macro() -----------------------------------------
+
+    def show_new_macro(self, name: str, source: str, origin: Path | None) -> bool:
+        """Show *source*, handed over by the macro file *origin* (None: an
+        unsaved macro) with opensak.new_macro(), as a new unsaved macro
+        whose suggested file name is *name*.lua. Unsaved changes in the
+        editor are asked about first; if the user cancels, the code is
+        dropped and the output pane says so. False if it was dropped.
+
+        The approval of unsaved macros is dropped too (forget_unsaved):
+        it was given to code the user typed, not to this code."""
+        caller = origin.name if origin is not None else tr("macro_untitled")
+        if not self._maybe_save():
+            self._append_output(tr("macro_new_dropped", name=f"{name}.lua", origin=caller))
+            return False
+        forget_unsaved()
+        self._set_text(source, None, clear_output=False)
+        self._suggested_name = name
+        self._set_path(None)
+        # Unsaved: closing the editor or opening another macro asks first.
+        self._editor.document().setModified(True)
+        self._origin_note.setText(tr("macro_new_origin", origin=caller))
+        self._origin_note.show()
+        self._append_output(tr("macro_new_shown", name=f"{name}.lua", origin=caller))
+        self._editor.moveCursor(QTextCursor.MoveOperation.Start)
+        self._editor.setFocus()
+        return True
 
     # -- Changes on disk -------------------------------------------------------
 
