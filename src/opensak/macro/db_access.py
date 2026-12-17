@@ -49,9 +49,12 @@ Moving or renaming the file needs a new approval. Writing covers every
 database, but a macro still only ever writes the active one. An unsaved
 macro (an editor buffer without a file) can only be approved until
 OpenSAK closes; that approval is shared by all unsaved macros, whatever
-their code (they can only be typed in OpenSAK's editor), and a folder or
-web site can be allowed to it for one run only. A macro started with
-opensak.run_macro() needs its own approvals.
+their code (they are typed in OpenSAK's editor), and a folder or web site
+can be allowed to it for one run only. Code a macro hands to the editor
+(opensak.new_macro(), #1424) was not typed there, so the editor drops that
+approval when it shows such code (forget_unsaved()): its first run that
+writes asks again. A macro started with opensak.run_macro() needs its own
+approvals.
 
 Each record also keeps the macro's Version and declared permissions, so a
 changed macro can be described. Older versions stored only a list of paths
@@ -362,7 +365,7 @@ def is_approved(
     from an external editor, so a "while I edit it" approval counts."""
     key = macro_key(macro)
     if macro is None:
-        return key in _session      # only typed in OpenSAK's editor
+        return key in _session      # typed in OpenSAK's editor (forget_unsaved)
     edited_from = set(edited_from)
     if editing and _editing.get(key):
         return True
@@ -518,6 +521,13 @@ def restore_approvals(records: Iterable[Approval]) -> int:
     if count:
         _save(stored)
     return count
+
+
+def forget_unsaved() -> None:
+    """Drop the approval of unsaved macros (until OpenSAK closes): the
+    editor now holds code a macro handed to it (opensak.new_macro()), not
+    code the user typed, so its first run that writes asks again."""
+    _session.pop(_UNSAVED, None)
 
 
 def reset_session() -> None:
