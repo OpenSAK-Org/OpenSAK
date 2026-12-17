@@ -105,6 +105,8 @@ STRINGS: dict[str, str] = {
     "action_macro_manager":         "Správce maker…",
     "macro_mgr_title":              "Správce maker",
     "macro_mgr_search":             "Hledat v názvu, popisu, autorovi nebo souboru…  (Ctrl+F)",
+    "macro_mgr_show_examples":      "Zobrazit příklady",
+    "macro_mgr_show_examples_tip":  "Zobrazit ukázková makra ve složce examples",
     "macro_mgr_run_confirm":        "Spustit makro „{name}“?",
     "macro_mgr_col_version":        "Verze",
     "macro_mgr_col_author":         "Autor",

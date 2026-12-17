@@ -10,6 +10,8 @@ this OpenSAK does not know (or a site macros may never contact), is marked
 in the list. The permissions are only shown: OpenSAK asks for every write,
 folder and web site approval whatever the header says. The search box
 (Ctrl+F) narrows the list to the macros containing every word typed.
+The "Show examples" check box next to it hides the example macros copied
+into the examples subfolder, and the choice is remembered (#1440).
 
 Run runs the selected macro and shows its output and errors in the pane
 below; a double-click or Enter in the list asks first, so a stray click
@@ -46,7 +48,7 @@ from typing import Any, Callable, Optional
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QKeySequenceEdit,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QKeySequenceEdit,
     QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStyle, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -57,12 +59,18 @@ from opensak.macro import MacroError, MacroHost, MacroRuntime
 from opensak.macro.db_access import read_macro_source
 from opensak.macro.metadata import NO_PERMISSIONS, MacroInfo, discover_macros, read_metadata
 from opensak.macro.runtime import API_VERSION
+from opensak.settings_store import get_store
 
 # Columns of the macro list.
 (COL_NAME, COL_DESCRIPTION, COL_VERSION, COL_AUTHOR, COL_API, COL_PERMISSIONS, COL_SHORTCUT,
  COL_TOOLBAR, COL_FOLDER, COL_HEADLESS, COL_REPO) = range(11)
 
 _PATH_ROLE = Qt.ItemDataRole.UserRole
+# True for a macro in the examples subfolder (#1440).
+_EXAMPLE_ROLE = Qt.ItemDataRole.UserRole + 1
+
+# Whether the Macro manager lists the example macros (#1440).
+SHOW_EXAMPLES_KEY = "macro_manager.show_examples"
 
 # Keys a macro shortcut may use without Ctrl, Alt or Meta: F1–F35. A plain
 # letter would run the macro while the user types in the cache list.
@@ -196,6 +204,16 @@ class MacroManagerDialog(QDialog):
         act_find.triggered.connect(self._focus_search)
         self.addAction(act_find)
 
+        # #1440: the examples ("Open example" copies them into the examples
+        # subfolder) can be hidden so they don't clutter the list.
+        self._show_examples = QCheckBox(tr("macro_mgr_show_examples"))
+        self._show_examples.setToolTip(tr("macro_mgr_show_examples_tip"))
+        self._show_examples.setChecked(bool(get_store().get(SHOW_EXAMPLES_KEY, True)))
+        self._show_examples.toggled.connect(self._on_show_examples)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self._search, 1)
+        search_row.addWidget(self._show_examples)
+
         self._empty = QLabel(_empty_text())
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty.setWordWrap(True)
@@ -244,7 +262,7 @@ class MacroManagerDialog(QDialog):
         list_box = QWidget()
         list_layout = QVBoxLayout(list_box)
         list_layout.setContentsMargins(0, 0, 0, 0)
-        list_layout.addWidget(self._search)
+        list_layout.addLayout(search_row)
         list_layout.addWidget(self._tree, 1)
         list_layout.addWidget(self._empty, 1)
         list_layout.addWidget(self._path_label)
@@ -277,6 +295,7 @@ class MacroManagerDialog(QDialog):
 
         selected = self.selected_path()
         root = macros_dir()
+        examples = root / "examples"
         self._macros = discover_macros(root)
         self._match_index()
         warn = self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning)
@@ -292,6 +311,7 @@ class MacroManagerDialog(QDialog):
                 "" if info.error else "yes" if info.runs_headless else "no",
             ])
             item.setData(COL_NAME, _PATH_ROLE, str(info.path))
+            item.setData(COL_NAME, _EXAMPLE_ROLE, info.path.is_relative_to(examples))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(COL_TOOLBAR, Qt.CheckState.Checked if on_toolbar(info.path)
                                else Qt.CheckState.Unchecked)
@@ -327,6 +347,7 @@ class MacroManagerDialog(QDialog):
         has_macros = bool(self._macros)
         self._tree.setVisible(has_macros)
         self._search.setVisible(has_macros)
+        self._show_examples.setVisible(any(self._is_example(i) for i in self._items()))
         self._empty.setVisible(not has_macros)
         self._show_update_count()
         self._apply_search()
@@ -352,16 +373,29 @@ class MacroManagerDialog(QDialog):
         return [item for i in range(tree.topLevelItemCount())
                 if (item := tree.topLevelItem(i)) is not None]
 
+    @staticmethod
+    def _is_example(item: QTreeWidgetItem) -> bool:
+        return bool(item.data(COL_NAME, _EXAMPLE_ROLE))
+
+    def _on_show_examples(self, checked: bool) -> None:
+        """The "Show examples" check box: remember the choice and filter."""
+        get_store().set(SHOW_EXAMPLES_KEY, checked)
+        self._apply_search()
+
     def _focus_search(self) -> None:
         """Ctrl+F: put the cursor in the search box, its text selected."""
         self._search.setFocus()
         self._search.selectAll()
 
     def select_path(self, path: Path) -> bool:
-        """Select the macro *path* in the list; False if it is not listed."""
+        """Select the macro *path* in the list; False if it is not listed.
+        A hidden macro is shown: the search is cleared, and for an example
+        the examples are shown again."""
         for item in self._items():
             if Path(item.data(COL_NAME, _PATH_ROLE)) == Path(path):
                 if item.isHidden():
+                    if self._is_example(item):
+                        self._show_examples.setChecked(True)
                     self._search.clear()
                 self._tree.setCurrentItem(item)
                 return True
@@ -370,14 +404,17 @@ class MacroManagerDialog(QDialog):
     def _apply_search(self) -> None:
         """Show only the macros whose name, description, author, version,
         shortcut, folder or file name contain every word typed in the
-        search box (case-insensitive). A hidden macro is deselected."""
+        search box (case-insensitive), leaving out the examples while
+        "Show examples" is off. A hidden macro is deselected."""
         words = self._search.text().casefold().split()
+        show_examples = self._show_examples.isChecked()
         for item in self._items():
             text = " ".join(
                 [item.text(c) for c in range(self._tree.columnCount())]
                 + [Path(item.data(COL_NAME, _PATH_ROLE)).name]
             ).casefold()
-            hidden = not all(w in text for w in words)
+            hidden = (not all(w in text for w in words)
+                      or (not show_examples and self._is_example(item)))
             item.setHidden(hidden)
             if hidden and item.isSelected():
                 item.setSelected(False)

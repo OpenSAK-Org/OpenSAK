@@ -105,6 +105,8 @@ STRINGS: dict[str, str] = {
     "action_macro_manager":         "Gestionnaire de macros…",
     "macro_mgr_title":              "Gestionnaire de macros",
     "macro_mgr_search":             "Rechercher par nom, description, auteur ou fichier…  (Ctrl+F)",
+    "macro_mgr_show_examples":      "Afficher les exemples",
+    "macro_mgr_show_examples_tip":  "Afficher les macros d'exemple du dossier examples",
     "macro_mgr_run_confirm":        "Exécuter la macro « {name} » ?",
     "macro_mgr_col_version":        "Version",
     "macro_mgr_col_author":         "Auteur",

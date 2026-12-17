@@ -105,6 +105,8 @@ STRINGS: dict[str, str] = {
     "action_macro_manager":         "Makrohanterare…",
     "macro_mgr_title":              "Makrohanterare",
     "macro_mgr_search":             "Sök på namn, beskrivning, författare eller fil…  (Ctrl+F)",
+    "macro_mgr_show_examples":      "Visa exempel",
+    "macro_mgr_show_examples_tip":  "Visa exempelmakrona i mappen examples",
     "macro_mgr_run_confirm":        "Köra makrot ”{name}”?",
     "macro_mgr_col_version":        "Version",
     "macro_mgr_col_author":         "Författare",
