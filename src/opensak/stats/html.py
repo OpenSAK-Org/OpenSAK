@@ -11,8 +11,11 @@ own.
 from __future__ import annotations
 
 import math
+from decimal import ROUND_HALF_UP, Context, Decimal
 from html import escape as _escape
 from typing import Any, Mapping, Optional, Sequence
+
+from opensak.stats import colors as color_scale
 
 # The accent colour (light, dark): links and the bars of html.table{ bars = }.
 ACCENT_COLORS = ("#2a78d6", "#3987e5")
@@ -22,6 +25,9 @@ DARK_SERIES = ("#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9",
 # html.table{ bars = }: inline styles only, so the HTML also works where no
 # stylesheet is kept.
 BAR_WIDTH = 120
+# html.tabs(): the stylesheet shows the panel of the checked tab for this
+# many tabs (CSS cannot count, so there is one rule per position).
+MAX_TABS = 12
 
 PAGE_CSS = """\
 :root { --bg: #fcfcfb; --fg: #0b0b0b; --muted: #52514e; --line: #e4e3df;
@@ -49,8 +55,23 @@ th { color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; }
 svg { display: block; margin: 8px 0; }
 footer { margin-top: 40px; color: var(--muted); font-size: 13px; }
+.tabs { margin-top: 8px; }
+.tabs > input { position: absolute; opacity: 0; pointer-events: none; }
+.tabs > .tab { display: inline-block; padding: 6px 14px; margin: 0 2px 0 0; cursor: pointer;
+                border: 1px solid var(--line); border-bottom: none; border-radius: 6px 6px 0 0;
+                color: var(--muted); }
+.tabs > input:checked + .tab { color: var(--fg); font-weight: 600; background: var(--line); }
+.tabs > input:focus-visible + .tab { outline: 2px solid var(--accent); }
+.tabs > .tab-panel { display: none; border-top: 1px solid var(--line); padding-top: 8px; }
+%(tab_rules)s { display: block; }
+@media print {
+  .tabs > input, .tabs > .tab { display: none; }
+  .tabs > .tab-panel { display: block; border-top: none; }
+}
 """ % {"light": ACCENT_COLORS[0], "dark": ACCENT_COLORS[1],
-       "series": " ".join(f"--chart-color-{i + 2}: {c};" for i, c in enumerate(DARK_SERIES))}
+       "series": " ".join(f"--chart-color-{i + 2}: {c};" for i, c in enumerate(DARK_SERIES)),
+       "tab_rules": ",\n".join(f".tabs > input:nth-of-type({i}):checked ~ .tab-panel:nth-of-type({i})"
+                               for i in range(1, MAX_TABS + 1))}
 
 
 class HtmlError(ValueError):
@@ -79,6 +100,79 @@ def escape(value: Any) -> str:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+# format_number(): most digits after the decimal point, longest separator.
+MAX_DECIMALS = 10
+MAX_SEPARATOR = 3
+# Enough digits for the largest float (about 1.8e308) with MAX_DECIMALS.
+_DECIMAL_CONTEXT = Context(prec=400)
+
+
+def _shown(value: Any) -> str:
+    """*value* for an error message (a Lua table has no useful repr())."""
+    return repr(value) if value is None or isinstance(value, (str, int, float)) else "a table"
+
+
+def check_decimals(decimals: Any, what: str = "decimals") -> Optional[int]:
+    """*decimals* as an int from 0 to MAX_DECIMALS (None stays None)."""
+    if decimals is None:
+        return None
+    if isinstance(decimals, float) and decimals.is_integer():
+        decimals = int(decimals)
+    if not isinstance(decimals, int) or isinstance(decimals, bool) \
+            or not 0 <= decimals <= MAX_DECIMALS:
+        raise HtmlError(f"{what} must be a whole number from 0 to {MAX_DECIMALS}, "
+                        f"got {_shown(decimals)}")
+    return decimals
+
+
+def check_separator(value: Any, what: str, empty: bool) -> str:
+    """A thousands separator or decimal mark: a short string without digits."""
+    if not isinstance(value, str) or len(value) > MAX_SEPARATOR \
+            or (not value and not empty) or any(ch.isdigit() for ch in value):
+        need = "a string" if empty else "a non-empty string"
+        raise HtmlError(f"{what} must be {need} of at most {MAX_SEPARATOR} characters "
+                        f"without digits, got {_shown(value)}")
+    return value
+
+
+def format_number(
+    value: Any,
+    decimals: Optional[int] = None,
+    thousands: str = "",
+    decimal: str = ".",
+) -> str:
+    """*value* (a number) as text with *decimals* digits after the decimal
+    point, rounded half up (2.5 → "3"); without *decimals* as text() shows
+    it (up to 2 decimals, trailing zeros dropped). *thousands* is put
+    between groups of three digits, *decimal* is the decimal mark."""
+    if not _is_number(value):
+        raise HtmlError(f"format_number expects a number, got {_shown(value)}")
+    decimals = check_decimals(decimals)
+    thousands = check_separator(thousands, "thousands", empty=True)
+    decimal = check_separator(decimal, "decimal", empty=False)
+    if thousands and thousands == decimal:
+        raise HtmlError("thousands and decimal must differ")
+    if isinstance(value, float) and not math.isfinite(value):
+        return text(value)
+    if decimals is None:
+        shown = text(value)
+    else:
+        # repr() is the shortest text that gives the float back, so 2.675
+        # rounds to 2.68 as written, not to 2.67 as stored in binary.
+        exact = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+        shown = format(exact.quantize(Decimal(1).scaleb(-decimals), ROUND_HALF_UP,
+                                      context=_DECIMAL_CONTEXT), "f")
+    sign, digits = ("-", shown[1:]) if shown.startswith("-") else ("", shown)
+    whole, _, frac = digits.partition(".")
+    if not whole.strip("0") and not frac.strip("0"):
+        sign = ""                       # -0.4 with 0 decimals is "0", not "-0"
+    if thousands:
+        head = len(whole) % 3 or 3
+        whole = thousands.join([whole[:head]] + [whole[i:i + 3]
+                                                 for i in range(head, len(whole), 3)])
+    return sign + whole + (decimal + frac if frac else "")
 
 
 def _safe_url(value: Any) -> Optional[str]:
@@ -123,16 +217,36 @@ def table(
     caption: Optional[str] = None,
     bars: Optional[Sequence[str]] = None,
     color: Optional[str] = None,
+    decimals: Optional[Mapping[str, int]] = None,
+    thousands: Optional[str] = None,
+    decimal: Optional[str] = None,
 ) -> str:
     """*rows* as an HTML table. *columns* lists the fields to show, each a
     field name or {field, heading} (default: all fields, sorted). Number
     columns are right-aligned. *link* = {code = "url"} makes the code cell a
     link to the row's url field (http/https only). *bars* lists number
     fields that get a bar next to their value, scaled to the column's
-    largest value (in *color*)."""
+    largest value (in *color*). *decimals* = {field = n} shows the numbers
+    of a field with n decimals (format_number()); *thousands* and *decimal*
+    are the separators of all numbers in the table. They change only the
+    text of a cell: the value stays a number for alignment and bars."""
     if not isinstance(rows, (list, tuple)) or not all(isinstance(r, Mapping) for r in rows):
         raise HtmlError("rows must be a list of tables")
     cols = _columns(columns, rows)
+    if decimals is None:
+        decimals = {}
+    if not isinstance(decimals, Mapping) or not all(isinstance(k, str) for k in decimals):
+        raise HtmlError("decimals must be a table of field = digits, e.g. { sum = 0 }")
+    shown_fields = {field for field, _ in cols}
+    for field, digits in decimals.items():
+        if field not in shown_fields:
+            raise HtmlError(f"decimals: {field!r} is not a column of the table")
+        check_decimals(digits, f"decimals.{field}")
+    formatted = bool(decimals) or thousands is not None or decimal is not None
+    sep = "" if thousands is None else thousands
+    mark = "." if decimal is None else decimal
+    if formatted:
+        format_number(0, None, sep, mark)  # checks the separators before any row
     link = dict(link or {})
     bar_fields = list(bars or [])
     if not all(isinstance(b, str) for b in bar_fields):
@@ -159,7 +273,12 @@ def table(
     for row in rows:
         out.append("<tr>")
         for field, _ in cols:
-            cell = escape(row.get(field))
+            value = row.get(field)
+            if formatted and _is_number(value):
+                cell = _escape(format_number(value, decimals.get(field), sep, mark),
+                               quote=True)
+            else:
+                cell = escape(value)
             if field in link:
                 url = _safe_url(row.get(link[field]))
                 if url:
@@ -208,6 +327,42 @@ def columns(parts: Sequence[str]) -> str:
     return '<div class="columns">' + "".join(
         f"<div>{p}</div>" for p in _html_parts(parts, "columns")
     ) + "</div>"
+
+
+def tabs(items: Any, group: int = 1, open: Any = 1) -> str:
+    """*items* (a list of {label, body}) as tabs: one panel shown at a time,
+    tab number *open* (1 = the first) at the start. CSS only (radio buttons
+    and labels, no script); the rules are in the stylesheet of page().
+    *label* is escaped, *body* (a string or a list of strings) is put in as
+    it is. *group* numbers the ids (tabs<group>-<i>): give each call on one
+    page its own, so they never clash."""
+    if not isinstance(items, (list, tuple)) or not items:
+        raise HtmlError('tabs expects a list of { label = "...", body = "..." }')
+    if len(items) > MAX_TABS:
+        raise HtmlError(f"at most {MAX_TABS} tabs, got {len(items)}")
+    if isinstance(open, float) and open.is_integer():
+        open = int(open)
+    if isinstance(open, bool) or not isinstance(open, int) or not 1 <= open <= len(items):
+        raise HtmlError(f"open must be a tab number from 1 to {len(items)}, got {open!r}")
+    group_id = f"tabs{group}"
+    heads, panels = [], []
+    for i, item in enumerate(items, 1):
+        if not isinstance(item, Mapping):
+            raise HtmlError(f"tab {i} must be a table {{ label =, body = }}")
+        unknown = set(item) - {"label", "body"}
+        if unknown:
+            raise HtmlError(f"tab {i}: unknown key(s) {sorted(map(str, unknown))}; "
+                            "valid: body, label")
+        label = item.get("label")
+        if label is None or label == "":
+            raise HtmlError(f"tab {i} needs a label")
+        body = item.get("body")
+        parts = [] if body is None else _html_parts(body, f"the body of tab {i}")
+        checked = " checked" if i == open else ""
+        heads.append(f'<input type="radio" name="{group_id}" id="{group_id}-{i}"{checked}>'
+                     f'<label class="tab" for="{group_id}-{i}">{escape(label)}</label>')
+        panels.append(f'<div class="tab-panel">{"".join(parts)}</div>')
+    return '<div class="tabs">' + "".join(heads) + "".join(panels) + "</div>"
 
 
 def page(
@@ -259,11 +414,14 @@ def matrix(
     row_title: Optional[str] = None,
     col_title: Optional[str] = None,
     color: Optional[str] = None,
+    colors: Optional[Sequence[str]] = None,
 ) -> str:
     """A matrix (from stats.pivot) as an HTML table: the row and column
     values as headings, each cell shaded by its value (*shade*), shown as a
     share of all cells with *percent*, with a total row and column with
-    *totals*. Cells that are 0 stay empty. Inline styles only."""
+    *totals*. Cells that are 0 stay empty. *colors* (2 or 3 "#rrggbb")
+    shades from a colour scale instead of one colour: the smallest value
+    gets the first colour, the largest the last. Inline styles only."""
     if not isinstance(data, Mapping):
         raise HtmlError("matrix expects a table {rows =, cols =, cells =}, e.g. from stats.pivot")
     rows_, cols, cells = (data.get(k) for k in ("rows", "cols", "cells"))
@@ -277,7 +435,16 @@ def matrix(
     values = [[v if _is_number(v) else 0 for v in line] for line in cells]
     total = sum(sum(line) for line in values)
     top = max((v for line in values for v in line), default=0)
+    scale = None
+    if colors is not None:
+        if color is not None:
+            raise HtmlError("use either color or colors, not both")
+        try:
+            scale = color_scale.ColorScale(colors)
+        except color_scale.ColorScaleError as exc:
+            raise HtmlError(str(exc)) from None
     hex_color = _check_hex(color)
+    low, high = color_scale.scale_values(values)
 
     def show(v: float) -> str:
         if not v:
@@ -300,7 +467,10 @@ def matrix(
         out.append(f'<tr><th style="{cell_style}">{escape(r)}</th>')
         for v in line:
             style = cell_style
-            if shade and v > 0 and top > 0:
+            if shade and v > 0 and scale is not None:
+                fill = scale.at(color_scale.position(v, low, high))
+                style += f";background:{fill};color:{color_scale.ink(fill)}"
+            elif shade and v > 0 and top > 0:
                 alpha = 0.12 + 0.88 * v / top
                 style += f";background:{_rgba(hex_color, alpha)}"
                 if alpha > 0.55:
