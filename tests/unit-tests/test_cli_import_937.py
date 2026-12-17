@@ -375,18 +375,22 @@ def test_old_database_is_migrated_with_a_backup(capsys, tmp_path, nightly):
 def test_after_import_geocodes_and_recalculates_the_target(tmp_path, nightly, monkeypatch):
     from opensak.geo import reverse_geocode as geo
     calls = []
-    monkeypatch.setattr(geo, "rows_missing_location",
-                        lambda db_path: calls.append(("rows", db_path)) or ["row"])
+    # #1415: only the imported caches, with the fields of the options
+    # (default: all three, only empty ones).
+    monkeypatch.setattr(geo, "rows_for_codes",
+                        lambda codes, db_path, fields, only_empty: calls.append(
+                            ("rows", db_path, sorted(codes), fields, only_empty)) or ["row"])
     monkeypatch.setattr(geo, "reverse_geocode",
-                        lambda rows, db_path: calls.append(("geocode", db_path))
-                        or geo.UpdateLocationResult(updated=2))
+                        lambda rows, db_path, fields, only_empty: calls.append(
+                            ("geocode", db_path)) or geo.UpdateLocationResult(updated=2))
     monkeypatch.setattr(gpx_service, "recalculate_distances_for",
                         lambda db_path: calls.append(("distances", db_path)))
     files = collect_files([_pq_folder(tmp_path)])
     report = gpx_service.run_gpx_import(files, nightly.path, geocode=True)
     assert report.ok
-    assert calls == [("rows", nightly.path), ("geocode", nightly.path),
-                     ("distances", nightly.path)]
+    assert calls == [("rows", nightly.path, ["GC12345", "GC99999"],
+                      ("country", "state", "county"), True),
+                     ("geocode", nightly.path), ("distances", nightly.path)]
     assert "Locations: 2 updated" in "\n".join(report.summary_lines())
 
 

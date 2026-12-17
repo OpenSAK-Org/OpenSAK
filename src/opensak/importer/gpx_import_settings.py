@@ -9,9 +9,13 @@ kept as "… last used". from_dict() falls back to the default for every
 missing or invalid key, so older settings keep loading when options are
 added.
 
-Also the parts of an import the dialog and opensak.import_gpx() in Lua
-macros share: which files a settings' folders and files cover, and
-importing one GPX / zip file.
+The options of an import (GpxImportOptions, #1415) are part of the
+settings; they are the options of GSAK's Load GPX dialog that OpenSAK has.
+
+Also the parts of an import the dialog, the command line and
+opensak.import_gpx() in Lua macros share: which files a settings' folders
+and files cover, the steps before the files are imported, and importing
+one GPX / zip file.
 """
 
 from __future__ import annotations
@@ -30,6 +34,93 @@ if TYPE_CHECKING:
 # File types a folder entry imports.
 FOLDER_IMPORT_SUFFIXES = (".gpx", ".zip")
 
+# #1415: the fields the lookup after an import can fill (same order as
+# opensak.geo.reverse_geocode.LOCATION_FIELDS, which is not imported here to
+# keep this module light).
+LOCATION_FIELDS = ("country", "state", "county")
+
+
+@dataclass
+class GpxImportOptions:
+    """What an import does besides importing the files (#1415), as in
+    GSAK's Load GPX dialog. The defaults are what an import did before
+    there were options."""
+
+    # Set the user flag of every cache in the files, new and updated ones.
+    # Flags already set stay set.
+    set_user_flag: bool = False
+    # With set_user_flag only: a cache already in the database only gets
+    # the user flag; its data (and its waypoints) are not updated. New
+    # caches are added as usual.
+    user_flag_only_matched: bool = False
+    # With set_user_flag only: clear the user flag of every cache in the
+    # database before the files are imported.
+    clear_user_flags: bool = False
+    # #520: move the files imported without errors (and their waypoints
+    # files) to the trash when the import is finished. Never a permanent
+    # delete: a file that can't go to the trash is kept. Lua macros don't
+    # take it from a saved setting, only from their own options.
+    delete_files: bool = False
+    # #1415: which of country / state / county are looked up from the
+    # coordinates of the imported caches afterwards (none = no lookup), and
+    # whether only empty fields are filled ("nil" / "none" count as empty)
+    # or the chosen ones always replace the file's values. The defaults are
+    # what an import did before: all three, only empty ones.
+    location_fields: tuple[str, ...] = LOCATION_FIELDS
+    location_only_empty: bool = True
+
+    @property
+    def flag_only_matched(self) -> bool:
+        """user_flag_only_matched, in effect only with set_user_flag."""
+        return self.set_user_flag and self.user_flag_only_matched
+
+    @property
+    def clear_flags_first(self) -> bool:
+        """clear_user_flags, in effect only with set_user_flag."""
+        return self.set_user_flag and self.clear_user_flags
+
+    @property
+    def has_steps_before(self) -> bool:
+        """before_import() has something to do."""
+        return self.clear_flags_first
+
+    def to_dict(self) -> dict:
+        return {
+            "set_user_flag": self.set_user_flag,
+            "user_flag_only_matched": self.user_flag_only_matched,
+            "clear_user_flags": self.clear_user_flags,
+            "delete_files": self.delete_files,
+            "location_fields": list(self.location_fields),
+            "location_only_empty": self.location_only_empty,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "GpxImportOptions":
+        """The options in *data* (a settings dict); the default for every
+        missing or invalid one."""
+        defaults = cls()
+
+        def _flag(key: str) -> bool:
+            value = data.get(key)
+            return value if isinstance(value, bool) else getattr(defaults, key)
+
+        return cls(
+            set_user_flag=_flag("set_user_flag"),
+            user_flag_only_matched=_flag("user_flag_only_matched"),
+            clear_user_flags=_flag("clear_user_flags"),
+            delete_files=_flag("delete_files"),
+            location_fields=cls._location_fields(data.get("location_fields")),
+            location_only_empty=_flag("location_only_empty"),
+        )
+
+    @staticmethod
+    def _location_fields(value) -> tuple[str, ...]:
+        """The saved location fields in their fixed order; the default
+        (all three) when the key is missing or not a list."""
+        if not isinstance(value, list):
+            return LOCATION_FIELDS
+        return tuple(f for f in LOCATION_FIELDS if f in value)
+
 
 @dataclass
 class GpxImportSettings:
@@ -40,12 +131,15 @@ class GpxImportSettings:
     # Folders to import every GPX / zip file of (not subfolders); the files
     # are looked up at each import, so new ones are picked up.
     folders: list[str] = field(default_factory=list)
+    # Saved next to the keys above, not nested, so they stay readable.
+    options: GpxImportOptions = field(default_factory=GpxImportOptions)
 
     def to_dict(self) -> dict:
         return {
             "database": self.database,
             "files": list(self.files),
             "folders": list(self.folders),
+            **self.options.to_dict(),
         }
 
     @classmethod
@@ -58,6 +152,7 @@ class GpxImportSettings:
             database=database,
             files=cls._str_list(data.get("files")),
             folders=cls._str_list(data.get("folders")),
+            options=GpxImportOptions.from_dict(data),
         )
 
     @staticmethod
@@ -114,19 +209,87 @@ def companion_wpts(gpx_path: Path) -> Optional[Path]:
         return None
 
 
+def before_import(session: "Session", options: Optional[GpxImportOptions]) -> int:
+    """The steps of an import before its first file, on the database of
+    *session*: once per import, not per file. Today: clear the user flags
+    ("Clear all user flags first"). Returns how many caches changed."""
+    if options is not None and options.clear_flags_first:
+        from opensak.importer import clear_user_flags
+        return clear_user_flags(session)
+    return 0
+
+
+def files_to_trash(
+    done: "list[tuple[Path, ImportResult | None]]",
+) -> list[Path]:
+    """#520: the files "Delete files when finished" moves to the trash,
+    for the files of one import as (path, result; None = it failed).
+
+    A file goes when it was imported completely and without errors, with
+    the waypoints file imported with it. A file that imported nothing and
+    only gave warnings (#648) stays, and so does every file a failed one
+    used: a waypoints file shared by two GPX files goes only when both
+    went well. Folders are never moved, only the files in them.
+    """
+    wanted: list[Path] = []
+    keep: set[Path] = set()
+    for path, result in done:
+        files = [path]
+        if path.suffix.lower() == ".gpx":
+            wpts = companion_wpts(path)
+            if wpts is not None:
+                files.append(wpts)
+        good = (
+            result is not None and not result.errors and not result.cancelled
+            and not (result.warnings and not (
+                result.created or result.updated or result.flag_only or result.waypoints))
+        )
+        if good:
+            wanted += [f for f in files if f not in wanted]
+        else:
+            keep.update(files)
+    return [f for f in wanted if f not in keep]
+
+
+def move_to_trash(paths: list[Path]) -> tuple[list[Path], list[str]]:
+    """#520: move *paths* to the trash (recycle bin), each on its own.
+    Returns (the files moved, an error message per file that was kept).
+    A file that can't go to the trash is never deleted for good."""
+    try:
+        from send2trash import send2trash
+    except Exception as exc:     # not installed / no trash on this system
+        return [], [f"{p.name}: {exc}" for p in paths]
+    moved: list[Path] = []
+    errors: list[str] = []
+    for path in paths:
+        if not path.exists():
+            continue
+        try:
+            send2trash(str(path))
+        except Exception as exc:
+            errors.append(f"{path.name}: {exc}")
+        else:
+            moved.append(path)
+    return moved, errors
+
+
 def import_file(
     path: Path,
     session: "Session | None" = None,
     progress_cb: Optional[Callable[[int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
+    options: Optional[GpxImportOptions] = None,
 ) -> "ImportResult":
     """Import one GPX file (with its companion waypoints file) or PQ zip
     into the database of *session* (default: the active one). Raises
-    ValueError for another file type. *should_cancel*: see import_gpx()."""
+    ValueError for another file type. *should_cancel* and *options*: see
+    import_gpx(); run before_import() first, once per import."""
     from opensak.importer import import_gpx, import_zip
     from opensak.utils.utils import ImportType, get_import_type
 
     if get_import_type(path) == ImportType.GPX:
         return import_gpx(path, session, wpts_path=companion_wpts(path),
-                          progress_cb=progress_cb, should_cancel=should_cancel)
-    return import_zip(path, session, progress_cb=progress_cb, should_cancel=should_cancel)
+                          progress_cb=progress_cb, should_cancel=should_cancel,
+                          options=options)
+    return import_zip(path, session, progress_cb=progress_cb, should_cancel=should_cancel,
+                      options=options)

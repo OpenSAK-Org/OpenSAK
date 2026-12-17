@@ -48,10 +48,14 @@ class ReverseGeocodeWorker(QThread):
     all_done  = Signal(object)    # UpdateLocationResult
     cancelled = Signal(object)    # UpdateLocationResult
 
-    def __init__(self, rows: list[_CacheRow], *, parent=None, db_path=None):
+    def __init__(self, rows: list[_CacheRow], *, parent=None, db_path=None,
+                 fields=None, only_empty: bool = False):
         super().__init__(parent)
         self._rows = rows
         self._db_path = db_path
+        # #1415: see reverse_geocode() (None = all three, as this dialog does).
+        self._fields = fields
+        self._only_empty = only_empty
         self._cancel = False
 
     def request_cancel(self) -> None:
@@ -62,6 +66,8 @@ class ReverseGeocodeWorker(QThread):
             self._rows, self._db_path,
             on_row=self.row_done.emit,
             is_cancelled=lambda: self._cancel,
+            fields=self._fields,
+            only_empty=self._only_empty,
         )
         (self.cancelled if result.cancelled else self.all_done).emit(result)
 

@@ -31,6 +31,8 @@ from opensak.export.gpx_content import (
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
 
+    from opensak.importer.gpx_import_settings import GpxImportOptions
+
 logger = logging.getLogger(__name__)
 
 
@@ -1106,11 +1108,13 @@ def _add_file_waypoint(session: Session, cache_id: int, parent_gc: Optional[str]
 
 
 def _insert_extra_wpts(session: Session, extra_wpts: list, commit_every: int = 500,
-                       unmatched: Optional[list[str]] = None) -> int:
+                       unmatched: Optional[list[str]] = None,
+                       keep_ids: Optional[set[int]] = None) -> int:
     """Insert/update extra (inline) waypoints.
 
     Issue #648: waypoints whose cache isn't in the database are skipped; their
-    codes are added to *unmatched* so the import can say so.
+    codes are added to *unmatched* so the import can say so. #1415: the
+    waypoints of the caches in *keep_ids* are left as they are.
 
     Builds one suffix→cache_id lookup in RAM to avoid a LIKE query per waypoint,
     and deletes all stale waypoints for the affected caches in a single batched
@@ -1128,6 +1132,8 @@ def _insert_extra_wpts(session: Session, extra_wpts: list, commit_every: int = 5
     # Group waypoints per suffix.
     wpts_by_suffix: dict[str, list] = {}
     for wp in extra_wpts:
+        if keep_ids and suffix_to_cache_id.get(wp["suffix"]) in keep_ids:
+            continue
         wpts_by_suffix.setdefault(wp["suffix"], []).append(wp)
 
     # One batched delete of every affected cache's stale waypoints, chunked to
@@ -1925,14 +1931,46 @@ def _db_error(data: dict, source: str, exc: Exception) -> str:
               error=getattr(exc, "orig", None) or exc)
 
 
+def _flag_only_matched(
+    session: Session,
+    batch: list[dict],
+    existing_ids: dict[str, int],
+    options: "Optional[GpxImportOptions]",
+    result: "ImportResult",
+    flagged_ids: set[int],
+) -> list[dict]:
+    """#1415, "If matched, only update the user flag": set the user flag of
+    the caches of *batch* that are in the database already and leave their
+    data alone. Their ids are added to *flagged_ids*, so their waypoints are
+    left alone too. Returns the rest of the batch, to import as usual."""
+    if options is None or not options.flag_only_matched:
+        return batch
+    rest: list[dict] = []
+    ids: list[int] = []
+    for data in batch:
+        cid = existing_ids.get(data["gc_code"])
+        if cid is None:
+            rest.append(data)
+        elif cid not in flagged_ids:
+            flagged_ids.add(cid)
+            ids.append(cid)
+    for i in range(0, len(ids), 500):
+        session.query(Cache).filter(Cache.id.in_(ids[i:i + 500])).update(
+            {Cache.user_flag: True}, synchronize_session=False)
+    result.flag_only += len(ids)
+    return rest
+
+
 def _flush_cache_batch(
     session: Session,
     batch: list[dict],
     source: str,
     existing_ids: dict[str, int],
     result: "ImportResult",
+    set_user_flag: bool = False,
 ) -> None:
     """Persist a batch of parsed cache dicts, updating *result* counts in place.
+    *set_user_flag* (#1415): set the user flag of every cache saved.
 
     Fast path: the whole batch runs under a single ``SAVEPOINT``. A per-cache
     ``begin_nested()`` is the single most expensive part of a large import (the
@@ -1955,14 +1993,18 @@ def _flush_cache_batch(
         pending: list[tuple[Cache, bool]] = []
         for data in batch:
             cache, created = _upsert_cache(session, data, source, existing_ids)
+            if set_user_flag:
+                cache.user_flag = True
             pending.append((cache, created))
         sp.commit()  # RELEASE — flushes, assigning new primary keys
     except Exception:
         sp.rollback()
-        _flush_cache_batch_isolated(session, batch, source, existing_ids, result)
+        _flush_cache_batch_isolated(session, batch, source, existing_ids, result,
+                                    set_user_flag)
         return
 
     for cache, created in pending:
+        result.gc_codes.add(cache.gc_code)
         if created:
             result.created += 1
             existing_ids[cache.gc_code] = cache.id
@@ -1976,13 +2018,17 @@ def _flush_cache_batch_isolated(
     source: str,
     existing_ids: dict[str, int],
     result: "ImportResult",
+    set_user_flag: bool = False,
 ) -> None:
     """Replay a batch one cache at a time so a single bad cache only skips itself."""
     for data in batch:
         cell = session.begin_nested()
         try:
             cache, created = _upsert_cache(session, data, source, existing_ids)
+            if set_user_flag:
+                cache.user_flag = True
             cell.commit()
+            result.gc_codes.add(cache.gc_code)
             if created:
                 result.created += 1
                 existing_ids[cache.gc_code] = cache.id
@@ -1998,11 +2044,13 @@ def _link_extra_waypoints(
     session: Session,
     extra: dict[str, list[dict]],
     unmatched: Optional[list[str]] = None,
+    keep_ids: Optional[set[int]] = None,
 ) -> int:
     """
     Match parsed companion (-wpts.gpx) waypoints to caches already in the DB and
     insert them. The link is "gc_code ends with suffix" (e.g. waypoint 'PK2345'
-    → cache 'GC12345'). Returns number of waypoints inserted.
+    → cache 'GC12345'). Returns number of waypoints inserted. #1415: the
+    waypoints of the caches in *keep_ids* are left as they are.
 
     Instead of a ``LIKE '%suffix'`` full-table scan per suffix, the caches are
     loaded once and indexed by their trailing characters per suffix-length, so
@@ -2029,6 +2077,8 @@ def _link_extra_waypoints(
     for suffix in extra:
         pair = tail_index.get(len(suffix), {}).get(suffix)
         if pair is not None:
+            if keep_ids and pair[0] in keep_ids:
+                continue
             resolved[suffix] = pair[0]
             resolved_gc[suffix] = pair[1]
         else:
@@ -2073,6 +2123,16 @@ def _link_extra_waypoints(
     return count
 
 
+def clear_user_flags(session: Session) -> int:
+    """#1415, "Clear all user flags first": clear the user flag of every
+    cache in the database of *session* and commit. Returns how many were
+    set."""
+    count = session.query(Cache).filter(Cache.user_flag.is_(True)).update(
+        {Cache.user_flag: False}, synchronize_session=False)
+    session.commit()
+    return count
+
+
 # ── Public API ────────────────────────────────────────────────────────────────
 
 MAX_ERRORS_SHOWN = 5
@@ -2086,6 +2146,12 @@ class ImportResult:
         self.updated:   int = 0
         self.skipped:   int = 0
         self.waypoints: int = 0
+        # #1415: caches already in the database that only got the user flag
+        # ("If matched, only update the user flag"), not in `updated`.
+        self.flag_only: int = 0
+        # #1415: the caches the import saved (new and updated), for the
+        # steps after it (country / state / county lookup).
+        self.gc_codes: set[str] = set()
         self.errors:    list[str] = []
         self.warnings:  list[str] = []
         # #1265: stopped early by should_cancel(); what was committed stays.
@@ -2110,6 +2176,8 @@ class ImportResult:
             f"  Waypoints added: {self.waypoints}",
             f"  Skipped        : {self.skipped}",
         ]
+        if self.flag_only:
+            lines.append(f"  Only flagged   : {self.flag_only}")
         if self.warnings:
             for w in self.warnings:
                 lines.append(f"  ⚠ {w}")
@@ -2254,6 +2322,7 @@ def import_gpx(
     progress_cb=None,
     batch_size: int = 200,
     should_cancel: Optional[Callable[[], bool]] = None,
+    options: "Optional[GpxImportOptions]" = None,
 ) -> ImportResult:
     """
     Import a single GPX file into the database using streaming for high performance.
@@ -2265,12 +2334,17 @@ def import_gpx(
     *should_cancel* (#1265) is asked after each committed batch; once it
     returns True the import stops there and result.cancelled is set — the
     caches committed so far stay, the extra waypoints are not linked.
+
+    *options* (#1415): what the import does besides importing, see
+    GpxImportOptions; None = the defaults.
     """
     from opensak.db.database import make_session
 
     result = ImportResult()
     source = gpx_path.name
     db_session = make_session(_bind_of(session))
+    set_flag = options is not None and options.set_user_flag
+    flagged_ids: set[int] = set()   # caches that only got the user flag
 
     extra_wpts: list = []
     processed_count = 0
@@ -2323,7 +2397,10 @@ def import_gpx(
 
                 # Flush a full batch to disk and clear the session to save RAM.
                 if len(batch) >= batch_size:
-                    _flush_cache_batch(db_session, batch, source, existing_ids, result)
+                    batch = _flag_only_matched(db_session, batch, existing_ids,
+                                               options, result, flagged_ids)
+                    _flush_cache_batch(db_session, batch, source, existing_ids, result,
+                                       set_flag)
                     custom_values.collect(batch)
                     batch.clear()
                     db_session.commit()
@@ -2339,7 +2416,9 @@ def import_gpx(
             return result
 
         # Flush the trailing partial batch and commit the remainder.
-        _flush_cache_batch(db_session, batch, source, existing_ids, result)
+        batch = _flag_only_matched(db_session, batch, existing_ids,
+                                   options, result, flagged_ids)
+        _flush_cache_batch(db_session, batch, source, existing_ids, result, set_flag)
         custom_values.collect(batch)
         batch.clear()
         db_session.commit()
@@ -2357,7 +2436,8 @@ def import_gpx(
                     unique_wpts.append(wp)
             
             unmatched: list[str] = []
-            result.waypoints += _insert_extra_wpts(db_session, unique_wpts, unmatched=unmatched)
+            result.waypoints += _insert_extra_wpts(db_session, unique_wpts, unmatched=unmatched,
+                                                   keep_ids=flagged_ids)
             db_session.commit()
             _report_unmatched_wpts(result, unmatched)
 
@@ -2368,7 +2448,8 @@ def import_gpx(
                 extra_data = _parse_extra_waypoints(wpts_tree)
                 companion_unmatched: list[str] = []
                 result.waypoints += _link_extra_waypoints(
-                    db_session, extra_data, unmatched=companion_unmatched)
+                    db_session, extra_data, unmatched=companion_unmatched,
+                    keep_ids=flagged_ids)
                 db_session.commit()
                 _report_unmatched_wpts(result, companion_unmatched)
             except Exception as e:
@@ -2388,6 +2469,7 @@ def import_zip(
     session: Session | None = None,
     progress_cb=None,
     should_cancel: Optional[Callable[[], bool]] = None,
+    options: "Optional[GpxImportOptions]" = None,
 ) -> ImportResult:
     """
     High-performance parallel ZIP import.
@@ -2397,7 +2479,7 @@ def import_zip(
     2. Write all parsed data to the database sequentially (IO-bound, single session).
 
     *should_cancel* is as for import_gpx(): asked after parsing and after
-    each committed batch.
+    each committed batch. *options*: as for import_gpx().
     """
     from concurrent.futures import ThreadPoolExecutor
     from opensak.db.database import make_session
@@ -2452,17 +2534,21 @@ def import_zip(
         db_session = make_session(_bind_of(session))
         existing_ids = _load_existing_gc_map(db_session)
         custom_values = _CustomValueImport(db_session)
+        set_flag = options is not None and options.set_user_flag
+        flagged_ids: set[int] = set()   # caches that only got the user flag
         _enter_bulk_import_pragmas(db_session)
         try:
             for gpx_path, caches, extra_wpts in parsed_files:
                 source = gpx_path.name
 
                 for i in range(0, len(caches), 200):
+                    chunk = _flag_only_matched(db_session, caches[i:i + 200], existing_ids,
+                                               options, overall_result, flagged_ids)
                     _flush_cache_batch(
-                        db_session, caches[i:i + 200], source,
-                        existing_ids, overall_result,
+                        db_session, chunk, source,
+                        existing_ids, overall_result, set_flag,
                     )
-                    custom_values.collect(caches[i:i + 200])
+                    custom_values.collect(chunk)
                     db_session.commit()
                     custom_values.flush(existing_ids)
                     if _cancelled():
@@ -2482,7 +2568,8 @@ def import_zip(
                             unique_wpts.append(wp)
                     zip_unmatched: list[str] = []
                     overall_result.waypoints += _insert_extra_wpts(
-                        db_session, unique_wpts, unmatched=zip_unmatched)
+                        db_session, unique_wpts, unmatched=zip_unmatched,
+                        keep_ids=flagged_ids)
                     db_session.commit()
                     _report_unmatched_wpts(overall_result, zip_unmatched)
 
@@ -2495,7 +2582,8 @@ def import_zip(
                     companion_data = _parse_extra_waypoints(wpts_tree)
                     zip_companion_unmatched: list[str] = []
                     overall_result.waypoints += _link_extra_waypoints(
-                        db_session, companion_data, unmatched=zip_companion_unmatched)
+                        db_session, companion_data, unmatched=zip_companion_unmatched,
+                        keep_ids=flagged_ids)
                     db_session.commit()
                     _report_unmatched_wpts(overall_result, zip_companion_unmatched)
                 except Exception as e:

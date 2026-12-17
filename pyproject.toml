@@ -43,6 +43,8 @@ dependencies = [
     "lupa>=2.0,<3",
     # Regex for macros (opensak.re): timeout= stops catastrophic backtracking
     "regex>=2024.4",
+    # #520: imported files go to the trash / recycle bin, never deleted for good
+    "send2trash>=1.8,<3",
 ]
 
 [project.optional-dependencies]
