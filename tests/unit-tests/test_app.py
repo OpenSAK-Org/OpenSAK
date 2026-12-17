@@ -234,6 +234,9 @@ def test_main_smoke(qapp, monkeypatch):
 
         def show_database_fallback_notice(self):  # issue #1045
             notices.append("fallback")
+
+        def suggest_log_purge(self):  # issue #1310
+            notices.append("log purge")
     monkeypatch.setattr("opensak.gui.mainwindow.MainWindow", FakeWindow)
     from opensak import crash_report
     reported = []
@@ -256,6 +259,6 @@ def test_main_smoke(qapp, monkeypatch):
         crash_report.shutdown()
     # The startup notices run one after another from a single timer; a
     # failing one is reported and doesn't hide the rest.
-    assert notices == ["premigration", "fallback", "crash"]
+    assert notices == ["premigration", "fallback", "log purge", "crash"]
     assert len(reported) == 1 and reported[0].endswith("RuntimeError: broken notice")
     assert lock_calls == ["hold", "release"]
