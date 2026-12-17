@@ -17,6 +17,7 @@ class ImportType(Enum):
     """Supported import file formats."""
     GPX = auto()
     ZIP = auto()
+    LOC = auto()   # #1460
 
 
 class LogType(IntEnum):

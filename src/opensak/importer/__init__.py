@@ -1191,8 +1191,11 @@ def _parse_loc_waypoint(wpt_el) -> Optional[dict]:
     if not gc_code.startswith("GC"):
         return None
 
-    # Cache display name is the CDATA text content of <name>
-    cache_name = name_el.text.strip() if name_el.text else gc_code
+    # Cache display name is the CDATA text content of <name>: a label such
+    # as "Name by Owner (D/T)" (#1460, see _parse_loc_label()).
+    label = name_el.text.strip() if name_el.text else ""
+    cache_name, owner, difficulty, terrain = _parse_loc_label(label)
+    cache_name = cache_name or gc_code
 
     coord_el = wpt_el.find("coord")
     if coord_el is None:
@@ -1212,10 +1215,10 @@ def _parse_loc_waypoint(wpt_el) -> Optional[dict]:
         "container":         None,
         "latitude":          lat,
         "longitude":         lon,
-        "difficulty":        None,
-        "terrain":           None,
-        "placed_by":         None,
-        "owner_name":        None,
+        "difficulty":        difficulty,
+        "terrain":           terrain,
+        "placed_by":         owner,
+        "owner_name":        owner,
         "owner_id":          None,
         "hidden_date":       None,
         "available":         True,
@@ -1230,7 +1233,39 @@ def _parse_loc_waypoint(wpt_el) -> Optional[dict]:
         "attributes":        [],
         "logs":              [],
         "trackables":        [],
+        # #1460: all of the above is only for a new cache. A cache already in
+        # the database gets nothing but the coordinates (import_loc() drops
+        # those too when it has corrected coordinates) and keeps its
+        # waypoints, attributes and trackables (see _upsert_cache()).
+        "only_fields":       frozenset({"latitude", "longitude"}),
+        "carries_waypoints": False,
     }
+
+
+# "Name by Owner (D/T)" as OpenSAK's and GSAK's LOC export write it, or
+# "Name by Owner" as geocaching.com does. The last " by " splits, so a name
+# with " by " in it stays whole.
+_LOC_LABEL_RE = re.compile(
+    r"^(?P<name>.+) by (?P<owner>.*?)"
+    r"(?: \((?P<d>[1-5](?:\.[05])?)/(?P<t>[1-5](?:\.[05])?)\))?$"
+)
+
+
+def _parse_loc_label(
+    label: str,
+) -> tuple[str, Optional[str], Optional[float], Optional[float]]:
+    """(name, owner, difficulty, terrain) from the label of a .loc waypoint
+    (#1460). A label without " by " is all name."""
+    m = _LOC_LABEL_RE.match(label)
+    if m is None:
+        return label, None, None, None
+    d, t = m.group("d"), m.group("t")
+    return (
+        m.group("name").strip(),
+        m.group("owner").strip() or None,
+        float(d) if d else None,
+        float(t) if t else None,
+    )
 
 
 # ── DB upsert ─────────────────────────────────────────────────────────────────
@@ -1338,13 +1373,19 @@ def _upsert_cache(
     else:
         existing = session.query(Cache).filter_by(gc_code=gc_code).first()
     created = existing is None
+    # #1460: the fields a source carries for a cache already in the database
+    # (None = all of them). A .loc carries only the coordinates: the rest of
+    # its data dict is defaults for a new cache and must not overwrite an
+    # existing one, nor may its empty attribute and trackable lists.
+    only_fields = data.get("only_fields") if existing is not None else None
 
     if existing is None:
         cache = Cache(gc_code=gc_code)
         session.add(cache)
     else:
         cache = existing
-        # Clear old child records so they are rebuilt fresh.
+        # Clear old child records so they are rebuilt fresh. (Waypoints only
+        # when the source carries waypoints at all, see below.)
         # synchronize_session=False skips the SELECT-then-evaluate the ORM would
         # otherwise run to keep in-memory objects in sync — we never load these
         # collections during import, so there is nothing in the identity map to
@@ -1360,13 +1401,18 @@ def _upsert_cache(
         # Logs are now merged further down: matching log_id's are updated in
         # place, new ones are added, and anything already in the database
         # that isn't in this file is left untouched.
-        session.query(Attribute).filter_by(cache_id=cache.id).delete(synchronize_session=False)
-        session.query(Trackable).filter_by(cache_id=cache.id).delete(synchronize_session=False)
+        if only_fields is None:
+            session.query(Attribute).filter_by(cache_id=cache.id).delete(synchronize_session=False)
+            session.query(Trackable).filter_by(cache_id=cache.id).delete(synchronize_session=False)
         # #1388: only the waypoints that came from a file; user waypoints stay
         # and still count.
-        session.query(Waypoint).filter_by(
-            cache_id=cache.id, created_by_user=False
-        ).delete(synchronize_session=False)
+        # #694: a source without any waypoints (a GGZ written without child
+        # waypoints, e.g. by another tool) sets "carries_waypoints" to False
+        # and keeps the file waypoints an earlier Pocket Query brought in.
+        if data.get("carries_waypoints", True):
+            session.query(Waypoint).filter_by(
+                cache_id=cache.id, created_by_user=False
+            ).delete(synchronize_session=False)
         cache.waypoint_count = session.query(Waypoint).filter_by(cache_id=cache.id).count()
         session.flush()
 
@@ -1388,7 +1434,8 @@ def _upsert_cache(
             "long_description",  "long_desc_html",
             "encoded_hints",
         ):
-            setattr(cache, field, data.get(field))
+            if only_fields is None or field in only_fields:
+                setattr(cache, field, data.get(field))
 
     # Issue #695: the real Geocaching.com numeric cache ID (used e.g. in
     # GPX/GGZ export). Historically parsed from the GPX but never stored,
@@ -1622,7 +1669,8 @@ def _upsert_cache(
     # Mirrors log_count above: old trackables were deleted at the start of
     # this function (re-import), so the length of the list we just added
     # from the GPX equals the new total trackable count for this cache.
-    cache.trackable_count = len(data.get("trackables", []))
+    if only_fields is None:
+        cache.trackable_count = len(data.get("trackables", []))
 
     # ── Found by me (sym=Geocache Found) + found_date fra brugerens log ────────
     # Vi sætter kun found=True hvis GPX'en eksplicit markerer cachen som fundet
@@ -2383,6 +2431,17 @@ def import_gpx(
 
     return result
 
+_GGZ_INDEX = "index/com/garmin/geocaches/v0/index.xml"
+
+
+def _is_ggz(zip_path: Path, names: list[str]) -> bool:
+    """True for a GGZ (#694): a .ggz file, or a zip with the Garmin GGZ index
+    (a GGZ renamed to .zip)."""
+    return zip_path.suffix.lower() == ".ggz" or any(
+        n.replace("\\", "/").lower().endswith(_GGZ_INDEX) for n in names
+    )
+
+
 def import_zip(
     zip_path: Path,
     session: Session | None = None,
@@ -2390,7 +2449,8 @@ def import_zip(
     should_cancel: Optional[Callable[[], bool]] = None,
 ) -> ImportResult:
     """
-    High-performance parallel ZIP import.
+    High-performance parallel ZIP import: a Pocket Query zip (GPX files at
+    the top level) or a GGZ (GPX files under data/, see _is_ggz()).
 
     Strategy:
     1. Parse all GPX files in parallel threads (CPU-bound, no DB access).
@@ -2412,10 +2472,14 @@ def import_zip(
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         with zipfile.ZipFile(zip_path, "r") as zf:
+            is_ggz = _is_ggz(zip_path, zf.namelist())
             zf.extractall(tmp)
 
+        # Issue #694: a GGZ keeps its GPX file(s) under data/ next to a
+        # Garmin index (index/com/garmin/geocaches/v0/index.xml), which is
+        # not needed here. A PQ zip has its GPX files at the top level.
         # Classify GPX files by content, not by name.
-        all_gpx = sorted(tmp.glob("*.gpx"))
+        all_gpx = sorted(tmp.rglob("*.gpx") if is_ggz else tmp.glob("*.gpx"))
         companions = [f for f in all_gpx if _is_companion_gpx(f)]
         gpx_files  = [f for f in all_gpx if f not in set(companions)]
 
@@ -2447,6 +2511,14 @@ def import_zip(
 
         if _cancelled():
             return overall_result
+
+        # #694: a GGZ doesn't have to carry child waypoints (OpenSAK's export
+        # writes them, other tools may not). One without any must not delete
+        # the waypoints the caches already have from a Pocket Query.
+        if is_ggz and not companions and not any(extra for _, _, extra in parsed_files):
+            for _, caches, _ in parsed_files:
+                for data in caches:
+                    data["carries_waypoints"] = False
 
         # Step 2: Write all parsed cache data sequentially (single session).
         db_session = make_session(_bind_of(session))
@@ -2511,13 +2583,27 @@ def import_zip(
 
     return overall_result
 
-def import_loc(loc_path: Path, session: Session) -> ImportResult:
+def import_loc(
+    loc_path: Path,
+    session: Session | None = None,
+    progress_cb=None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+) -> ImportResult:
     """
     Import a .loc file into the database.
 
-    .loc files only contain GC code, name, and coordinates.
+    .loc files only contain GC code, a label and coordinates.
     A warning is added to the result informing the user about missing data.
+
+    Issue #1460: a cache already in the database keeps all its data; only
+    its coordinates are updated, and not when it has corrected coordinates
+    (OpenSAK's and GSAK's LOC export write the corrected ones). New caches
+    are created from the label (see _parse_loc_label()). As for import_gpx(),
+    a session of its own is used, on the database of *session* if given;
+    *should_cancel* is asked after each cache.
     """
+    from opensak.db.database import make_session
+
     result = ImportResult()
     source = loc_path.name
 
@@ -2528,6 +2614,52 @@ def import_loc(loc_path: Path, session: Session) -> ImportResult:
     except etree.XMLSyntaxError as e:
         result.errors.append(tr("import_err_fatal_parse", file=loc_path.name, error=e))
         return result
+
+    root = tree.getroot()
+    db_session = make_session(_bind_of(session))
+    try:
+        for done, wpt_el in enumerate(root.iter("waypoint"), start=1):
+            try:
+                data = _parse_loc_waypoint(wpt_el)
+            except Exception as e:
+                name_el = wpt_el.find("name")
+                code = name_el.get("id") if name_el is not None else None
+                result.errors.append(_parse_error(source, code, wpt_el.sourceline, e))
+                result.skipped += 1
+                continue
+
+            if data is None:
+                result.skipped += 1
+                continue
+
+            existing = db_session.query(Cache).filter_by(gc_code=data["gc_code"]).first()
+            if existing is not None and existing.user_note is not None                     and existing.user_note.is_corrected:
+                data["only_fields"] = frozenset()
+
+            try:
+                with db_session.begin_nested():
+                    _, created = _upsert_cache(db_session, data, source)
+                if created:
+                    result.created += 1
+                else:
+                    result.updated += 1
+            except Exception as e:
+                result.errors.append(_db_error(data, source, e))
+                result.skipped += 1
+
+            if progress_cb is not None:
+                progress_cb(done)
+            if should_cancel is not None and should_cancel():
+                result.cancelled = True
+                break
+        db_session.commit()
+    except Exception:
+        db_session.rollback()
+        raise
+    finally:
+        db_session.close()
+
+    return result
 
     root = tree.getroot()
 

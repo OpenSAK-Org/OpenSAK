@@ -136,7 +136,7 @@ def test_empty_folder_is_not_an_error(manager, tmp_path):
     (tmp_path / "empty").mkdir()
     _, out = _run('local r = opensak.import_gpx("empty") print(r.ok, #r.files)', tmp_path)
     assert out[-1] == "true\t0"
-    assert "no .gpx or .zip files to import" in out[1]
+    assert "no .gpx, .zip, .ggz or .loc files to import" in out[1]
 
 
 def test_prints_the_summary(manager, tmp_path):
@@ -238,7 +238,7 @@ def test_folder_is_approved_once(manager, tmp_path):
 
 @pytest.mark.parametrize("source, options, message", [
     ('"nope"', "nil", "neither a saved import setting nor an existing file"),
-    ('"notes.txt"', "nil", "is not a .gpx or .zip file"),
+    ('"notes.txt"', "nil", "is not a .gpx, .zip, .ggz or .loc file"),
     ('""', "nil", "expects the name of a saved import setting"),
     ('"pq"', "{ bogus = 1 }", "unknown option"),
     ('"pq"', "{ quiet = 1 }", "quiet must be true or false"),

@@ -113,9 +113,9 @@ class TestGetImportType:
     def test_full_path_zip(self):
         assert get_import_type(Path("/tmp/exports/batch.zip")) == ImportType.ZIP
 
-    def test_unsupported_loc_raises(self):
-        with pytest.raises(ValueError, match="Unsupported file format"):
-            get_import_type(Path("caches.loc"))
+    def test_loc_extension(self):
+        # #1460: .loc files are imported (they used to be rejected here).
+        assert get_import_type(Path("caches.LOC")) == ImportType.LOC
 
     def test_unsupported_txt_raises(self):
         with pytest.raises(ValueError, match="Unsupported file format"):
