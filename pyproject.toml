@@ -50,7 +50,7 @@ dev = [
     "pytest>=8.0,<10",
     "pytest-cov>=5.0,<8",
     "pytest-qt>=4.0,<5",
-    "mypy>=1.8,<2.5",
+    "mypy>=1.8,<2.6",
     "pillow>=10.0,<14",
     # tools/boundaries/osm_extract.py (boundary data from OpenStreetMap, #968)
     "osmium>=4.0,<5",
