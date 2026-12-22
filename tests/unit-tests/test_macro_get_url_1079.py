@@ -28,8 +28,16 @@ from opensak.utils import flags
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    # Request path (with its query) → set once /slow or /drip is busy with it
+    busy: dict[str, threading.Event] = {}
+
     def log_message(self, *args):
         pass
+
+    def _mark_busy(self) -> None:
+        event = self.busy.get(self.path)
+        if event is not None:
+            event.set()
 
     def _send(self, status: int, body: bytes, content_type: str = "text/plain",
               headers: dict | None = None) -> None:
@@ -67,6 +75,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/big":
             self._send(200, b"x" * 200_000)
         elif path == "/slow":
+            self._mark_busy()
             time.sleep(2)
             self._send(200, b"late")
         elif path == "/drip":
@@ -78,6 +87,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for _ in range(100):
                     self.wfile.write(b"y" * 64 * 1024)
                     self.wfile.flush()
+                    self._mark_busy()
                     time.sleep(0.05)
             except OSError:
                 pass
@@ -474,15 +484,34 @@ def test_bad_options(server, options, why):
         run(Host(), f'opensak.get_url("{url(server, "/")}", {options})')
 
 
+def _seconds_to_cancel(server, path: str) -> float:
+    """Get *path*, cancel the run once the server is busy with the request,
+    and return how long the run took to end after that. A cancel on a timer
+    can come before run() has started, which clears it (#1468)."""
+    path += "?cancel"       # not a late request of another test
+    busy = Handler.busy[path] = threading.Event()
+    rt = MacroRuntime(Host(), output=lambda _text: None)
+    cancelled: list[float] = []
+
+    def cancel() -> None:
+        if busy.wait(30):
+            cancelled.append(time.monotonic())
+            rt.cancel()
+
+    thread = threading.Thread(target=cancel, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(MacroError, match="cancelled"):
+            rt.run(f'opensak.get_url("{url(server, path)}")')
+        ended = time.monotonic()
+    finally:
+        del Handler.busy[path]
+    thread.join(5)
+    return ended - cancelled[0]
+
+
 def test_cancel_stops_a_running_download(server, public):
-    host = Host()
-    out: list[str] = []
-    rt = MacroRuntime(host, output=out.append)
-    threading.Timer(0.3, rt.cancel).start()
-    started = time.monotonic()
-    with pytest.raises(MacroError, match="cancelled"):
-        rt.run(f'opensak.get_url("{url(server, "/drip")}")')
-    assert time.monotonic() - started < 3       # the whole body takes 5 s
+    assert _seconds_to_cancel(server, "/drip") < 3      # the whole body takes 5 s
 
 
 def test_cancel_in_the_progress_window(server, public):
@@ -584,12 +613,7 @@ def test_cancel_in_the_progress_window_does_not_wait_for_the_server(server, publ
 
 
 def test_cancel_does_not_wait_for_the_server(server, public):
-    rt = MacroRuntime(Host(), output=lambda _text: None)
-    threading.Timer(0.3, rt.cancel).start()
-    started = time.monotonic()
-    with pytest.raises(MacroError, match="cancelled"):
-        rt.run(f'opensak.get_url("{url(server, "/slow")}")')
-    assert time.monotonic() - started < 1.5     # /slow answers after 2 s
+    assert _seconds_to_cancel(server, "/slow") < 1.5    # /slow answers after 2 s
 
 
 def test_web_site_questions_are_asked_on_the_macros_thread(server, public, tmp_path):
