@@ -207,23 +207,28 @@ def confirm_install(
 
 
 def confirm_remove(parent: Optional[QWidget], name: str, lua: Path,
-                   withdrawn: bool = False) -> Optional[bool]:
-    """Ask before removing the macro *lua*. None on Cancel, else whether
+                   withdrawn: bool = False, unsaved: bool = False) -> Optional[bool]:
+    """Ask before deleting the macro *lua*. None on Cancel, else whether
     its data (companion database, saved settings) is deleted too (a
-    separate check box, off)."""
+    separate check box, off). *unsaved*: it is open in the macro editor
+    with unsaved changes, which would be lost."""
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle(tr("macro_repo_remove_title"))
     box.setTextFormat(Qt.TextFormat.PlainText)
     box.setText(tr("macro_repo_remove_withdrawn_msg" if withdrawn else "macro_repo_remove_msg",
                    name=name, path=_shown(lua)))
-    box.setInformativeText(tr("macro_repo_remove_hint"))
+    hints = [tr("macro_repo_remove_hint" if repo.record_for(lua) is not None
+                else "macro_repo_remove_hint_local")]
+    if unsaved:
+        hints.insert(0, tr("macro_repo_remove_unsaved"))
+    box.setInformativeText("\n\n".join(hints))
     data = repo.data_files(lua)
     check: Optional[QCheckBox] = None
     if data:
         check = QCheckBox(tr("macro_repo_remove_data", file=", ".join(_shown(p) for p in data)))
         box.setCheckBox(check)
-    btn_remove = box.addButton(tr("settings_folder_perm_remove"), QMessageBox.ButtonRole.DestructiveRole)
+    btn_remove = box.addButton(tr("delete"), QMessageBox.ButtonRole.DestructiveRole)
     btn_keep = box.addButton(tr("macro_repo_keep_btn" if withdrawn else "cancel"),
                              QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(btn_keep)

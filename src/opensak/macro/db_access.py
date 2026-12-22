@@ -291,6 +291,18 @@ def save_always_approved(paths: Iterable[str]) -> None:
     _save(a for a in current if macro_key(a.path) in wanted)
 
 
+def forget(macro: str | Path) -> None:
+    """The macro file *macro* was deleted: drop everything it was allowed,
+    also until OpenSAK closes, so a new macro at its path starts without."""
+    key = macro_key(macro)
+    _session.pop(key, None)
+    _editing.pop(key, None)
+    records = approvals()
+    kept = [a for a in records if macro_key(a.path) != key]
+    if len(kept) != len(records):
+        _save(kept)
+
+
 def _matches(approval: Optional[Approval], sha: str, edited_from: Iterable[str]) -> bool:
     return approval is not None and (approval.sha256 == sha or approval.sha256 in edited_from)
 
