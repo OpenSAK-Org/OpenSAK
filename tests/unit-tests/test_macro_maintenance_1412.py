@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -312,25 +311,37 @@ def test_the_windows_keep_painting_while_compacting(active, tmp_path, monkeypatc
     real = maintenance.vacuum_file
     gui_thread = threading.get_ident()
     threads = []
+    repaints = []
+    repainted = threading.Event()
 
     def slow(path, **kwargs):
+        # As long as three repaints take, however slow the machine is.
         threads.append(threading.get_ident())
-        time.sleep(0.4)
+        repainted.wait(10)
         return real(path, **kwargs)
+
+    def on_keep_alive():
+        if threads:
+            repaints.append(threading.get_ident())
+        if len(repaints) >= 3:
+            repainted.set()
 
     monkeypatch.setattr(maintenance, "vacuum_file", slow)
     host = Host()
+    host.on_keep_alive = on_keep_alive
     _run("opensak.maintenance.compact{ force = true }", tmp_path, host)
-    assert host.kept_alive >= 3
+    assert repainted.is_set()       # three repaints while it was compacting
+    assert set(repaints) == {gui_thread}
     assert threads and threads[0] != gui_thread
 
 
 def test_cancel_ends_the_macro_after_the_step(active, tmp_path, monkeypatch):
     real = maintenance.vacuum_file
     done = []
+    cancelled = threading.Event()
 
     def slow(path, **kwargs):
-        time.sleep(0.3)
+        cancelled.wait(10)
         result = real(path, **kwargs)
         done.append(result.status)
         return result
@@ -338,7 +349,12 @@ def test_cancel_ends_the_macro_after_the_step(active, tmp_path, monkeypatch):
     monkeypatch.setattr(maintenance, "vacuum_file", slow)
     host = Host()
     runtimes: list[MacroRuntime] = []
-    host.on_keep_alive = lambda: runtimes[0].cancel()
+
+    def on_keep_alive():
+        runtimes[0].cancel()
+        cancelled.set()
+
+    host.on_keep_alive = on_keep_alive
     with pytest.raises(MacroError, match="cancelled"):
         _run('opensak.maintenance.compact{ force = true } print("after")', tmp_path,
              host, runtimes)
