@@ -639,3 +639,29 @@ def test_shortcut_run_error_offers_edit(window, macros_dir, monkeypatch):
     assert shown and "boom.lua" in shown[0]
     assert edit.call_args.args[0] == macro
     assert "boom.lua:1:" in edit.call_args.args[1]
+
+
+def test_deleting_a_macro_frees_its_shortcut_and_button(window, macros_dir, monkeypatch):
+    """#1382: also the main window's shortcut action and toolbar button go,
+    and an editor that has the macro open starts a new one."""
+    import opensak.gui.dialogs.macro_repository as mr
+    from opensak.macro.toolbar import set_on_toolbar
+
+    lua = _lua(macros_dir / "mine.lua")
+    set_macro_shortcut(lua, "Ctrl+Alt+9")
+    set_on_toolbar(lua, True)
+    window._macro_shortcuts_changed()
+    assert len(window._macro_shortcut_actions) == len(window._macro_toolbar_actions) == 1
+    window._edit_macro(lua)
+    window._macro_dialog._editor.insertPlainText("-- edit\n")
+    asked = []
+
+    def confirm(*_args, unsaved=False):
+        asked.append(unsaved)
+        return False                                # yes, but keep its data
+
+    monkeypatch.setattr(mr, "confirm_remove", confirm)
+    assert window._macro_manager_instance().remove_macro(lua)
+    assert asked == [True]
+    assert window._macro_shortcut_actions == [] and window._macro_toolbar_actions == []
+    assert window._macro_dialog.path is None

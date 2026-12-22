@@ -3895,6 +3895,8 @@ class MainWindow(QMainWindow):
                 shortcuts_changed=self._macro_shortcuts_changed,
                 edit_macro=self._edit_macro,
                 toolbar_changed=self._macro_toolbar_changed,
+                unsaved_in_editor=self._macro_unsaved_in_editor,
+                macro_deleted=self._macro_deleted,
             )
         return self._macro_manager
 
@@ -3911,6 +3913,16 @@ class MainWindow(QMainWindow):
         self._open_macro_dialog()
         if self._macro_dialog.open_path(path) and error:
             self._macro_dialog.show_error(error)
+
+    def _macro_unsaved_in_editor(self, path) -> bool:
+        editor = getattr(self, "_macro_dialog", None)
+        return editor is not None and editor.has_unsaved_changes(path)
+
+    def _macro_deleted(self, path) -> None:
+        """Macro *path* was deleted in the Macro manager."""
+        editor = getattr(self, "_macro_dialog", None)
+        if editor is not None:
+            editor.macro_deleted(path)
 
     def _macro_shortcuts_changed(self) -> None:
         """A shortcut was set in the Macro manager: the shortcut actions, and

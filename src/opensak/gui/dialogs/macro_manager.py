@@ -28,9 +28,13 @@ The OpenSAK-Macros button (#1342) checks the shared macro repository for
 updates, updates macros installed from it, and browses and installs the
 macros published there; the OpenSAK-Macros column shows where each local
 macro stands (see opensak.macro.repository). The right-click menu of a
-macro has Update, Remove and Stop tracking / Track again. Downloads run in
+macro has Update, Delete and Stop tracking / Track again. Downloads run in
 the background (macro_repository.start_task()); nothing is installed,
-updated or removed without asking.
+updated or deleted without asking.
+
+Delete (button, Del key, right-click menu) deletes any macro in the list,
+the user's own as well as one from OpenSAK-Macros (#1382); its data only
+if the user ticks that.
 
 Whether Shift is held is read when the user starts the macro (shift_held()),
 before any question, and passed on for opensak.shift_key() (#1038).
@@ -111,7 +115,10 @@ class MacroManagerDialog(QDialog):
     *shortcuts_changed()* is called after a shortcut was set or removed;
     *toolbar_changed()* after a macro was put on or taken off the toolbar;
     *edit_macro(path, error)* opens *path* in the editor, showing *error*
-    (a Lua error message) when not None.
+    (a Lua error message) when not None;
+    *unsaved_in_editor(path)* tells whether *path* is open in the editor
+    with unsaved changes; *macro_deleted(path)* is called after the macro
+    file *path* was deleted.
     """
 
     def __init__(
@@ -122,6 +129,8 @@ class MacroManagerDialog(QDialog):
         shortcuts_changed: Optional[Callable[[], None]] = None,
         edit_macro: Optional[Callable[[Path, Optional[str]], None]] = None,
         toolbar_changed: Optional[Callable[[], None]] = None,
+        unsaved_in_editor: Optional[Callable[[Path], bool]] = None,
+        macro_deleted: Optional[Callable[[Path], None]] = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(tr("macro_mgr_title"))
@@ -139,6 +148,8 @@ class MacroManagerDialog(QDialog):
         self._shortcuts_changed = shortcuts_changed or (lambda: None)
         self._toolbar_changed = toolbar_changed or (lambda: None)
         self._edit_macro = edit_macro or (lambda _path, _error: None)
+        self._unsaved_in_editor = unsaved_in_editor or (lambda _path: False)
+        self._macro_deleted = macro_deleted or (lambda _path: None)
         self._macros: list[MacroInfo] = []
         # Where each local macro stands against OpenSAK-Macros (#1342), once
         # an index was fetched this session.
@@ -182,6 +193,12 @@ class MacroManagerDialog(QDialog):
         self._tree.itemChanged.connect(self._on_item_changed)
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._context_menu)
+        # Only while the list has the focus: Del in the search box edits text.
+        self._act_delete = QAction(tr("delete"), self._tree)
+        self._act_delete.setShortcuts(QKeySequence.StandardKey.Delete)
+        self._act_delete.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        self._act_delete.triggered.connect(self._delete_selected)
+        self._tree.addAction(self._act_delete)
         header_item = self._tree.headerItem()
         if header_item is not None:
             header_item.setToolTip(COL_TOOLBAR, tr("macro_mgr_toolbar_tip"))
@@ -217,6 +234,7 @@ class MacroManagerDialog(QDialog):
         self._btn_run = button(tr("macro_btn_run"), self._run_selected)
         self._btn_edit = button(tr("edit"), self._edit_selected)
         self._btn_shortcut = button(tr("macro_mgr_shortcut"), self._set_shortcut)
+        self._btn_delete = button(tr("delete"), self._delete_selected)
         # #1342: the shared macro repository.
         self._btn_repo = QPushButton(tr("macro_repo_button"))
         self._btn_repo.setAutoDefault(False)
@@ -235,7 +253,8 @@ class MacroManagerDialog(QDialog):
         btn_close = button(tr("close"), self.close)
 
         buttons = QHBoxLayout()
-        for btn in (self._btn_run, self._btn_edit, self._btn_shortcut, self._btn_repo):
+        for btn in (self._btn_run, self._btn_edit, self._btn_shortcut, self._btn_delete,
+                    self._btn_repo):
             buttons.addWidget(btn)
         buttons.addStretch(1)
         for btn in (btn_folder, btn_reload, btn_close):
@@ -395,6 +414,8 @@ class MacroManagerDialog(QDialog):
         path = self.selected_path()
         for btn in (self._btn_run, self._btn_edit, self._btn_shortcut):
             btn.setEnabled(path is not None)
+        # Not during a download, which may be about to write the macro.
+        self._btn_delete.setEnabled(path is not None and not self._busy)
         self._path_label.setText(str(path) if path else "")
 
     def _open_folder(self) -> None:
@@ -544,6 +565,7 @@ class MacroManagerDialog(QDialog):
     def _set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
         self._btn_repo.setEnabled(not busy)
+        self._update_buttons()
         if message:
             self._append_output(message)
 
@@ -782,27 +804,52 @@ class MacroManagerDialog(QDialog):
         self._browse.activateWindow()
 
     def remove_macro(self, path: Path, withdrawn: bool = False) -> bool:
-        """Remove macro *path* after asking (its data only if ticked)."""
+        """Delete macro *path* after asking (its data only if ticked)."""
         from opensak.gui.dialogs.macro_repository import confirm_remove
         from opensak.macro import repository as repo
 
+        if self._busy:
+            return False
         info = self._info(path)
         name = info.name if info else path.stem
-        delete_data = confirm_remove(self, name, path, withdrawn)
+        delete_data = confirm_remove(self, name, path, withdrawn,
+                                     unsaved=self._unsaved_in_editor(path))
         if delete_data is None:
             return False
         try:
             result = repo.remove(path, delete_data)
         except OSError as exc:
-            self._append_output(tr("macro_repo_remove_failed", name=name, msg=str(exc)))
+            text = tr("macro_repo_remove_failed", name=name, msg=str(exc))
+            self._append_output(text)
+            if not path.exists():       # only something next to it is left
+                self._after_delete(path)
+            QMessageBox.warning(self, tr("macro_mgr_title"), text)
             return False
         self._append_output(tr("macro_repo_removed", name=name))
         for kept in result.kept:
             self._append_output(tr("macro_repo_kept", file=str(kept)))
         for kept in result.kept_data:
             self._append_output(tr("macro_repo_kept_data", file=str(kept)))
-        self.reload()
+        self._after_delete(path)
         return True
+
+    def _after_delete(self, path: Path) -> None:
+        """Everything that showed the deleted macro *path* lets go of it."""
+        if self._last_error and self._last_error[0] == path:
+            self._last_error = None
+        self._macro_deleted(path)
+        self._shortcuts_changed()
+        self._toolbar_changed()
+        self.reload()
+        self._reload_browse()
+
+    def _delete_selected(self) -> None:
+        from opensak.macro import repository as repo
+
+        path = self.selected_path()
+        if path is not None:
+            status = self._statuses.get(path)
+            self.remove_macro(path, status is not None and status.state == repo.WITHDRAWN)
 
     def set_tracking(self, path: Path, tracked: bool) -> None:
         from opensak.macro import repository as repo
@@ -822,16 +869,16 @@ class MacroManagerDialog(QDialog):
             act = menu.addAction(tr("macro_repo_update_one"))
             act.triggered.connect(lambda: self.update_macros([path]))
         if status is not None and status.from_index:
-            act = menu.addAction(tr("macro_repo_remove_one"))
-            act.triggered.connect(
-                lambda: self.remove_macro(path, status.state == repo.WITHDRAWN))
             act = menu.addAction(tr("macro_repo_stop_tracking"))
             act.triggered.connect(lambda: self.set_tracking(path, False))
         elif status is not None and status.state == repo.UNTRACKED:
             act = menu.addAction(tr("macro_repo_track_again"))
             act.triggered.connect(lambda: self.set_tracking(path, True))
-        if menu.isEmpty():
-            return
+        menu.addSeparator()
+        act = menu.addAction(tr("delete"))
+        act.setEnabled(not self._busy)
+        act.triggered.connect(lambda: self.remove_macro(
+            path, status is not None and status.state == repo.WITHDRAWN))
         viewport = self._tree.viewport()
         menu.exec(viewport.mapToGlobal(pos) if viewport is not None else pos)
 
