@@ -657,13 +657,18 @@ def clear_cache_rows(db_path: Path) -> int:
         conn.close()
 
 
-def copy_rows(source_db: Path, target_db: Path, codes: Iterable[str]) -> int:
+def copy_rows(source_db: Path, target_db: Path, codes: Iterable[str],
+              renamed: Optional[dict[str, str]] = None, create_fields: bool = True) -> int:
     """
     Copy the rows of the caches *codes* from the companion of *source_db* to
     the companion of *target_db*, replacing the target's rows for those
     codes (the caches themselves were just replaced there). The target's
     companion and missing tables (with their indexes and registry row) are
     created first; columns the target table lacks are left out.
+
+    *renamed* maps the codes that have another code in the target to it
+    (#1499). With *create_fields* off, custom fields the target lacks are
+    not created there, and their values are left out.
 
     Call it after the caches are committed to the target. Never raises: the
     caches are copied already, so a problem is logged and the rows that
@@ -685,8 +690,14 @@ def copy_rows(source_db: Path, target_db: Path, codes: Iterable[str]) -> int:
     except sqlite3.Error as exc:
         logger.warning("companion: cannot read %s to copy rows: %s", source, exc)
         return 0
+    from opensak.db import custom_fields
+    if not create_fields and not exists(target_db):
+        tables = [t for t in tables if t[0] != custom_fields.VALUES_TABLE]
     if not tables:
         return 0
+    renamed = renamed or {}
+    same = [c for c in codes if c not in renamed]
+    renamed = {c: renamed[c] for c in codes if c in renamed}
 
     try:
         target = create(target_db)
@@ -704,21 +715,29 @@ def copy_rows(source_db: Path, target_db: Path, codes: Iterable[str]) -> int:
         conn.execute(f"ATTACH DATABASE ? AS {_SOURCE_ALIAS}", (str(source),))
         # Custom fields (#1028): the target needs the fields before their
         # values, or columns it lacks would be left out below.
-        from opensak.db import custom_fields
         try:
-            with conn:
-                custom_fields.copy_definitions(conn, _SOURCE_ALIAS)
-            custom_fields.changed(target_db)
+            if create_fields:
+                with conn:
+                    custom_fields.copy_definitions(conn, _SOURCE_ALIAS)
+                custom_fields.changed(target_db)
         except sqlite3.Error as exc:
             logger.warning("companion: custom field definitions not copied to %s: %s",
                            target, exc)
         for name, column in tables:
-            try:
-                with conn:
-                    copied += _copy_table(conn, name, column, codes)
-            except sqlite3.Error as exc:
-                logger.warning("companion: rows of table %s not copied to %s: %s",
-                               name, target, exc)
+            if (name == custom_fields.VALUES_TABLE and not create_fields
+                    and not _has_table(conn, name)):
+                continue
+            # Separate transactions: a table whose rows can't be stored twice
+            # still gets those of the caches that keep their code.
+            for part, new_codes in ((same, None), (list(renamed), renamed)):
+                if not part:
+                    continue
+                try:
+                    with conn:
+                        copied += _copy_table(conn, name, column, part, new_codes)
+                except sqlite3.Error as exc:
+                    logger.warning("companion: rows of table %s not copied to %s: %s",
+                                   name, target, exc)
     except sqlite3.Error as exc:
         logger.warning("companion: cannot copy rows from %s to %s: %s", source, target, exc)
     finally:
@@ -726,7 +745,8 @@ def copy_rows(source_db: Path, target_db: Path, codes: Iterable[str]) -> int:
     return copied
 
 
-def _copy_table(conn: sqlite3.Connection, name: str, column: str, codes: list[str]) -> int:
+def _copy_table(conn: sqlite3.Connection, name: str, column: str, codes: list[str],
+                renamed: Optional[dict[str, str]] = None) -> int:
     src = _SOURCE_ALIAS
     if not _has_table(conn, name):
         for (sql,) in conn.execute(
@@ -744,11 +764,29 @@ def _copy_table(conn: sqlite3.Connection, name: str, column: str, codes: list[st
         logger.warning("companion: table %s in the target has no column %s — rows not copied",
                        name, column)
         return 0
-    columns = ", ".join(
-        _q(row[1]) for row in conn.execute(f"PRAGMA {src}.table_info({_q(name)})")
+    info = [
+        row for row in conn.execute(f"PRAGMA {src}.table_info({_q(name)})").fetchall()
         if str(row[1]).lower() in target_columns
-    )
+    ]
     copied = 0
+    if renamed:
+        # The target may have the original's rows as well, so a row number of
+        # the table's own (INTEGER PRIMARY KEY) is given out anew.
+        keys = [row for row in info if row[5]]
+        own_id = (keys[0][1] if len(keys) == 1 and str(keys[0][2]).upper() == "INTEGER"
+                  else None)
+        names = [row[1] for row in info if row[1] != own_id]
+        columns = ", ".join(_q(n) for n in names)
+        values = ", ".join("?" if n.lower() == column.lower() else _q(n) for n in names)
+        for code in codes:
+            conn.execute(f"DELETE FROM main.{_q(name)} WHERE {_q(column)} = ?", (renamed[code],))
+            cursor = conn.execute(
+                f"INSERT INTO main.{_q(name)} ({columns}) SELECT {values} "
+                f"FROM {src}.{_q(name)} WHERE {_q(column)} = ?", (renamed[code], code),
+            )
+            copied += max(cursor.rowcount, 0)
+        return copied
+    columns = ", ".join(_q(row[1]) for row in info)
     for chunk in _chunks(codes):
         marks = ", ".join("?" * len(chunk))
         conn.execute(f"DELETE FROM main.{_q(name)} WHERE {_q(column)} IN ({marks})", chunk)

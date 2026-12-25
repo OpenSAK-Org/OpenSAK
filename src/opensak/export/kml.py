@@ -19,6 +19,7 @@ from ..db.models import Cache, Waypoint
 from .cache_text import NO_TEXT, ExportText
 from .file_export import Saver, save_file
 from opensak.lang import tr
+from opensak.utils.utils import listing_code
 
 # ---------------------------------------------------------------------------
 # Icon URLs (Google Maps built-in paddle icons)
@@ -98,7 +99,7 @@ def _cache_description(cache: Cache) -> str:
         hint_html = render_hint_breaks(_esc(plain), html=True)
         lines.append(f"<br/><i>Hint: {hint_html}</i>")
 
-    gc_url = f"https://www.geocaching.com/geocache/{_esc(cache.gc_code)}"
+    gc_url = f"https://www.geocaching.com/geocache/{_esc(listing_code(cache.gc_code))}"
     lines.append(f"<br/><a href='{gc_url}'>{_esc(cache.gc_code)}</a>")
 
     return "<br/>".join(lines)

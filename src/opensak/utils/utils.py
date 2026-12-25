@@ -18,6 +18,22 @@ def validate_gc_code(gc_code: GcCode) -> None:
             "with letters A-Z excluding O, L, S, and digits 0-9."
         )
 
+# Codes of copies made when a cache is already in the database it is moved or
+# copied to (#1499): "GC1234-COPY1", "GC1234-COPY2" …
+_COPY_SUFFIX = "-COPY"
+_COPY_CODE_RE = re.compile(rf"{_COPY_SUFFIX}\d+$")
+
+
+def copy_code(gc_code: str, number: int | None) -> str:
+    """The code of copy *number* of the cache; None: what all of them start with."""
+    return f"{gc_code}{_COPY_SUFFIX}{'' if number is None else number}"
+
+
+def listing_code(gc_code: str) -> str:
+    """The code of the cache on geocaching.com: *gc_code* without "-COPY1"."""
+    return _COPY_CODE_RE.sub("", gc_code)
+
+
 def get_import_type(path: Path) -> ImportType:
     """Identifies the ImportType based on file extension."""
     suffix = path.suffix.lower()

@@ -37,6 +37,7 @@ from opensak.gui.date_format import format_date
 from opensak.gui.theme import hint_style, hint_text_color
 from opensak.gui.icon_provider import get_cache_type_pixmap_composite, get_corrected_coords_icon
 from opensak.utils.types import TEXT_SIZE_MAP
+from opensak.utils.utils import listing_code
 from opensak.hint_detect import split_hint, render_hint_breaks
 
 # Issue #1335: cache types where corrected coordinates are typically needed
@@ -469,7 +470,7 @@ class CacheDetailPanel(QWidget):
 
     def _open_on_geocaching(self, event) -> None:
         if self._current_gc_code:
-            webbrowser.open(f"https://www.geocaching.com/geocache/{self._current_gc_code}")
+            webbrowser.open(f"https://www.geocaching.com/geocache/{listing_code(self._current_gc_code)}")
 
     # Issue #951: map URLs are built in one place, Settings.get_maps_url().
     def _open_in_maps(self, event) -> None:

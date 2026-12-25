@@ -28,7 +28,7 @@ from opensak.gui.date_format import format_date
 from opensak.coords import format_coords, format_lat, format_lon, format_lat, format_lon
 from opensak.lang import tr
 from opensak.utils.types import GcCode, TEXT_SIZE_MAP, TextSize
-from opensak.utils.utils import normalize_geocacher_name
+from opensak.utils.utils import listing_code, normalize_geocacher_name
 from opensak.utils.constants import FOUND_LOG_TYPES
 from opensak.utils.timestamps import utc_to_local
 from opensak.gui.icon_provider import (
@@ -1766,7 +1766,7 @@ class CacheTableView(QTableView):
         if col == "corrected":
             self._edit_corrected(cache)
         elif not self._model.toggles(col):
-            webbrowser.open(f"https://coord.info/{cache.gc_code}")
+            webbrowser.open(f"https://coord.info/{listing_code(cache.gc_code)}")
 
     def _apply_header_height(self) -> None:
         # Issue #557: see _header_height_for() — Qt's own sizeHint for the
@@ -2002,7 +2002,7 @@ class CacheTableView(QTableView):
         # Åbn på geocaching.com
         act_open = menu.addAction(tr("ctx_open_geocaching"))
         act_open.triggered.connect(
-            lambda: webbrowser.open(f"https://coord.info/{cache.gc_code}")
+            lambda: webbrowser.open(f"https://coord.info/{listing_code(cache.gc_code)}")
         )
 
         # Åbn i kortapp — issue #951: brug de effektive koordinater

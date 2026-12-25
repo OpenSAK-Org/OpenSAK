@@ -35,6 +35,7 @@ from opensak.export.special_tags import ExportTemplates
 from opensak.lang import tr
 from opensak.utils.constants import CUSTOM_WP_TYPES
 from opensak.utils.timestamps import utc_to_local
+from opensak.utils.utils import listing_code
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -1179,7 +1180,7 @@ def _gpx_chunks(
         )
 
         url_wpt = SubElement(wpt, "url")
-        url_wpt.text = f"https://coord.info/{cache.gc_code}"
+        url_wpt.text = f"https://coord.info/{listing_code(cache.gc_code)}"
 
         SubElement(wpt, "urlname").text = title
 
@@ -1645,7 +1646,7 @@ def write_loc(
 
         link_el = SubElement(wp, "link")
         link_el.set("text", "Waypoint Details")
-        link_el.text = f"http://coord.info/{cache.gc_code}"
+        link_el.text = f"http://coord.info/{listing_code(cache.gc_code)}"
 
         diff_el = SubElement(wp, "difficulty")
         diff_el.text = str(diff)
