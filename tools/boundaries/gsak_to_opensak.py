@@ -38,6 +38,8 @@ from pathlib import Path
 from shapely.geometry import mapping as _shp_mapping
 from shapely.geometry import shape as _shp_shape
 
+from opensak.geo.region_names import clean_region_name
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DATA = _REPO_ROOT / "data"
 
@@ -76,6 +78,13 @@ CREATE TABLE region_county (
 );
 CREATE TABLE file_version (layer TEXT, country TEXT, state TEXT, version INTEGER)
 """
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    for stmt in _SCHEMA.split(";"):
+        if s := stmt.strip():
+            conn.execute(s)
+    conn.commit()
+
 
 # ── GSAK polygon text parser ──────────────────────────────────────────────────
 
@@ -362,6 +371,7 @@ def _convert_states(
         with zipfile.ZipFile(zip_path) as zf:
             for row in by_cc[cc]:
                 rowid, _, file_id, max_lat, min_lat, max_lon, min_lon, sname = row
+                sname = clean_region_name("state", sname)
                 content = _read_zip_entry(zf, f"{file_id}.txt")
                 if content is None:
                     continue
@@ -433,6 +443,7 @@ def _convert_counties(
         with zipfile.ZipFile(zip_path) as zf:
             for row in by_cc_pack[(cc, pack_name)]:
                 rowid, _, _, file_id, max_lat, min_lat, max_lon, min_lon, cname = row
+                cname = clean_region_name("county", cname)
                 content = _read_zip_entry(zf, f"{file_id}.txt")
                 if content is None:
                     continue
@@ -475,12 +486,15 @@ def _write_manifest(
     dataset_version: int,
     baseline_versions: dict[str, int],
     pack_versions: dict[str, int],
+    old_pack_versions: dict[str, int] | None = None,
 ) -> None:
     # "baseline" (world.geojson + state packs) is bundled in every install and
     # fetched wholesale on first run when not bundled (see geo/packs.py
     # fetch_baseline). "packs" (county-level) stays on-demand, per-country.
     # sha256/size let verify_release.py detect a corrupted or truncated
     # release asset without needing to reprocess the whole dataset.
+    # "old_packs" are county packs only older boundaries.db files use (see
+    # build_dataset.py); the app never reads this section.
     manifest = {
         "dataset_version": str(dataset_version),
         "boundaries_db": _file_digest(out_dir / "boundaries.db"),
@@ -495,6 +509,11 @@ def _write_manifest(
             for name, v in sorted(pack_versions.items())
         },
     }
+    if old_pack_versions:
+        manifest["old_packs"] = {
+            name: {"version": str(v), **_file_digest(out_dir / "counties" / name)}
+            for name, v in sorted(old_pack_versions.items())
+        }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
@@ -554,11 +573,7 @@ def main() -> None:
     out_db = out_dir / "boundaries.db"
     out_db.unlink(missing_ok=True)
     conn = sqlite3.connect(out_db)
-    for stmt in _SCHEMA.split(";"):
-        s = stmt.strip()
-        if s:
-            conn.execute(s)
-    conn.commit()
+    create_schema(conn)
 
     bb = sqlite3.connect(f"file:{bb_path}?mode=ro", uri=True)
     versions = _load_versions(bb)

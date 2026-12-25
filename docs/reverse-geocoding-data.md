@@ -35,7 +35,8 @@ data/
 ├── boundaries.db        # SQLite: per-layer R-Trees + region metadata
 ├── manifest.json        # dataset version; "baseline" (world.geojson + state packs)
 │                         # and "packs" (county, on-demand) sections; every entry
-│                         # also carries a sha256 + size for integrity checks
+│                         # also carries a sha256 + size for integrity checks;
+│                         # "old_packs": see "Building a dataset"
 ├── countries/
 │   └── world.geojson    # baseline — one country FeatureCollection
 ├── states/
@@ -117,6 +118,78 @@ boundary, any further rings are holes.
 but complete `data/` directory (three counties, one state, one country) in a
 temp dir via `_build_boundaries()`. It is the authoritative, executable example
 of this contract — copy its output into `data/` for a working hand-made dataset.
+
+## Checking packs and contributions
+
+[`tools/boundaries/pack_format.py`](../tools/boundaries/pack_format.py) checks
+packs against the format above:
+
+```
+python tools/boundaries/pack_format.py PATH              # a contribution: file or folder
+python tools/boundaries/pack_format.py --generated data  # packs built by the pipeline
+```
+
+A contribution (#776) is one `FeatureCollection` per country and layer, named
+`states/<iso3>.geojson` or `counties/<iso3>_<pack>.geojson`. Every feature needs
+`layer`, `name`, `parent` (the `<iso3>` code, lower case), `source` and
+`licence`; `version` and `bbox` are filled in when the dataset is built. In
+OpenSAK-Data the files live in `reverse-geocoding/sources/<iso3>/`, next to a
+`SOURCE.md` with the origin, date and licence. The check also covers the
+geometry (closed rings, no self-intersections, WGS 84 degrees, regions split at
+180° longitude) and the file size.
+
+GSAK `.txt` polygons are accepted instead of a GeoJSON pack. They are converted
+by the check and by the build:
+
+| Files in `sources/<iso3>/` | Pack |
+|---|---|
+| `states/*.txt` | `states/<iso3>.geojson` |
+| `counties/*.txt` | `counties/<iso3>_all_<iso3>.geojson` |
+| `counties/<pack>/*.txt` | `counties/<iso3>_<pack>.geojson` |
+
+Each file needs a `# GsakName=<name>` line, followed by one `latitude,longitude`
+position per line. Files with the same name, such as a mainland and its
+islands, become one region. `SOURCE.md` needs a `Source:` and a `Licence:` line,
+which are used for the `source` and `licence` of every region. A country's
+layer must be either `.txt` or GeoJSON, not both.
+
+## Building a dataset
+
+[`tools/boundaries/build_dataset.py`](../tools/boundaries/build_dataset.py)
+builds a complete dataset from all sources:
+
+| Source | Given by | Used for |
+|---|---|---|
+| GSAK's data | `--gsak-dir` | the base |
+| The previous release | `--previous` | the base without `--gsak-dir`; always for the pack versions |
+| OpenStreetMap | `osm_extract.py`, `osm_countries.toml` | replaces the base |
+| Files committed to OpenSAK-Data | `--sources` | replaces the base |
+
+```
+python tools/boundaries/osm_extract.py CH        # for each country in osm_countries.toml
+python tools/boundaries/build_dataset.py --previous data/previous --download-previous \
+    --sources ../OpenSAK-Data/reverse-geocoding/sources --out-dir data/release
+python tools/boundaries/verify_release.py --data-dir data/release
+```
+
+GSAK's polygon files aren't public. Without them, the build takes the previous
+release as its base, so anyone can rebuild the dataset with new sources.
+
+- A source replaces the base for its country and layer as a whole. A country
+  and layer with both an OSM recipe and a committed source is an error.
+- A pack whose content didn't change is copied from the previous release
+  unchanged, so users don't download it again. A changed one gets the next
+  version.
+- The app downloads county packs from the latest release even when its
+  `boundaries.db` is older, and `boundaries.db` finds a region by its position
+  in the pack. So a county pack whose list of regions changed gets a new file
+  name ending in the dataset version, e.g. `gbr_all_gbr_v48.geojson`. The old
+  file stays in this and all later releases, listed under `old_packs` in
+  `manifest.json`. **Publish every file in `counties/`, the old ones too.**
+- `boundaries.db` and `manifest.json` get the same dataset version, by default
+  the previous one plus one.
+- `build_report.md` lists the source and licence of every pack, the changes
+  since the previous release, and the regions missing from GSAK's data.
 
 ## Verifying a release
 

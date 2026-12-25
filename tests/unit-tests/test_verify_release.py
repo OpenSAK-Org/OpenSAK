@@ -120,6 +120,15 @@ class TestLocalDataDir:
         errors = vr.verify(tmp_path)
         assert any("dataset_version" in e for e in errors)
 
+    def test_dataset_version_differs_from_boundaries_db(self, tmp_path: Path) -> None:
+        # #781: the app compares the two and would offer the update forever.
+        _build_release(tmp_path)
+        manifest_path = tmp_path / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["dataset_version"] = "2"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        assert vr.verify(tmp_path) == ["dataset version is 2 in the manifest but 1 in boundaries.db"]
+
     def test_checksum_mismatch_same_size(self, tmp_path: Path) -> None:
         _build_release(tmp_path)
         path = tmp_path / "states" / "usa.geojson"
@@ -192,6 +201,14 @@ class TestRemoteRelease:
         manifest = _build_release(tmp_path)
         monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory(tmp_path, manifest))
         assert vr.verify(None) == []
+
+    def test_dataset_version_mismatch_is_only_a_note(self, tmp_path: Path, monkeypatch, capsys) -> None:
+        # It can't be repaired in a published release, so the scheduled check must not fail on it.
+        manifest = _build_release(tmp_path)
+        manifest["dataset_version"] = "2"
+        monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory(tmp_path, manifest))
+        assert vr.verify(None) == []
+        assert "note: dataset version is 2" in capsys.readouterr().out
 
     def test_manifest_fetch_failure(self, monkeypatch) -> None:
         monkeypatch.setattr(
