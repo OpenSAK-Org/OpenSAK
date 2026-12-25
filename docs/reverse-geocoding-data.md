@@ -135,7 +135,22 @@ A contribution (#776) is one `FeatureCollection` per country and layer, named
 OpenSAK-Data the files live in `reverse-geocoding/sources/<iso3>/`, next to a
 `SOURCE.md` with the origin, date and licence. The check also covers the
 geometry (closed rings, no self-intersections, WGS 84 degrees, regions split at
-180° longitude) and the file size. It doesn't cover GSAK `.txt` polygons.
+180° longitude) and the file size.
+
+GSAK `.txt` polygons are accepted instead of a GeoJSON pack. They are converted
+by the check and by the build:
+
+| Files in `sources/<iso3>/` | Pack |
+|---|---|
+| `states/*.txt` | `states/<iso3>.geojson` |
+| `counties/*.txt` | `counties/<iso3>_all_<iso3>.geojson` |
+| `counties/<pack>/*.txt` | `counties/<iso3>_<pack>.geojson` |
+
+Each file needs a `# GsakName=<name>` line, followed by one `latitude,longitude`
+position per line. Files with the same name, such as a mainland and its
+islands, become one region. `SOURCE.md` needs a `Source:` and a `Licence:` line,
+which are used for the `source` and `licence` of every region. A country's
+layer must be either `.txt` or GeoJSON, not both.
 
 ## Building a dataset
 

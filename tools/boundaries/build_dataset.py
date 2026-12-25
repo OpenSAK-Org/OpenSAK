@@ -7,7 +7,8 @@
 #            it the packs of the previous release
 #   osm      packs built from OpenStreetMap by osm_extract.py, for every
 #            country in osm_countries.toml
-#   sources  packs committed to OpenSAK-Data (reverse-geocoding/sources)
+#   sources  files committed to OpenSAK-Data (reverse-geocoding/sources):
+#            GeoJSON packs or GSAK .txt polygons (see gsak_txt.py)
 #
 # An osm or committed pack replaces the base for its country and layer as a
 # whole; features of two sources are never mixed. A country and layer with both
@@ -54,9 +55,10 @@ from opensak.geo.region_names import clean_region_name
 
 if __package__:
     from tools.boundaries import gsak_to_opensak as gsak
-    from tools.boundaries import osm_extract, pack_format, verify_release
+    from tools.boundaries import gsak_txt, osm_extract, pack_format, verify_release
 else:  # run as a script: this folder is on sys.path, the repo root isn't
     import gsak_to_opensak as gsak  # type: ignore[no-redef]
+    import gsak_txt  # type: ignore[no-redef]
     import osm_extract  # type: ignore[no-redef]
     import pack_format  # type: ignore[no-redef]
     import verify_release  # type: ignore[no-redef]
@@ -255,29 +257,35 @@ def _recipes(config: Path) -> list[osm_extract.CountryConfig]:
     return [osm_extract.load_config(config, code) for code in codes]
 
 
-def committed_packs(sources: Path) -> tuple[list[Pack], list[str]]:
-    """The packs in OpenSAK-Data's sources/<iso3>/ folders, and what is wrong."""
+def committed_packs(sources: Path, staging: Path) -> tuple[list[Pack], list[str]]:
+    """The packs in OpenSAK-Data's sources/<iso3>/ folders, and what is wrong.
+
+    GSAK .txt polygons are converted into *staging*."""
     if not sources.is_dir():
         return [], [f"{sources} not found"]
     if sources.resolve().name != "sources":  # the validator recognises the layout by it
         return [], [f"{sources} must be OpenSAK-Data's 'sources' folder"]
-    found, errors = [], []
+    _count, issues = pack_format.validate_path(sources)
+    if errors := [str(issue) for issue in issues if issue.is_error]:
+        return [], errors
+    found = []
     for country_dir in sorted(p for p in sources.iterdir() if p.is_dir()):
-        files = [p for p in country_dir.rglob("*") if p.is_file()]
-        if any(p.suffix.lower() == ".txt" for p in files):
-            errors.append(f"sources/{country_dir.name}: GSAK .txt polygons are not supported yet")
-        geojson = sorted(p for p in files if p.suffix.lower() == ".geojson")
-        if not geojson:
-            if not any(p.suffix.lower() == ".txt" for p in files):
-                errors.append(f"sources/{country_dir.name}: no .geojson files")
-            continue
-        for path in geojson:
+        detail = f"sources/{country_dir.name}/SOURCE.md"
+        packs = []
+        for path in sorted(p for p in country_dir.rglob("*") if p.suffix.lower() == ".geojson"):
             pack_id, _problem = pack_format.parse_pack_path(path)
             if pack_id is not None and pack_id.iso3 is not None:
-                found.append(Pack(pack_id.layer, pack_id.iso3, path, "committed",
-                                  f"sources/{country_dir.name}/SOURCE.md"))
-    _count, issues = pack_format.validate_path(sources)
-    errors += [str(issue) for issue in issues if issue.is_error]
+                packs.append(Pack(pack_id.layer, pack_id.iso3, path, "committed", detail))
+        for txt_pack in gsak_txt.find_packs(country_dir)[0]:
+            data, _problems = gsak_txt.convert(txt_pack)  # validated above
+            path = staging / LAYER_DIR[txt_pack.layer] / txt_pack.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            packs.append(Pack(txt_pack.layer, txt_pack.iso3, path, "committed",
+                              f"GSAK .txt, {detail}"))
+        if not packs:
+            errors.append(f"sources/{country_dir.name}: no .geojson or .txt files")
+        found += packs
     return found, errors
 
 
@@ -446,15 +454,17 @@ def build(*, out_dir: Path, previous_dir: Path | None = None, gsak_dir: Path | N
     osm, errors = osm_packs(osm_dir, osm_config) if osm_dir else ([], [])
     if osm_dir is None and recipes:
         report.notes.append("OSM packs left out: " + ", ".join(sorted({k[0] for k in recipes})))
-    committed, source_errors = committed_packs(sources) if sources else ([], [])
-    if errors + source_errors:
-        raise BuildError("\n".join(errors + source_errors))
 
     with tempfile.TemporaryDirectory(prefix="opensak-boundaries-") as tmp:
+        committed, source_errors = (committed_packs(sources, Path(tmp) / "sources") if sources
+                                    else ([], []))
+        if errors + source_errors:
+            raise BuildError("\n".join(errors + source_errors))
+
         if gsak_dir is not None:
             if bb_path is None or not bb_path.is_file():
                 raise BuildError(f"bb.db3 not found: {bb_path}")
-            base = gsak_packs(gsak_dir, bb_path, Path(tmp), tolerance, report)
+            base = gsak_packs(gsak_dir, bb_path, Path(tmp) / "gsak", tolerance, report)
         else:
             assert previous is not None
             base = previous.packs()

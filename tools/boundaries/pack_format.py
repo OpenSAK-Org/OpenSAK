@@ -11,7 +11,8 @@
 #
 # A path is a .geojson file or a folder, which is searched recursively. The
 # layer and the country come from the path: states/<iso3>.geojson or
-# counties/<iso3>_<pack>.geojson.
+# counties/<iso3>_<pack>.geojson. Contributed GSAK .txt polygons are converted
+# and then checked the same way; for their layout see gsak_txt.py.
 #
 # Contributions are checked strictly. --generated is for packs written by the
 # pipeline: it also accepts countries/world.geojson, requires `version`, and
@@ -38,6 +39,11 @@ from shapely import is_valid_reason
 from shapely.geometry import shape as _shp_shape
 
 from opensak.geo.country_parents import PARENT_COUNTRIES
+
+if __package__:
+    from tools.boundaries import gsak_txt
+else:  # run as a script: this folder is on sys.path, the repo root isn't
+    import gsak_txt  # type: ignore[no-redef]
 
 LAYER_BY_DIR = {"countries": "country", "states": "state", "counties": "county"}
 
@@ -297,7 +303,31 @@ def validate_file(path: Path, *, generated: bool = False) -> list[Issue]:
     return issues + validate_collection(data, pack, where, generated=generated)
 
 
-def _validate_source_dirs(root: Path, files: list[Path]) -> list[Issue]:
+def _validate_txt_packs(root: Path, geojson: list[Path]) -> tuple[int, list[Issue]]:
+    """Check GSAK .txt polygons by converting them. Returns (packs checked, issues)."""
+    packs, stray = gsak_txt.find_packs(root)
+    issues = [Issue(p.relative_to(root.parent).as_posix(),
+                    "a .txt polygon must be in <iso3>/states, <iso3>/counties or "
+                    "<iso3>/counties/<pack>") for p in stray]
+    geojson_layers = {f.parent for f in geojson}
+    for pack in packs:
+        layer_dir = pack.source_md.parent / ("states" if pack.layer == "state" else "counties")
+        where = f"{pack.iso3}/{layer_dir.name}"
+        pack_id, problem = parse_pack_path(Path(layer_dir.name) / pack.name)
+        if pack_id is None:
+            issues.append(Issue(where, problem or "unknown pack"))
+            continue
+        if layer_dir in geojson_layers:
+            issues.append(Issue(where, "has both .txt and .geojson files; use one format"))
+        data, errors = gsak_txt.convert(pack)
+        issues += [Issue(path.relative_to(layer_dir.parent.parent).as_posix(), message)
+                   for path, message in errors]
+        if not errors:
+            issues += validate_collection(data, pack_id, f"{where} (as {pack.name})")
+    return len(packs), issues
+
+
+def _validate_source_dirs(files: list[Path]) -> list[Issue]:
     """What a contribution folder needs besides its packs."""
     issues = []
     dirs = {f.parent.parent for f in files if f.parent.parent.parent.name == "sources"}
@@ -305,11 +335,6 @@ def _validate_source_dirs(root: Path, files: list[Path]) -> list[Issue]:
         if not (source_dir / "SOURCE.md").is_file():
             issues.append(Issue(f"sources/{source_dir.name}",
                                 "SOURCE.md is missing (origin, date and licence of the data)"))
-    # Accepted as input (#776), but only the pipeline can turn them into packs.
-    txt = sum(1 for p in root.rglob("*") if p.suffix.lower() == ".txt")
-    if txt:
-        issues.append(Issue(root.name, f"{txt} .txt file(s) not checked: GSAK polygons are "
-                                       "checked after conversion", is_error=False))
     return issues
 
 
@@ -324,11 +349,15 @@ def validate_path(path: Path, *, generated: bool = False) -> tuple[int, list[Iss
     files = sorted(p for p in path.rglob("*") if p.suffix.lower() == ".geojson"
                    or (p.suffix.lower() == ".json" and p.parent.name in LAYER_BY_DIR))
     issues = [issue for f in files for issue in validate_file(f, generated=generated)]
+    count = len(files)
     if not generated:
-        issues += _validate_source_dirs(path, files)
-    if not files and not issues:
-        issues.append(Issue(str(path), "no .geojson files found"))
-    return len(files), issues
+        issues += _validate_source_dirs(files)
+        txt_count, txt_issues = _validate_txt_packs(path, files)
+        count += txt_count
+        issues += [issue for issue in txt_issues if issue not in issues]
+    if not count and not issues:
+        issues.append(Issue(str(path), "no boundary packs found"))
+    return count, issues
 
 
 def main(argv: list[str] | None = None) -> int:

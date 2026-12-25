@@ -246,10 +246,11 @@ def test_committed_states_are_simplified_with_shared_borders(tmp_path: Path) -> 
 
 @pytest.mark.parametrize("break_it, message", [
     (lambda root: (root / "nor" / "SOURCE.md").unlink(), "SOURCE.md is missing"),
-    (lambda root: (root / "nor" / "Oslo.txt").write_text("1,1"), "not supported yet"),
+    (lambda root: (root / "nor" / "Oslo.txt").write_text("1,1"), "must be in <iso3>/states"),
+    (lambda root: (root / "nor" / "states" / "Oslo.txt").write_text("1,1"), "use one format"),
     (lambda root: _write(root / "nor" / "states" / "nor.geojson",
                          _feature("Os_lo", "nor", _square(10), layer="state")), "underscore"),
-    (lambda root: (root / "swe").mkdir(), "sources/swe: no .geojson"),
+    (lambda root: (root / "swe").mkdir(), "sources/swe: no .geojson or .txt"),
 ])
 def test_bad_sources_stop_the_build(tmp_path: Path, previous: Path, config: Path,
                                     break_it: Any, message: str) -> None:
@@ -258,6 +259,22 @@ def test_bad_sources_stop_the_build(tmp_path: Path, previous: Path, config: Path
     with pytest.raises(bd.BuildError, match=message):
         bd.build(out_dir=tmp_path / "out", previous_dir=previous, osm_config=config, sources=sources)
     assert not (tmp_path / "out").exists()
+
+
+def test_gsak_txt_polygons_as_a_committed_source(tmp_path: Path, previous: Path, config: Path) -> None:
+    country = tmp_path / "sources" / "nor"
+    for name, west, east in (("Akershus", 10, 15), ("Troms\u00f8", 15, 20)):
+        path = country / "states" / f"{name}.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# GsakName={name}\n0,{west}\n0,{east}\n10,{east}\n10,{west}\n0,{west}\n",
+                        encoding="utf-8")
+    (country / "SOURCE.md").write_text("Source: Kartverket\nLicence: CC BY 4.0\n", encoding="utf-8")
+    out = tmp_path / "out"
+    report = bd.build(out_dir=out, previous_dir=previous, osm_config=config, sources=tmp_path / "sources")
+    assert _status(report)["state/nor.geojson"] == ("changed", 4)
+    assert _names(out / "states" / "nor.geojson") == ["Akershus", "Troms\u00f8"]
+    assert "nor state: Kartverket, CC BY 4.0 (committed, GSAK .txt, sources/nor/SOURCE.md)" in (
+        out / "build_report.md").read_text(encoding="utf-8")
 
 
 # ── GSAK data ────────────────────────────────────────────────────────────────
