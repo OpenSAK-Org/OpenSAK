@@ -1417,6 +1417,11 @@ def _upsert_cache(
         session.flush()
 
     # Scalar fields
+    # #1460: a .loc updates only its own fields of an existing cache.
+    if only_fields is not None:
+        if not cache.locked:
+            for field in only_fields:
+                setattr(cache, field, data.get(field))
     # ── Issue #202: Lock a cache ──────────────────────────────────────────
     # A locked cache keeps its current scalar values exactly as they were
     # the last time it was unlocked/imported — re-imports (PQ/GPX) no longer
@@ -1424,7 +1429,7 @@ def _upsert_cache(
     # descriptions, hint or country/state/county. New caches can't be locked
     # yet (the checkbox lives on existing caches only), so this only applies
     # when updating an existing row.
-    if existing is None or not cache.locked:
+    elif existing is None or not cache.locked:
         for field in (
             "name", "cache_type", "container", "latitude", "longitude",
             "difficulty", "terrain", "placed_by", "owner_name", "owner_id",
@@ -1434,8 +1439,7 @@ def _upsert_cache(
             "long_description",  "long_desc_html",
             "encoded_hints",
         ):
-            if only_fields is None or field in only_fields:
-                setattr(cache, field, data.get(field))
+            setattr(cache, field, data.get(field))
 
     # Issue #695: the real Geocaching.com numeric cache ID (used e.g. in
     # GPX/GGZ export). Historically parsed from the GPX but never stored,
@@ -2633,7 +2637,11 @@ def import_loc(
                 continue
 
             existing = db_session.query(Cache).filter_by(gc_code=data["gc_code"]).first()
-            if existing is not None and existing.user_note is not None                     and existing.user_note.is_corrected:
+            if (
+                existing is not None
+                and existing.user_note is not None
+                and existing.user_note.is_corrected
+            ):
                 data["only_fields"] = frozenset()
 
             try:
@@ -2658,33 +2666,5 @@ def import_loc(
         raise
     finally:
         db_session.close()
-
-    return result
-
-    root = tree.getroot()
-
-    for wpt_el in root.iter("waypoint"):
-        try:
-            data = _parse_loc_waypoint(wpt_el)
-        except Exception as e:
-            name_el = wpt_el.find("name")
-            code = name_el.get("id") if name_el is not None else None
-            result.errors.append(_parse_error(source, code, wpt_el.sourceline, e))
-            result.skipped += 1
-            continue
-
-        if data is None:
-            result.skipped += 1
-            continue
-
-        try:
-            _, created = _upsert_cache(session, data, source)
-            if created:
-                result.created += 1
-            else:
-                result.updated += 1
-        except Exception as e:
-            result.errors.append(_db_error(data, source, e))
-            result.skipped += 1
 
     return result
