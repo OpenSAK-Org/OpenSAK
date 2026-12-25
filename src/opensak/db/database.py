@@ -127,7 +127,7 @@ _migrated_paths: set = set()  # undgår at køre migrationer to gange på samme 
 # bumped to the highest migration number whenever a new migration is added
 # below — _run_migrations() skips the whole block when the database already
 # reports this version, so a stale constant means new migrations never run.
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 # Steps of opening a database that can take a while, for set_progress_callback().
 PROGRESS_MIGRATING = "migrating"
@@ -1217,6 +1217,31 @@ def _run_migrations(engine: Engine) -> None:
         if changed_30:
             conn.commit()
             logger.info(f"Migration: set container 'Virtual' on {changed_30} caches")
+
+        # ── Migration 31: state and county names (#1285, #1507) ──────────────
+        logger.debug("[migrations] entering migration 31 (+%.2fs)", time.monotonic() - _mig_t0)
+        # "Update location" wrote some names from GSAK's boundary data with
+        # underscores ("East_Sussex") or garbled accents. Correct exactly the
+        # names that data had, so a value the user entered is left alone.
+        # Safe to run again: no corrected name is itself in the list.
+        from opensak.db.region_name_fixes import COUNTY_NAME_FIXES, STATE_NAME_FIXES
+        columns_31 = {r[1] for r in conn.execute(text("PRAGMA table_info(caches)"))}
+        for column_31, fixes_31 in (("state", STATE_NAME_FIXES), ("county", COUNTY_NAME_FIXES)):
+            if column_31 not in columns_31:
+                continue
+            renamed_31 = [
+                {"id": row_id, "name": fixes_31[name]}
+                for row_id, name in conn.execute(text(
+                    f"SELECT id, {column_31} FROM caches WHERE {column_31} IS NOT NULL"
+                ))
+                if name in fixes_31
+            ]
+            if renamed_31:
+                conn.execute(
+                    text(f"UPDATE caches SET {column_31} = :name WHERE id = :id"), renamed_31
+                )
+                conn.commit()
+                logger.info(f"Migration: corrected caches.{column_31} on {len(renamed_31)} caches")
 
         # ── Stamp the schema version so the next launch skips the probes ─────
         # PRAGMA does not accept bind parameters; SCHEMA_VERSION is a trusted

@@ -38,6 +38,8 @@ from pathlib import Path
 from shapely.geometry import mapping as _shp_mapping
 from shapely.geometry import shape as _shp_shape
 
+from opensak.geo.region_names import clean_region_name
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DATA = _REPO_ROOT / "data"
 
@@ -362,6 +364,7 @@ def _convert_states(
         with zipfile.ZipFile(zip_path) as zf:
             for row in by_cc[cc]:
                 rowid, _, file_id, max_lat, min_lat, max_lon, min_lon, sname = row
+                sname = clean_region_name("state", sname)
                 content = _read_zip_entry(zf, f"{file_id}.txt")
                 if content is None:
                     continue
@@ -433,6 +436,7 @@ def _convert_counties(
         with zipfile.ZipFile(zip_path) as zf:
             for row in by_cc_pack[(cc, pack_name)]:
                 rowid, _, _, file_id, max_lat, min_lat, max_lon, min_lon, cname = row
+                cname = clean_region_name("county", cname)
                 content = _read_zip_entry(zf, f"{file_id}.txt")
                 if content is None:
                     continue
