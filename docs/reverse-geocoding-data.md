@@ -137,6 +137,38 @@ OpenSAK-Data the files live in `reverse-geocoding/sources/<iso3>/`, next to a
 geometry (closed rings, no self-intersections, WGS 84 degrees, regions split at
 180° longitude) and the file size. It doesn't cover GSAK `.txt` polygons.
 
+## Building a dataset
+
+[`tools/boundaries/build_dataset.py`](../tools/boundaries/build_dataset.py)
+builds a complete dataset from all sources:
+
+| Source | Given by | Used for |
+|---|---|---|
+| GSAK's data | `--gsak-dir` | the base |
+| The previous release | `--previous` | the base without `--gsak-dir`; always for the pack versions |
+| OpenStreetMap | `osm_extract.py`, `osm_countries.toml` | replaces the base |
+| Files committed to OpenSAK-Data | `--sources` | replaces the base |
+
+```
+python tools/boundaries/osm_extract.py CH        # for each country in osm_countries.toml
+python tools/boundaries/build_dataset.py --previous data/previous --download-previous \
+    --sources ../OpenSAK-Data/reverse-geocoding/sources --out-dir data/release
+python tools/boundaries/verify_release.py --data-dir data/release
+```
+
+GSAK's polygon files aren't public. Without them, the build takes the previous
+release as its base, so anyone can rebuild the dataset with new sources.
+
+- A source replaces the base for its country and layer as a whole. A country
+  and layer with both an OSM recipe and a committed source is an error.
+- A pack whose content didn't change is copied from the previous release
+  unchanged, so users don't download it again. A changed one gets the next
+  version.
+- `boundaries.db` and `manifest.json` get the same dataset version, by default
+  the previous one plus one.
+- `build_report.md` lists the source and licence of every pack, the changes
+  since the previous release, and the regions missing from GSAK's data.
+
 ## Verifying a release
 
 [`tools/boundaries/verify_release.py`](../tools/boundaries/verify_release.py)

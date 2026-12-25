@@ -183,6 +183,17 @@ def _verify_resolver(root: Path) -> list[str]:
     return errors
 
 
+def _verify_dataset_version(manifest: dict[str, Any], root: Path) -> list[str]:
+    # The app compares the manifest's version with the one in boundaries.db; if
+    # they differ, it offers the same update again and again (#781).
+    in_db = packs._local_dataset_version(root)
+    in_manifest = str(manifest.get("dataset_version", ""))
+    if in_db != in_manifest:
+        return [f"dataset version is {in_manifest or 'missing'} in the manifest but "
+                f"{in_db or 'missing'} in boundaries.db"]
+    return []
+
+
 def _run_checks(manifest: dict[str, Any], root: Path) -> list[str]:
     errors: list[str] = []
     if not manifest.get("dataset_version"):
@@ -201,7 +212,7 @@ def verify(data_dir: Path | None) -> list[str]:
         if not manifest_path.is_file():
             return [f"manifest.json not found at {manifest_path}"]
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        return _run_checks(manifest, data_dir)
+        return _run_checks(manifest, data_dir) + _verify_dataset_version(manifest, data_dir)
 
     manifest = packs.fetch_manifest()
     if manifest is None:
@@ -210,6 +221,11 @@ def verify(data_dir: Path | None) -> list[str]:
         root = Path(tmp)
         errors = _download_all(manifest, root)
         errors += _run_checks(manifest, root)
+        # Only a note for the published release: a mismatch can't be repaired
+        # there, only by the next release, and the scheduled check would fail
+        # until then.
+        for note in _verify_dataset_version(manifest, root):
+            print(f"note: {note}")
         return errors
 
 

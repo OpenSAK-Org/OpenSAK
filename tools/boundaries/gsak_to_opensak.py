@@ -79,6 +79,13 @@ CREATE TABLE region_county (
 CREATE TABLE file_version (layer TEXT, country TEXT, state TEXT, version INTEGER)
 """
 
+def create_schema(conn: sqlite3.Connection) -> None:
+    for stmt in _SCHEMA.split(";"):
+        if s := stmt.strip():
+            conn.execute(s)
+    conn.commit()
+
+
 # ── GSAK polygon text parser ──────────────────────────────────────────────────
 
 def _parse_gsak_txt(content: str) -> list[list[list[list[float]]]]:
@@ -558,11 +565,7 @@ def main() -> None:
     out_db = out_dir / "boundaries.db"
     out_db.unlink(missing_ok=True)
     conn = sqlite3.connect(out_db)
-    for stmt in _SCHEMA.split(";"):
-        s = stmt.strip()
-        if s:
-            conn.execute(s)
-    conn.commit()
+    create_schema(conn)
 
     bb = sqlite3.connect(f"file:{bb_path}?mode=ro", uri=True)
     versions = _load_versions(bb)
