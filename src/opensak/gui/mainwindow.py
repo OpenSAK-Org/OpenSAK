@@ -5,6 +5,7 @@ src/opensak/gui/mainwindow.py — Main application window.
 from __future__ import annotations
 import logging
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
 from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence, QDragEnterEvent, QDropEvent
@@ -1441,11 +1442,15 @@ class MainWindow(QMainWindow):
         db = self._db_combo.itemData(index)
         if not db:
             return
-        manager = get_db_manager()
-        if db == manager.active:
-            return
+        if db != get_db_manager().active:
+            self._switch_to_database(db)
+
+    def _switch_to_database(self, db) -> bool:
+        """Make *db* the active database; False (after a message) if it
+        can't be opened."""
+        from opensak.db.manager import get_db_manager
         try:
-            manager.switch_to(db)
+            get_db_manager().switch_to(db)
         except Exception as e:
             # Issue #738: show the failure instead of leaving the app
             # looking frozen, and reset the dropdown back to the still-
@@ -1458,8 +1463,9 @@ class MainWindow(QMainWindow):
                 self, tr("db_err_switch_failed_title"),
                 tr("db_err_switch_failed", name=db.name, error=str(e)),
             )
-            return
+            return False
         self._on_database_switched(db)
+        return True
 
     # Under denne pixel-grænse regnes en gendannet splitter-side som
     # (tilnærmelsesvis) kollapset (issue #577). Bruges kun som et
@@ -3176,6 +3182,15 @@ class MainWindow(QMainWindow):
         )
         dlg.caches_moved.connect(self._on_caches_moved)
         dlg.exec()
+        if dlg.open_target_path is not None:
+            self._open_transfer_target(dlg.open_target_path)
+
+    def _open_transfer_target(self, path: Path) -> None:
+        """#1499: show the target database after caches were moved or copied."""
+        from opensak.db.manager import get_db_manager
+        db = next((d for d in get_db_manager().databases if d.path == path), None)
+        if db is None or not self._switch_to_database(db):
+            self._on_caches_moved()   # the source stays open: show what is left
 
     def _on_caches_moved(self) -> None:
         """Refresh UI after caches were moved/copied to another database."""

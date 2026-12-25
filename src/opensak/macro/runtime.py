@@ -45,7 +45,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
@@ -114,7 +114,7 @@ from opensak.db.models import Cache
 from opensak.macro import custom_data
 from opensak.db.database import SCHEMA_VERSION, get_engine
 from opensak.db.manager import DatabaseInfo, get_db_manager
-from opensak.db.transfer import IF_EXISTS, transfer_caches
+from opensak.db.transfer import TransferOptions, run_transfer
 from opensak.export.cache_text import ExportText
 from opensak.export.file_export import EXPORT_FORMATS, select_for_export, write_export_file
 from opensak.export.gpx_content import (
@@ -3185,20 +3185,28 @@ class MacroRuntime:
         if options is not None and not hasattr(options, "items"):
             raise MacroError(f'{func}: options must be a table, e.g. {{ if_exists = "skip" }}')
         opts = dict(options.items()) if options is not None else {}
-        unknown = set(opts) - {"codes", "if_exists"}
+        defaults = TransferOptions(if_exists="newer")
+        valid = ("codes", *vars(defaults))
+        unknown = set(opts) - set(valid)
         if unknown:
-            raise MacroError(f"{func}: unknown option(s) {sorted(unknown)}; valid: codes, if_exists")
+            raise MacroError(f"{func}: unknown option(s) {sorted(unknown, key=str)}; "
+                             f"valid: {', '.join(valid)}")
         if "codes" in opts:
             codes = [_gc_code(c, func) for c in _as_list(opts["codes"])]
         else:
             codes = self._active_codes()
-        if_exists = opts.get("if_exists", "newer")
-        if if_exists not in IF_EXISTS:
-            raise MacroError(f"{func}: if_exists must be one of {', '.join(IF_EXISTS)}, got {if_exists!r}")
+        values = {key: value for key, value in opts.items() if key != "codes"}
+        for key, value in values.items():
+            if isinstance(getattr(defaults, key), bool) and not isinstance(value, bool):
+                raise MacroError(f"{func}: {key} must be true or false, got {value!r}")
+        settings = replace(defaults, **values)
+        try:
+            settings.validate()
+        except ValueError as exc:
+            raise MacroError(f"{func}: {exc}") from None
         self._require_write(func)
         try:
-            count = transfer_caches(codes, active.path, db.path, copy_only=copy_only,
-                                    if_exists=if_exists)
+            count = run_transfer(codes, active.path, db.path, copy_only, settings).written
         except Exception as exc:
             raise MacroError(f"{func}: {exc}") from None
         if count and not copy_only:
@@ -6154,7 +6162,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 5
+API_VERSION = 6
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
@@ -7062,16 +7070,24 @@ API: tuple[ApiFunction, ...] = (
                     "exists in the target, `if_exists` decides: `\"newer\"` "
                     "(default) replaces it only if the active database's copy "
                     "was imported later, `\"replace\"` always, `\"skip\"` "
-                    "never. A cache not written to the target stays in the "
-                    "active database. The macro needs permission to change "
-                    "databases.",
+                    "never, `\"flag\"` only sets its user flag, and "
+                    "`\"duplicate\"` adds the cache as a copy with a new code "
+                    "(`GC1234-COPY1`, `GC1234-COPY2` …). A cache not written "
+                    "to the target (skipped or only flagged) stays in the "
+                    "active database and is not counted. The macro needs "
+                    "permission to change databases.",
         example='local n = opensak.move_caches("CH_Zurich")\n'
                 'print(n .. " caches moved")',
         since=2,
+        changed=((6, "`if_exists`: `\"flag\"` and `\"duplicate\"`; the options "
+                     "`if_missing`, `merge_logs`, `merge_waypoints`, "
+                     "`flag_existing`, `flag_new` and `custom_fields`"),),
         bind=lambda rt, lua: lambda *a: rt._transfer("opensak.move_caches", False, *a),
         params=(
             Param("target", "string", "Name of the target database (not the active one)."),
-            Param("options", "opensak.TransferOptions", "codes, if_exists.", optional=True),
+            Param("options", "opensak.TransferOptions",
+                  "codes, if_exists, if_missing, merge_logs, merge_waypoints, "
+                  "flag_existing, flag_new, custom_fields.", optional=True),
         ),
         returns=("integer", "Number of caches moved."),
     ),
@@ -7081,10 +7097,15 @@ API: tuple[ApiFunction, ...] = (
                     "active database.",
         example='local n = opensak.copy_caches("CH_Zurich", { codes = {"GC1", "GC2"}, if_exists = "replace" })',
         since=2,
+        changed=((6, "`if_exists`: `\"flag\"` and `\"duplicate\"`; the options "
+                     "`if_missing`, `merge_logs`, `merge_waypoints`, "
+                     "`flag_existing`, `flag_new` and `custom_fields`"),),
         bind=lambda rt, lua: lambda *a: rt._transfer("opensak.copy_caches", True, *a),
         params=(
             Param("target", "string", "Name of the target database (not the active one)."),
-            Param("options", "opensak.TransferOptions", "codes, if_exists.", optional=True),
+            Param("options", "opensak.TransferOptions",
+                  "codes, if_exists, if_missing, merge_logs, merge_waypoints, "
+                  "flag_existing, flag_new, custom_fields.", optional=True),
         ),
         returns=("integer", "Number of caches copied."),
     ),
