@@ -12,6 +12,7 @@ from typing import Any
 
 from opensak.logger import get_logger
 from opensak.debug_flags import is_debug_enabled
+from opensak.geo.region_names import clean_region_name
 
 log = get_logger("geo.store")
 
@@ -144,7 +145,7 @@ class BoundaryStore:
             return None
         return Region(
             id=int(row["id"]),
-            name=str(row["name"]),
+            name=clean_region_name(layer, str(row["name"])),
             parent=row["parent"],
             pack=str(row["pack"]),
             feature_index=int(row["feature_index"]),
@@ -164,8 +165,8 @@ class BoundaryStore:
         )
         return [
             (
-                Region(id=int(row["id"]), name=str(row["name"]), parent=row["parent"],
-                       pack=str(row["pack"]), feature_index=int(row["feature_index"])),
+                Region(id=int(row["id"]), name=clean_region_name(layer, str(row["name"])),
+                       parent=row["parent"], pack=str(row["pack"]), feature_index=int(row["feature_index"])),
                 (float(row["min_lat"]), float(row["max_lat"]),
                  float(row["min_lon"]), float(row["max_lon"])),
             )
