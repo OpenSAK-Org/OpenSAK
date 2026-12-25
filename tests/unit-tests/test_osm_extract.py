@@ -120,6 +120,25 @@ def test_duplicate_names_in_the_same_state_get_the_osm_id(osm_file: Path, tmp_pa
     assert sorted(names) == ["Biel-Bienne", "Doppel (r6)", "Doppel (r7)"]
 
 
+def test_duplicate_names_can_get_the_state_name(osm_file: Path, tmp_path: Path) -> None:
+    # As Project-GC does for Mexico (#783); a renamed state counts with its new name.
+    out = tmp_path / "out"
+    ox.run(_cfg(county_suffix_state_name=True, names={"Est": "East"}), osm_file, out,
+           version=1, state_tolerance=0, county_tolerance=0)
+    names = _names(out / "counties" / "xxx_all_xxx.geojson")
+    assert sorted(names) == ["Biel-Bienne", "Doppel (East)", "Doppel (Ouest)"]
+
+
+def test_rename_by_osm_id_tells_equal_names_apart(osm_file: Path, tmp_path: Path) -> None:
+    # As for the two San Juan Mixtepec in Oaxaca (#783): a rename by name would hit both.
+    out = tmp_path / "out"
+    meta = ox.run(_cfg(names={"r6": "Doppel (Nord)", "r7": "Doppel (Süd)"}), osm_file, out,
+                  version=1, state_tolerance=0, county_tolerance=0)
+    names = _names(out / "counties" / "xxx_all_xxx.geojson")
+    assert sorted(names) == ["Biel-Bienne", "Doppel (Nord)", "Doppel (Süd)"]
+    assert not any("is the name of" in w for w in meta["warnings"])
+
+
 def test_names_split_join_and_rename() -> None:
     cfg = _cfg(names={"Est": "East", "Biel-Bienne": "Biel/Bienne (BE)"})
     assert ox.pick_name({"name": "Valais/Wallis"}, cfg, "state") == "Valais"
@@ -185,6 +204,15 @@ def test_bundled_config_is_valid() -> None:
     cfg = ox.load_config(ox.DEFAULT_CONFIG, "CH")
     assert cfg.iso3 == "che" and cfg.state_level == 4 and cfg.county_level == 8
     assert cfg.county_pack_name == "che_all_che.geojson"
+
+    cfg = ox.load_config(ox.DEFAULT_CONFIG, "MX")
+    assert cfg.iso3 == "mex" and cfg.state_level == 4 and cfg.county_level == 6
+    assert cfg.county_pack_name == "mex_all_mex.geojson"
+    assert cfg.county_suffix_state_name
+    assert ox.pick_name({"name": "Ciudad de México"}, cfg, "state") == "Distrito Federal"
+    assert ox.pick_name({"name": "Municipio de Tijuana"}, cfg, "county") == "Tijuana"
+    assert ox.pick_name({"name": "San Juan Mixtepec"}, cfg, "county", "r5999811") == (
+        "San Juan Mixtepec (District 08)")
 
 
 def test_match_names_keeps_accent_only_differences_apart() -> None:
