@@ -83,6 +83,7 @@ class CountryConfig:
     state_name_split: str | None = None
     county_name_split: str | None = None
     county_name_join: str | None = None
+    county_suffix_state_name: bool = False
     names: dict[str, str] = field(default_factory=dict)
     county_exclude: list[str] = field(default_factory=list)
 
@@ -115,8 +116,11 @@ def load_config(path: Path, code: str) -> CountryConfig:
 
 # ── Names ─────────────────────────────────────────────────────────────────────
 
-def pick_name(tags: dict[str, str], cfg: CountryConfig, layer: str) -> str | None:
+def pick_name(tags: dict[str, str], cfg: CountryConfig, layer: str,
+              osm_id: str = "") -> str | None:
     """The OpenSAK name for a boundary: first of name_tags, then split/join, then renames."""
+    if osm_id in cfg.names:
+        return cfg.names[osm_id]
     keys = cfg.county_name_tags if layer == "county" and cfg.county_name_tags else cfg.name_tags
     raw = next((tags[t].strip() for t in keys if tags.get(t, "").strip()), None)
     if raw is None:
@@ -228,7 +232,8 @@ def collect_layer(boundaries: list[Boundary], country: BaseGeometry, level: int,
 
     Two regions with the same name are different places (Reinach AG and
     Reinach BL), never merged: each gets the code of its state appended,
-    "Reinach (AG)", the way Swiss official names do it."""
+    "Reinach (AG)", the way Swiss official names do it, or its name if the
+    country is configured so."""
     prepared = prep(country)
     regions: list[Region] = []
     excluded: list[str] = []
@@ -238,7 +243,7 @@ def collect_layer(boundaries: list[Boundary], country: BaseGeometry, level: int,
         # Extracts carry pieces of neighbouring countries; keep what lies inside.
         if not prepared.contains(b.geom.representative_point()):
             continue
-        name = pick_name(b.tags, cfg, layer)
+        name = pick_name(b.tags, cfg, layer, b.osm_id)
         if name is None:
             warnings.append(f"{layer} {b.osm_id} has no name — skipped")
             continue
@@ -258,7 +263,7 @@ def collect_layer(boundaries: list[Boundary], country: BaseGeometry, level: int,
     for name, same in by_name.items():
         if len(same) < 2:
             continue
-        codes = [_state_code(r.geom, states) for r in same]
+        codes = [_state_suffix(r.geom, states, cfg.county_suffix_state_name) for r in same]
         if None in codes or len(set(codes)) < len(codes):   # no state, or the same state
             codes = [r.osm_ids[0] for r in same]
         for r, code in zip(same, codes):
@@ -268,11 +273,12 @@ def collect_layer(boundaries: list[Boundary], country: BaseGeometry, level: int,
     return sorted(regions, key=lambda r: normalize(r.name))
 
 
-def _state_code(geom: BaseGeometry, states: list[Region] | None) -> str | None:
+def _state_suffix(geom: BaseGeometry, states: list[Region] | None, use_name: bool) -> str | None:
     point = geom.representative_point()
     for s in states or []:
-        if s.code and s.geom.contains(point):
-            return s.code
+        suffix = s.name if use_name else s.code
+        if suffix and s.geom.contains(point):
+            return suffix
     return None
 
 
