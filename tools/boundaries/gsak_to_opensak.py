@@ -486,12 +486,15 @@ def _write_manifest(
     dataset_version: int,
     baseline_versions: dict[str, int],
     pack_versions: dict[str, int],
+    old_pack_versions: dict[str, int] | None = None,
 ) -> None:
     # "baseline" (world.geojson + state packs) is bundled in every install and
     # fetched wholesale on first run when not bundled (see geo/packs.py
     # fetch_baseline). "packs" (county-level) stays on-demand, per-country.
     # sha256/size let verify_release.py detect a corrupted or truncated
     # release asset without needing to reprocess the whole dataset.
+    # "old_packs" are county packs only older boundaries.db files use (see
+    # build_dataset.py); the app never reads this section.
     manifest = {
         "dataset_version": str(dataset_version),
         "boundaries_db": _file_digest(out_dir / "boundaries.db"),
@@ -506,6 +509,11 @@ def _write_manifest(
             for name, v in sorted(pack_versions.items())
         },
     }
+    if old_pack_versions:
+        manifest["old_packs"] = {
+            name: {"version": str(v), **_file_digest(out_dir / "counties" / name)}
+            for name, v in sorted(old_pack_versions.items())
+        }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 

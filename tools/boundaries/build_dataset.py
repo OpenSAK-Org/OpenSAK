@@ -30,12 +30,19 @@
 # The app downloads a pack again when its checksum changes. So a pack whose
 # content didn't change is copied from the previous release byte for byte and
 # keeps its version; one that changed gets the next version.
+#
+# The app downloads county packs on demand from the latest release, also with an
+# older boundaries.db, which finds a region by its position in the pack. So a
+# county pack whose list of regions changed gets a new file name
+# (gbr_all_gbr_v48.geojson), and the release keeps the old files ("old_packs" in
+# manifest.json) for installations that haven't updated their boundary data.
 
 from __future__ import annotations
 
 import argparse
 import collections
 import json
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -66,6 +73,8 @@ else:  # run as a script: this folder is on sys.path, the repo root isn't
 _DATA = Path(__file__).resolve().parents[2] / "data"
 LAYER_DIR = {layer: name for name, layer in pack_format.LAYER_BY_DIR.items()}
 WORLD = "world.geojson"
+# Ending of a county pack that was renamed: the dataset version that did it.
+_RENAMED = re.compile(r"_v\d+(?=\.geojson$)")
 
 # (iso3, layer): what a source replaces as a whole. world.geojson has iso3 "".
 Key = tuple[str, str]
@@ -91,13 +100,15 @@ class Pack:
 
     @property
     def name(self) -> str:
-        return self.path.name
+        """The name without the ending of a renamed pack: the same in every release."""
+        return _RENAMED.sub("", self.path.name) if self.layer == "county" else self.path.name
 
 
 @dataclass
 class Result:
     """What became of a pack."""
     pack: Pack
+    name: str              # file name in the release
     version: int
     status: str            # "unchanged", "changed" or "new"
     sources: str
@@ -109,6 +120,7 @@ class Result:
 class Report:
     results: list[Result] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -128,22 +140,30 @@ class Previous:
         if errors := verify_release._verify_checksums(self.manifest, root):
             raise BuildError("the previous release is not complete:\n  " + "\n  ".join(errors))
         self.dataset_version = int(self.manifest["dataset_version"])
+        self.old_packs: dict[str, Any] = self.manifest.get("old_packs", {})
+        self._files = {(p.layer, p.name): p.path for p in self.packs()}
 
     def packs(self) -> list[Pack]:
         found = []
         for name, subdir, _info in verify_release._asset_entries(self.manifest):
-            if subdir:
+            if subdir and name not in self.old_packs:
                 layer = pack_format.LAYER_BY_DIR[subdir]
                 found.append(Pack(layer, _iso3(name), self.root / subdir / name,
                                   "previous release"))
         return found
 
-    def version(self, pack: Pack) -> int | None:
+    def find(self, pack: Pack) -> tuple[Path, int] | None:
+        """The file and version of *pack* in this release."""
+        path = self._files.get((pack.layer, pack.name))
+        if path is None:
+            return None
         section = self.manifest["packs" if pack.layer == "county" else "baseline"]
-        return int(section[pack.name]["version"]) if pack.name in section else None
+        return path, int(section[path.name]["version"])
 
-    def path(self, pack: Pack) -> Path:
-        return self.root / LAYER_DIR[pack.layer] / pack.name
+    def county_versions(self) -> dict[str, int]:
+        """Every county pack file in this release, the old ones included."""
+        return {name: int(info["version"])
+                for name, info in (self.old_packs | self.manifest["packs"]).items()}
 
 
 def download_previous(root: Path) -> None:
@@ -276,6 +296,9 @@ def committed_packs(sources: Path, staging: Path) -> tuple[list[Pack], list[str]
             pack_id, _problem = pack_format.parse_pack_path(path)
             if pack_id is not None and pack_id.iso3 is not None:
                 packs.append(Pack(pack_id.layer, pack_id.iso3, path, "committed", detail))
+                if packs[-1].name != path.name:
+                    errors.append(f"sources/{country_dir.name}: {path.name}: names ending in _v and "
+                                  "a number are reserved for the build")
         for txt_pack in gsak_txt.find_packs(country_dir)[0]:
             data, _problems = gsak_txt.convert(txt_pack)  # validated above
             path = staging / LAYER_DIR[txt_pack.layer] / txt_pack.name
@@ -315,6 +338,12 @@ def _content(features: list[dict[str, Any]]) -> list[Any]:
              f["geometry"]) for f in features]
 
 
+def _regions(features: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """What a boundaries.db relies on: which region is at which position."""
+    return [(clean_region_name("county", f["properties"]["name"]), f["properties"]["parent"])
+            for f in features]
+
+
 def _simplify_states(features: list[dict[str, Any]], tolerance: float) -> list[str]:
     """Simplify a committed state layer; neighbours keep their shared borders (#782)."""
     warnings: list[str] = []
@@ -328,7 +357,7 @@ def _simplify_states(features: list[dict[str, Any]], tolerance: float) -> list[s
 
 
 def build_pack(pack: Pack, previous: Previous | None, out_dir: Path, tolerance: float,
-               report: Report) -> list[str]:
+               dataset_version: int, report: Report) -> list[str]:
     """Write one pack to *out_dir* and add it to the report. Returns errors."""
     features = _read_features(pack.path)
     for feature in features:
@@ -337,14 +366,21 @@ def build_pack(pack: Pack, previous: Previous | None, out_dir: Path, tolerance: 
     if pack.origin == "committed" and pack.layer == "state":
         report.notes += [f"{pack.name}: {w}" for w in _simplify_states(features, tolerance)]
 
-    old_version = previous.version(pack) if previous else None
-    old_path = previous.path(pack) if previous and old_version is not None else None
-    if old_path is None or old_version is None:
-        status, version = "new", pack.version
-    elif _content(_read_features(old_path)) == _content(features):
-        status, version = "unchanged", old_version
+    old = previous.find(pack) if previous else None
+    old_path = old[0] if old else None
+    if old is None:
+        status, version, name = "new", pack.version, pack.name
+        rename = previous is not None and name in previous.old_packs
     else:
-        status, version = "changed", old_version + 1
+        old_features = _read_features(old[0])
+        name = old[0].name
+        if _content(old_features) == _content(features):
+            status, version, rename = "unchanged", old[1], False
+        else:
+            status, version = "changed", old[1] + 1
+            rename = pack.layer == "county" and _regions(old_features) != _regions(features)
+    if rename:
+        name = f"{Path(pack.name).stem}_v{dataset_version}.geojson"
 
     boxes = []
     for feature in features:
@@ -356,13 +392,13 @@ def build_pack(pack: Pack, previous: Previous | None, out_dir: Path, tolerance: 
 
     data = {"type": "FeatureCollection", "features": features}
     pack_id = pack_format.PackId(pack.layer, pack.iso3 or None)
-    where = f"{LAYER_DIR[pack.layer]}/{pack.name}"
+    where = f"{LAYER_DIR[pack.layer]}/{name}"
     errors = [str(i) for i in pack_format.validate_collection(data, pack_id, where, generated=True)
               if i.is_error]
     if errors:
         return errors
 
-    out_path = out_dir / LAYER_DIR[pack.layer] / pack.name
+    out_path = out_dir / LAYER_DIR[pack.layer] / name
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if status == "unchanged" and old_path is not None:
         shutil.copyfile(old_path, out_path)
@@ -372,8 +408,20 @@ def build_pack(pack: Pack, previous: Previous | None, out_dir: Path, tolerance: 
 
     def values(key: str) -> str:
         return ", ".join(sorted({f["properties"][key] for f in features}))
-    report.results.append(Result(pack, version, status, values("source"), values("licence"), boxes))
+    report.results.append(Result(pack, name, version, status, values("source"), values("licence"),
+                                 boxes))
     return []
+
+
+def keep_old_packs(previous: Previous, out_dir: Path, report: Report) -> dict[str, int]:
+    """Copy the county packs that only an older boundaries.db uses. Returns their versions."""
+    current = {r.name for r in report.results if r.pack.layer == "county"}
+    old = {name: v for name, v in previous.county_versions().items() if name not in current}
+    (out_dir / "counties").mkdir(exist_ok=True)
+    for name in old:
+        shutil.copyfile(previous.root / "counties" / name, out_dir / "counties" / name)
+    report.kept = sorted(old)
+    return old
 
 
 # ── Output ────────────────────────────────────────────────────────────────────
@@ -390,7 +438,7 @@ def write_database(path: Path, results: list[Result], dataset_version: int) -> N
                 region_id = next_id[layer]
                 conn.execute(f"INSERT INTO rtree_{layer} VALUES (?, ?, ?, ?, ?)", (region_id, *box))
                 conn.execute(f"INSERT INTO region_{layer} VALUES (?, ?, ?, ?, ?, ?, ?)",
-                             (region_id, name, parent, result.pack.name, index, result.version,
+                             (region_id, name, parent, result.name, index, result.version,
                               0 if layer == "county" else 1))
         conn.execute("INSERT INTO file_version VALUES ('dataset', NULL, NULL, ?)",
                      (dataset_version,))
@@ -415,14 +463,15 @@ def render_report(report: Report, dataset_version: int, previous: Previous | Non
             [f"{r.pack.iso3} {r.pack.layer}: {r.sources}, {r.licences} ({r.pack.origin}, "
              f"{r.pack.detail})" for r in results if r.pack.detail])
     section("New and changed packs",
-            [f"{r.pack.name}: {r.status}, version {r.version}" for r in results
+            [f"{r.name}: {r.status}, version {r.version}" for r in results
              if r.status != "unchanged"])
     section("Removed packs", report.removed)
+    section("Old county packs kept for installations with older boundary data", report.kept)
     section("Missing from the GSAK data", report.missing)
     section("Notes", report.notes)
     lines += ["", "## All packs", "", "| Pack | Built from | Source | Licence | Version | Regions |",
               "|---|---|---|---|---|---|"]
-    lines += [f"| {r.pack.name} | {r.pack.origin} | {r.sources} | {r.licences} | {r.version} | "
+    lines += [f"| {r.name} | {r.pack.origin} | {r.sources} | {r.licences} | {r.version} | "
               f"{len(r.boxes)} |" for r in results]
     return "\n".join(lines) + "\n"
 
@@ -474,8 +523,8 @@ def build(*, out_dir: Path, previous_dir: Path | None = None, gsak_dir: Path | N
             names = {(p.layer, p.name) for p in chosen}
             overlaid = {p.key for p in osm + committed}
             gone = [p for p in previous.packs() if (p.layer, p.name) not in names]
-            report.removed = [p.name for p in gone]
-            lost = [p.name for p in gone if p.key not in overlaid]
+            report.removed = [p.path.name for p in gone]
+            lost = [p.path.name for p in gone if p.key not in overlaid]
             if lost and not allow_removed:
                 raise BuildError("packs of the previous release have no source any more: "
                                  + ", ".join(lost) + " (--allow-removed to build without them)")
@@ -484,7 +533,7 @@ def build(*, out_dir: Path, previous_dir: Path | None = None, gsak_dir: Path | N
         print(f"Building {len(chosen)} packs …")
         errors = []
         for pack in chosen:
-            errors += build_pack(pack, previous, out_dir, tolerance, report)
+            errors += build_pack(pack, previous, out_dir, tolerance, dataset_version, report)
         if errors:  # no manifest is written, so the folder can't be mistaken for a release
             raise BuildError("\n".join(errors))
 
@@ -493,9 +542,10 @@ def build(*, out_dir: Path, previous_dir: Path | None = None, gsak_dir: Path | N
         report.notes.append("country codes not in country_parents.py, regenerate it for this "
                             "release: " + ", ".join(sorted(new_codes)))
     write_database(out_dir / "boundaries.db", report.results, dataset_version)
-    versions = {county: {r.pack.name: r.version for r in report.results
+    old_packs = keep_old_packs(previous, out_dir, report) if previous else {}
+    versions = {county: {r.name: r.version for r in report.results
                          if (r.pack.layer == "county") == county} for county in (False, True)}
-    gsak._write_manifest(out_dir, dataset_version, versions[False], versions[True])
+    gsak._write_manifest(out_dir, dataset_version, versions[False], versions[True], old_packs)
     (out_dir / "build_report.md").write_text(render_report(report, dataset_version, previous),
                                              encoding="utf-8")
     return report
@@ -542,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     counts = collections.Counter(r.status for r in report.results)
     print(f"OK — {len(report.results)} packs: {counts['new']} new, {counts['changed']} changed, "
           f"{counts['unchanged']} unchanged, {len(report.removed)} removed; "
+          f"{len(report.kept)} old county pack(s) kept; "
           f"{len(report.missing)} gap(s) in the GSAK data")
     print(f"Report: {args.out_dir / 'build_report.md'}")
     print(f"Next: python tools/boundaries/verify_release.py --data-dir {args.out_dir}")

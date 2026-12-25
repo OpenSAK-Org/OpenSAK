@@ -44,7 +44,8 @@ def _asset_entries(manifest: dict[str, Any]) -> list[tuple[str, str, dict[str, A
     for name, info in manifest.get("baseline", {}).items():
         subdir = "countries" if name == "world.geojson" else "states"
         entries.append((name, subdir, info))
-    for name, info in manifest.get("packs", {}).items():
+    # Old packs are for installations with an older boundaries.db (build_dataset.py).
+    for name, info in (manifest.get("packs", {}) | manifest.get("old_packs", {})).items():
         entries.append((name, "counties", info))
     return entries
 

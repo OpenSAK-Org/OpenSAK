@@ -35,7 +35,8 @@ data/
 ├── boundaries.db        # SQLite: per-layer R-Trees + region metadata
 ├── manifest.json        # dataset version; "baseline" (world.geojson + state packs)
 │                         # and "packs" (county, on-demand) sections; every entry
-│                         # also carries a sha256 + size for integrity checks
+│                         # also carries a sha256 + size for integrity checks;
+│                         # "old_packs": see "Building a dataset"
 ├── countries/
 │   └── world.geojson    # baseline — one country FeatureCollection
 ├── states/
@@ -179,6 +180,12 @@ release as its base, so anyone can rebuild the dataset with new sources.
 - A pack whose content didn't change is copied from the previous release
   unchanged, so users don't download it again. A changed one gets the next
   version.
+- The app downloads county packs from the latest release even when its
+  `boundaries.db` is older, and `boundaries.db` finds a region by its position
+  in the pack. So a county pack whose list of regions changed gets a new file
+  name ending in the dataset version, e.g. `gbr_all_gbr_v48.geojson`. The old
+  file stays in this and all later releases, listed under `old_packs` in
+  `manifest.json`. **Publish every file in `counties/`, the old ones too.**
 - `boundaries.db` and `manifest.json` get the same dataset version, by default
   the previous one plus one.
 - `build_report.md` lists the source and licence of every pack, the changes

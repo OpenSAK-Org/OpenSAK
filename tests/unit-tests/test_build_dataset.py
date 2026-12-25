@@ -2,6 +2,7 @@
 
 import copy
 import json
+import shutil
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -184,9 +185,9 @@ def test_source_replaces_all_packs_of_its_country_and_layer(
     out = tmp_path / "out"
     report = bd.build(out_dir=out, previous_dir=previous, osm_config=config,
                       sources=_committed(tmp_path, "gbr", "county", "gbr_all_gbr", "Medway", "Thurrock"))
-    assert sorted(p.name for p in (out / "counties").iterdir()) == ["gbr_all_gbr.geojson",
-                                                                   "nor_all_nor.geojson"]
-    assert report.removed == ["gbr_a.geojson", "gbr_b.geojson"]
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert list(manifest["packs"]) == ["gbr_all_gbr.geojson", "nor_all_nor.geojson"]
+    assert report.removed == report.kept == ["gbr_a.geojson", "gbr_b.geojson"]
     status = _status(report)
     assert status["county/gbr_all_gbr.geojson"] == ("new", 1)
     assert status["state/gbr.geojson"] == ("unchanged", 1)  # the other layer keeps its source
@@ -198,7 +199,7 @@ def test_osm_packs_replace_the_base(tmp_path: Path, previous: Path, config: Path
     report = bd.build(out_dir=out, previous_dir=previous, osm_config=config, osm_dir=_osm(tmp_path))
     assert _status(report)["state/nor.geojson"] == ("changed", 4)
     assert _names(out / "states" / "nor.geojson") == ["OSM state"]
-    assert _names(out / "counties" / "nor_all_nor.geojson") == ["OSM county"]
+    assert _names(out / "counties" / "nor_all_nor_v48.geojson") == ["OSM county"]
     text = (out / "build_report.md").read_text(encoding="utf-8")
     assert "nor state: osm, ODbL (osm, OSM data of 2026-10-27T20:21:00Z)" in text
 
@@ -275,6 +276,68 @@ def test_gsak_txt_polygons_as_a_committed_source(tmp_path: Path, previous: Path,
     assert _names(out / "states" / "nor.geojson") == ["Akershus", "Troms\u00f8"]
     assert "nor state: Kartverket, CC BY 4.0 (committed, GSAK .txt, sources/nor/SOURCE.md)" in (
         out / "build_report.md").read_text(encoding="utf-8")
+
+
+# ── County packs and older installations ──────────────────────────────────────
+
+def _county(root: Path, db_from: Path, lat: float, lon: float) -> str | None:
+    """Look up a county with the boundaries.db of one release and the packs of another."""
+    mixed = root.parent / f"{db_from.name}_with_{root.name}"
+    if not mixed.exists():
+        shutil.copytree(root, mixed)
+        shutil.copyfile(db_from / "boundaries.db", mixed / "boundaries.db")
+    store = BoundaryStore(mixed)
+    try:
+        return TerritoryResolver(store).resolve(lat, lon).county
+    finally:
+        store.close()
+
+
+def test_older_installations_still_find_their_counties(
+        tmp_path: Path, previous: Path, config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The app gets packs from the latest release, whatever its boundaries.db is.
+    monkeypatch.setattr(bd._packs, "fetch_pack", lambda *_args, **_kwargs: False)
+    releases = [tmp_path / name for name in ("r48", "r49", "r50", "r51")]
+    names = [("Old Asker",), ("Asker", "Oslo"), ("Oslo", "Asker", "Moss"), ("Oslo", "Asker", "Moss")]
+    base = previous
+    for out, counties in zip(releases, names):
+        sources = (_committed(tmp_path, "nor", "county", "nor_all_nor", *counties)
+                   if len(counties) > 1 else None)
+        bd.build(out_dir=out, previous_dir=base, osm_config=config, sources=sources)
+        base = out
+
+    manifest = json.loads((releases[-1] / "manifest.json").read_text(encoding="utf-8"))
+    assert "nor_all_nor_v50.geojson" in manifest["packs"]  # r51 changed nothing
+    assert list(manifest["old_packs"]) == ["nor_all_nor.geojson", "nor_all_nor_v49.geojson"]
+    assert [_county(releases[-1], old, 2, 11) for old in releases] == ["Old Asker", "Asker", "Oslo", "Oslo"]
+    assert vr._verify_checksums(manifest, releases[-1]) == []
+
+
+def test_new_borders_alone_keep_the_file_name(tmp_path: Path, previous: Path, config: Path) -> None:
+    report = bd.build(out_dir=tmp_path / "out", previous_dir=previous, osm_config=config,
+                      sources=_committed(tmp_path, "nor", "county", "nor_all_nor", "Old Asker"))
+    assert _status(report)["county/nor_all_nor.geojson"] == ("changed", 5)
+    assert (tmp_path / "out" / "counties" / "nor_all_nor.geojson").is_file()
+    assert report.kept == []
+
+
+def test_a_returning_pack_does_not_take_the_name_of_an_old_one(
+        tmp_path: Path, previous: Path, config: Path) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    sources = _committed(tmp_path, "gbr", "county", "gbr_all_gbr", "Medway", "Thurrock")
+    bd.build(out_dir=first, previous_dir=previous, osm_config=config, sources=sources)
+    (sources / "gbr" / "counties" / "gbr_all_gbr.geojson").unlink()
+    _committed(tmp_path, "gbr", "county", "gbr_a", "Surrey")
+    bd.build(out_dir=second, previous_dir=first, osm_config=config, sources=sources)
+    assert _names(second / "counties" / "gbr_a.geojson") == ["Kent"]
+    assert _names(second / "counties" / "gbr_a_v49.geojson") == ["Surrey"]
+
+
+def test_sources_cannot_use_the_ending_of_a_renamed_pack(
+        tmp_path: Path, previous: Path, config: Path) -> None:
+    with pytest.raises(bd.BuildError, match="gbr_a_v2.geojson: names ending in _v"):
+        bd.build(out_dir=tmp_path / "out", previous_dir=previous, osm_config=config,
+                 sources=_committed(tmp_path, "gbr", "county", "gbr_a_v2", "Kent"))
 
 
 # ── GSAK data ────────────────────────────────────────────────────────────────
