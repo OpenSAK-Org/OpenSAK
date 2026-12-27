@@ -3315,7 +3315,7 @@ class MacroRuntime:
                 raise MacroError(f"{func}: {source!r} is neither a saved import setting "
                                  f"nor an existing file or folder ({path})")
             if not path.is_dir() and path.suffix.lower() not in FOLDER_IMPORT_SUFFIXES:
-                raise MacroError(f"{func}: {path} is not a .gpx or .zip file")
+                raise MacroError(f"{func}: {path} is not a .gpx, .zip or .ggz file")
             entries = [(path, path.is_dir())]
         if "database" in opts:
             db = self._require_database(opts["database"], func)
@@ -3408,7 +3408,7 @@ class MacroRuntime:
                              f"{r['skipped']} skipped, {r['waypoints']} waypoints, "
                              f"{len(r['errors'])} errors")
         if not rows:
-            lines.append("  no .gpx or .zip files to import")
+            lines.append("  no .gpx, .zip or .ggz files to import")
         if missing:
             lines.append(f"  {len(missing)} files or folders of the setting no longer exist")
         if cancelled:
@@ -7135,13 +7135,13 @@ API: tuple[ApiFunction, ...] = (
     ),
     ApiFunction(
         name="import_gpx",
-        description="Import GPX files and Pocket Query zips without any "
+        description="Import GPX files, Pocket Query zips and GGZ files without any "
                     "question (like File → Import GPX / PQ zip, then Import) "
                     "and return what was done. *source* is the name of an "
                     "import setting saved in that dialog — its files, "
                     "folders and target database are used — or else the "
-                    "path of a `.gpx` / `.zip` file or of a folder. A "
-                    "folder imports every GPX / zip file directly in it "
+                    "path of a `.gpx` / `.zip` / `.ggz` file or of a folder. A "
+                    "folder imports every GPX / zip / GGZ file directly in it "
                     "(not in subfolders), looked up at each run, so the "
                     "folder Pocket Queries are downloaded to can be "
                     "imported every night. A GPX file's waypoints file "
@@ -7166,7 +7166,7 @@ API: tuple[ApiFunction, ...] = (
         bind=lambda rt, lua: lambda *a: rt._import_gpx(lua, *a),
         params=(
             Param("source", "string",
-                  "Name of a saved import setting, or a .gpx / .zip file or a folder."),
+                  "Name of a saved import setting, or a .gpx / .zip / .ggz file or a folder."),
             Param("options", "opensak.GpxImportOptions", "database, quiet.", optional=True),
         ),
         returns=("opensak.GpxImportReport", "What was imported, per file."),

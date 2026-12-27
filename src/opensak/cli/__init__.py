@@ -145,14 +145,14 @@ def build_parser() -> argparse.ArgumentParser:
     sources = imp.add_subparsers(dest="kind", metavar="SOURCE", required=True)
 
     gpx = sources.add_parser(
-        "gpx", parents=[common], help="import .gpx and Pocket Query .zip files",
+        "gpx", parents=[common], help="import .gpx, Pocket Query .zip and .ggz files",
         description="Import .gpx files (with their waypoints file) and Pocket "
-                    "Query .zip files, then fill in missing country / state / "
+                    "Query .zip files and .ggz files, then fill in missing country / state / "
                     "county and update the distances, as an import in OpenSAK "
                     "does. Caches already in the database are updated.")
     gpx.add_argument("paths", nargs="+", metavar="FILE|FOLDER",
-                     help="a .gpx or .zip file, or a folder: every .gpx and .zip "
-                          "directly in it")
+                     help="a .gpx, .zip or .ggz file, or a folder: every .gpx, .zip "
+                          "and .ggz directly in it")
     gpx.add_argument("--recursive", action="store_true",
                      help="also import the files in subfolders of a folder")
     gpx.add_argument("--move-imported-to", metavar="FOLDER",
