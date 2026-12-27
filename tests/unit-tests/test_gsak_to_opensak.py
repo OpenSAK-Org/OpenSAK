@@ -207,6 +207,38 @@ def test_county_pack_filename_is_sanitized(tmp_path: Path) -> None:
     assert " " not in "".join(manifest["packs"].keys())
 
 
+def test_state_and_county_names_are_corrected(tmp_path: Path) -> None:
+    # bb.db3 has underscores for spaces in county names (#1285) and garbled
+    # accents in both layers (#1507); neither may reach the output.
+    bb_path = tmp_path / "bb.db3"
+    _write_bb_db3(bb_path)
+    db = sqlite3.connect(bb_path)
+    db.execute("UPDATE bb_state SET Sname = ?", ("Ur\u00c5\u008dzg\u00c4\u0081n",))
+    db.execute("UPDATE bb_county SET Cname = 'East_Sussex' WHERE File = '1'")
+    db.execute("UPDATE bb_county SET Cname = ? WHERE File = '2'", ("Jun\u00c3\u00adn",))
+    db.commit()
+    db.close()
+    _write_country_zip(tmp_path / "country_v1.zip", "1", "United States")
+    _write_state_zip(tmp_path / "states" / "usa_v2.zip", "1", "x")
+    _write_county_zip(tmp_path / "counties" / "usa" / "california_v3.zip", "1", "x")
+    _write_county_zip(tmp_path / "counties" / "usa" / "texas_v5.zip", "2", "x")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _run(bb_path, tmp_path, out_dir)
+
+    out = sqlite3.connect(out_dir / "boundaries.db")
+    try:
+        assert out.execute("SELECT name FROM region_state").fetchall() == [("Urōzgān",)]
+        assert {n for (n,) in out.execute("SELECT name FROM region_county")} == {"East Sussex", "Junín"}
+    finally:
+        out.close()
+    packs = {"states/usa.geojson": "Urōzgān", "counties/usa_california.geojson": "East Sussex",
+             "counties/usa_texas.geojson": "Junín"}
+    for pack, name in packs.items():
+        fc = json.loads((out_dir / pack).read_text(encoding="utf-8"))
+        assert [f["properties"]["name"] for f in fc["features"]] == [name]
+
+
 def _run(bb_path: Path, gsak_dir: Path, out_dir: Path) -> None:
     import sys
 
