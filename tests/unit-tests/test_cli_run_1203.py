@@ -23,6 +23,7 @@ from opensak.db.models import Cache
 from opensak.macro import MacroHost, MacroRuntime, WriteApproval, db_access
 from opensak.macro.db_access import source_hash
 from opensak.macro.headless import HeadlessHost
+from opensak.macro.metadata import parse_header
 from opensak.settings_store import get_store
 from opensak.utils.run_macro import (
     EXIT_DB_LOCKED, EXIT_DB_NOT_FOUND, EXIT_MACRO_ERROR, EXIT_NEEDS_UI, EXIT_OK, EXIT_USAGE,
@@ -136,6 +137,17 @@ def test_headless_no_is_refused_before_it_starts(capsys, tmp_path, nightly):
     macro = _macro(tmp_path, '-- Headless: no\nprint("ran")\n')
     code, out, err = _run(capsys, "run", macro, "--db", "Nightly")
     assert code == EXIT_NEEDS_UI
+    assert out == "" and "Headless: no" in err
+
+
+@pytest.mark.parametrize("name", ["corrected_coords_form.lua", "puzzle_helper.lua"])
+def test_examples_for_the_selected_cache_are_not_headless(capsys, nightly, name):
+    """They work on the cache selected in the list, which a run without a
+    window never has: refused before they start (#1484)."""
+    path = Path(__file__).resolve().parents[2] / "macros" / "examples" / name
+    assert not parse_header(path.read_text(encoding="utf-8"), path).runs_headless
+    code, out, err = _run(capsys, "run", path, "--db", "Nightly")
+    assert code == EXIT_NEEDS_UI == 7
     assert out == "" and "Headless: no" in err
 
 
