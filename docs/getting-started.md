@@ -68,7 +68,7 @@ OpenSAK works with standard **GPX files** and **Pocket Query ZIP files** — the
 4. Download the `.zip` file — do **not** unzip it
 
 ### Importing into OpenSAK
-1. Click **File → Import GPX / PQ zip…** (or press `Ctrl+I`)
+1. Click **File → Import GPX / PQ zip / GGZ / LOC…** (or press `Ctrl+I`)
 2. Select your `.zip` or `.gpx` file
 3. Click **Open** — OpenSAK will import all caches and their logs
 

@@ -186,9 +186,9 @@ def test_collect_files_recursive_and_each_file_once(tmp_path):
 def test_collect_files_rejects_missing_and_other_types(tmp_path):
     with pytest.raises(GpxImportError, match="does not exist"):
         collect_files([tmp_path / "gone"])
-    (tmp_path / "a.loc").write_text("x")
-    with pytest.raises(GpxImportError, match="not a .gpx, .zip or .ggz"):
-        collect_files([tmp_path / "a.loc"])
+    (tmp_path / "a.txt").write_text("x")
+    with pytest.raises(GpxImportError, match="not a .gpx, .zip, .ggz or .loc"):
+        collect_files([tmp_path / "a.txt"])
 
 
 # ── Lock ────────────────────────────────────────────────────────────────────

@@ -2358,7 +2358,7 @@ class MainWindow(QMainWindow):
     # ── Drag & drop ───────────────────────────────────────────────────────────
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        """Accept drag if it contains GPX, ZIP or GGZ files, or folders."""
+        """Accept drag if it contains GPX, ZIP, GGZ or LOC files, or folders."""
         from pathlib import Path
 
         mime = event.mimeData()
@@ -2373,7 +2373,7 @@ class MainWindow(QMainWindow):
         event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        """Open import dialog with dropped GPX/ZIP/GGZ files or folders pre-loaded."""
+        """Open import dialog with dropped GPX/ZIP/GGZ/LOC files or folders pre-loaded."""
         from pathlib import Path
         from opensak.gui.dialogs.import_dialog import ImportDialog
 
