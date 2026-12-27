@@ -484,13 +484,22 @@ def _is_removable_path(path: Path) -> bool:
 
 
 def _windows_drives() -> list[Path]:
-    """Find alle drevbogstaver på Windows."""
+    """Find all drive letters on Windows.
+
+    A drive that cannot be queried is skipped (#1498). On Python 3.11,
+    Path.exists() only swallows a few "not found" errors; a BitLocker-locked
+    volume, a card reader with no card or an unreachable network drive
+    raises OSError instead, which used to crash the GPS dialog.
+    """
     import string
     drives = []
     for letter in string.ascii_uppercase:
         p = Path(f"{letter}:\\")
-        if p.exists():
-            drives.append(p)
+        try:
+            if p.exists():
+                drives.append(p)
+        except OSError:
+            continue
     return drives
 
 
