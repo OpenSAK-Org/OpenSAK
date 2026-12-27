@@ -142,6 +142,47 @@ class TestOfflineRouting:
         assert re.fullmatch(r"https://[abc]\.tile\.opentopomap\.org/3/1/2\.png", url)
 
 
+class TestLargeLabels:
+    """#1417: Thunderforest's labels are a fixed pixel size and too small to
+    read on a high-resolution screen with low OS scaling. Each Thunderforest
+    map also comes as 512 px "@2x" tiles shown one zoom level lower, so all
+    labels are twice as large."""
+
+    PAIRS = [("thunderforest_outdoors", "thunderforest_outdoors_large"),
+             ("thunderforest_cycle", "thunderforest_cycle_large")]
+
+    @pytest.mark.parametrize("normal_id, large_id", PAIRS)
+    def test_large_version_of_each_thunderforest_map(self, normal_id, large_id):
+        normal, large = get_layer(normal_id), get_layer(large_id)
+        assert large.large_labels and not normal.large_labels
+        assert large.provider == normal.provider and large.kind == normal.kind
+        assert large.key_provider == normal.key_provider == "thunderforest"
+        assert large.url == normal.url.replace("{y}.png", "{y}@2x.png")
+        assert large.name == f"{normal.name} ({tr('map_layer_large_labels')})"
+
+    @pytest.mark.parametrize("normal_id, large_id", PAIRS)
+    def test_512px_tiles_one_zoom_lower(self, normal_id, large_id):
+        normal = layer_js_defs([get_layer(normal_id)])[0]["options"]
+        large = layer_js_defs([get_layer(large_id)])[0]["options"]
+        assert "tileSize" not in normal and "zoomOffset" not in normal
+        assert large["tileSize"] == 512
+        assert large["zoomOffset"] == -1
+        # Map zoom 0 must not ask for tile zoom -1
+        assert large["minNativeZoom"] == 1
+
+    def test_proxy_fetches_2x_tile(self):
+        get_settings().map_api_keys = {"thunderforest": "TF"}
+        assert resolve_tile("/thunderforest_outdoors_large/15/17081/11663") == (
+            "https://tile.thunderforest.com/outdoors/15/17081/11663@2x.png?apikey=TF")
+
+    def test_offered_like_the_normal_map(self):
+        ids = [layer.id for layer in available_layers(
+            ["osm", "thunderforest_cycle_large"], {"thunderforest": "TF"})]
+        assert ids == ["osm", "thunderforest_cycle_large"]
+        assert [layer.id for layer in available_layers(
+            ["thunderforest_cycle_large"], {})] == ["osm"]
+
+
 class TestSettings:
     def test_defaults(self):
         s = get_settings()

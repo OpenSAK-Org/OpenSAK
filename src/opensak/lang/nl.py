@@ -1696,6 +1696,7 @@ STRINGS: dict[str, str] = {
     "map_tiles_offline":            "Offline – kaarttegels niet beschikbaar",
     "map_layer_kind_topo":          "Topografische kaart",
     "map_layer_kind_aerial":        "Luchtfoto",
+    "map_layer_large_labels":       "grote labels",
     "map_clustering_tooltip":       "Clusteren aan/uit",
     "map_separation_tooltip":       "Afstandscirkels aan/uit (zichtbaar bij inzoomen)",
     "map_single_cache_tooltip":     "Alleen de geselecteerde cache en zijn waypoints aan/uit",
