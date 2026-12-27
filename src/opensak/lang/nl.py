@@ -108,6 +108,8 @@ STRINGS: dict[str, str] = {
     "action_macro_manager":         "Macrobeheer…",
     "macro_mgr_title":              "Macrobeheer",
     "macro_mgr_search":             "Zoeken op naam, beschrijving, auteur of bestand…  (Ctrl+F)",
+    "macro_mgr_show_examples":      "Voorbeelden tonen",
+    "macro_mgr_show_examples_tip":  "De voorbeeldmacro's in de map examples tonen",
     "macro_mgr_run_confirm":        "De macro ‘{name}’ uitvoeren?",
     "macro_mgr_col_version":        "Versie",
     "macro_mgr_col_author":         "Auteur",
