@@ -1,13 +1,15 @@
 # tests/unit-tests/test_kmz_export_1361.py — #1361 (part 3): KML export as
 # KMZ, a zip with the KML and its icons, so an offline viewer shows them.
 # The icons are OpenSAK's own cache-type and waypoint icons rendered to PNG,
-# not Google's. A plain KML still links Google's icons, now over https.
+# not Google's and never the official Geocaching.com ones, whatever icon set is
+# in use (their permission only covers OpenSAK itself). A plain KML still links Google's icons, now over https.
 
 from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,9 +18,33 @@ pytest.importorskip("pytestqt")
 
 from opensak.export.kml import KMZ_FILES_DIR, export_kml
 from opensak.gui import icon_provider
+from opensak.gui.settings import ICON_SET_CLASSIC, ICON_SET_OFFICIAL, get_settings
 
 KML_NS = "{http://www.opengis.net/kml/2.2}"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.fixture()
+def icons_dir(tmp_path, monkeypatch):
+    """An empty custom icons folder (#519) in place of the real one."""
+    d = tmp_path / "icons"
+    (d / "cache_types").mkdir(parents=True)
+    (d / "cache_found").mkdir(parents=True)
+    monkeypatch.setattr("opensak.config.get_icons_dir", lambda: d)
+    icon_provider.reload_icons()
+    return d
+
+
+def _use(icon_set: str) -> None:
+    get_settings().icon_set = icon_set
+    icon_provider.reload_icons()
+
+
+def _icon_files(tmp_path) -> dict[str, bytes]:
+    """path in the KMZ → PNG bytes, for every icon"""
+    out, _ = _export(tmp_path, [])
+    with zipfile.ZipFile(out) as zf:
+        return {n: zf.read(n) for n in zf.namelist() if n != "doc.kml"}
 
 
 def _wpt(wp_type="Parking Area", name="WP1"):
@@ -144,14 +170,38 @@ class TestKmz:
         assert spot is not None and spot.get("xunits") == "fraction"
         assert float(spot.get("x")) == pytest.approx(0.4, abs=0.01)
 
-    def test_user_icon_is_used(self, qapp, tmp_path, monkeypatch):
-        # #519: the user's own icons apply, as everywhere else.
-        rendered: list[str] = []
-        real = icon_provider._get_svg_for_key
-        monkeypatch.setattr(icon_provider, "_get_svg_for_key",
-                            lambda key: rendered.append(key) or real(key))
-        _export(tmp_path, [])
-        assert "traditional" in rendered and "parking_area" in rendered
+    def test_same_classic_icons_with_either_icon_set(self, qapp, tmp_path, icons_dir):
+        _use(ICON_SET_CLASSIC)
+        classic = _icon_files(tmp_path)
+        _use(ICON_SET_OFFICIAL)
+        assert _icon_files(tmp_path) == classic
+
+    def test_official_icons_are_never_read(self, qapp, tmp_path, icons_dir, monkeypatch):
+        # The official icons may only be shown inside OpenSAK, not leave it
+        # with an exported file.
+        _use(ICON_SET_OFFICIAL)
+        read: list[Path] = []
+        real = icon_provider._read_svg_file
+        with monkeypatch.context() as m:
+            m.setattr(icon_provider, "_read_svg_file",
+                      lambda path: read.append(path) or real(path))
+            _export(tmp_path, [_cache(found=True)])
+        assert read
+        official = icon_provider._OFFICIAL_CACHE_TYPES_DIR
+        assert [p for p in read if p.is_relative_to(official)] == []
+
+    @pytest.mark.parametrize("icon_set", [ICON_SET_CLASSIC, ICON_SET_OFFICIAL])
+    def test_user_icon_is_used(self, qapp, tmp_path, icons_dir, icon_set):
+        # #519: the user's own icons are part of the classic set.
+        _use(icon_set)
+        before = _icon_files(tmp_path)
+        (icons_dir / "cache_types" / "traditional_cache.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+            '<rect width="10" height="10" fill="#ff00ff"/></svg>', encoding="utf-8")
+        icon_provider.reload_icons()
+        after = _icon_files(tmp_path)
+        assert {n for n in after if after[n] != before[n]} == {
+            f"{KMZ_FILES_DIR}/traditional.png", f"{KMZ_FILES_DIR}/traditional_found.png"}
 
     def test_kml_streams_into_the_zip(self, qapp, tmp_path):
         caches = (_cache(gc_code=f"GC{i}") for i in range(50))

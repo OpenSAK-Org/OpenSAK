@@ -9,9 +9,10 @@ A plain KML links Google's paddle icons on maps.google.com, so a viewer
 needs the internet to show them. #1361: with kmz=True the export is a KMZ
 instead — a zip holding the KML (doc.kml, first, as viewers expect) and its
 icons under files/ — so the icons show in a viewer used offline. The icons
-are OpenSAK's own cache-type and waypoint icons (gui/icon_provider.py,
-including the user's own icons), rendered to PNG: Google's icons are not
-ours to copy, and most KML viewers don't show SVG icons.
+are always the OpenSAK classic cache-type and waypoint icons
+(gui/icon_provider.py, including the user's own icons), rendered to PNG:
+Google's icons and the official Geocaching.com ones are not ours to pass on
+in a file, and most KML viewers don't show SVG icons.
 """
 
 from __future__ import annotations
