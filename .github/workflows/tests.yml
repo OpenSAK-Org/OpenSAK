@@ -27,7 +27,7 @@ jobs:
         include:
           - os: windows-latest
             python-version: "3.12"
-          - os: macos-latest
+          - os: macos-15-intel  # arm64 runners are short of capacity (Dec 2026)
             python-version: "3.12"
     steps:
       - uses: actions/checkout@v7
