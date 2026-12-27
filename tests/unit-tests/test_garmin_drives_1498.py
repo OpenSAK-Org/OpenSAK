@@ -10,11 +10,20 @@ from pathlib import Path
 from opensak.gps import garmin
 
 
+_real_exists = Path.exists
+
+
 def _fake_exists(present: set[str], broken: set[str]):
-    def exists(self: Path) -> bool:
-        name = str(self)[:1]
+    """Fake only the drive roots ("D:\\"). Every other path is really checked:
+    OpenSAK's own files may be on such a drive (GitHub's Windows runner has
+    the repository on D:)."""
+    def exists(self: Path, **kwargs) -> bool:
+        path = str(self)
+        if len(path) != 3 or not path.endswith(":\\"):
+            return _real_exists(self, **kwargs)
+        name = path[0]
         if name in broken:
-            raise OSError(-2144272384, "Volume is locked by BitLocker", str(self))
+            raise OSError(-2144272384, "Volume is locked by BitLocker", path)
         return name in present
 
     return exists
