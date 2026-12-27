@@ -24,7 +24,7 @@ from pathlib import Path
 from functools import lru_cache
 
 from PySide6.QtGui import QIcon, QImage, QPixmap, QPainter
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtSvg import QSvgRenderer
 
 
@@ -327,7 +327,7 @@ def _get_official_type_svg(key: str) -> str | None:
     return _read_svg_file(_OFFICIAL_CACHE_TYPES_DIR / f"{filename}.svg")
 
 
-def _get_type_svg(key: str) -> str | None:
+def _get_type_svg(key: str, official: bool | None = None) -> str | None:
     """
     Hent SVG streng for en cache type fra disk.
 
@@ -336,8 +336,10 @@ def _get_type_svg(key: str) -> str | None:
     it. Anything without an official icon (custom waypoint types) — and
     every type with the "classic" set — uses the OpenSAK classic icon, with
     the user's override first (#519).
+
+    *official* overrides the icon set in use; None follows it.
     """
-    if _is_official():
+    if _is_official() if official is None else official:
         svg = _get_official_type_svg(key)
         if svg:
             return svg
@@ -671,23 +673,25 @@ def _db_type_to_key(cache_type: str) -> str:
     return _DB_TYPE_KEY_MAP.get((cache_type or "").lower(), _normalize_key(cache_type))
 
 
-def _get_svg_for_key(key: str) -> str:
-    """Hent SVG for en intern type-nøgle. Prøver fil først, derefter fallback."""
-    svg = _get_type_svg(key)
+def _get_svg_for_key(key: str, official: bool | None = None) -> str:
+    """Hent SVG for en intern type-nøgle. Prøver fil først, derefter fallback.
+    *official*: see _get_type_svg()."""
+    svg = _get_type_svg(key, official)
     if svg:
         return svg
     return _FALLBACK_SVGS.get(key, _FALLBACK_SVGS["unknown"])
 
 
-def _get_smiley_svg(colour: str) -> str:
+def _get_smiley_svg(colour: str, official: bool | None = None) -> str:
     """
     The found smiley in *colour* ("gold" or "dark_blue"), user override
     first (#519). Issue #1443: the Official Geocaching set uses OpenSAK's
     round smiley (shown full size, like geocaching.com), OpenSAK classic the
     rounded-square one; the square one is the fallback for both.
+    *official*: see _get_type_svg().
     """
     names = [f"found_cache_smiley_{colour}"]
-    if _is_official():
+    if _is_official() if official is None else official:
         names.insert(0, f"found_cache_smiley_round_{colour}")
     for name in names:
         svg = _read_svg_with_user_override(name, _CACHE_FOUND_DIR, "cache_found")
@@ -1086,6 +1090,59 @@ def reload_icons() -> None:
         get_premium_icon, get_favorite_points_icon, get_trackable_icon,
     ):
         cached.cache_clear()
+
+
+# ── PNG rendering (KMZ export, #1361) ─────────────────────────────────────────
+
+# Keys of _TYPE_FILE_MAP that are OpenSAK's own waypoint types, not cache types.
+WAYPOINT_TYPE_KEYS: tuple[str, ...] = (
+    "parking_area", "trailhead", "stage", "final_location", "reference_point",
+    "waypoint", "hotel_poi", "custom_wp",
+)
+# Every cache type with an icon, plus the fallback for unknown types.
+CACHE_TYPE_KEYS: tuple[str, ...] = tuple(
+    k for k in _TYPE_FILE_MAP if k not in WAYPOINT_TYPE_KEYS
+) + ("unknown",)
+
+
+def cache_type_key(cache_type: str) -> str:
+    """The internal icon key for a database cache or waypoint type
+    ("Traditional Cache" → "traditional")."""
+    return _db_type_to_key(cache_type)
+
+
+def render_icon_png(key: str, size: int = 64, found: bool = False) -> bytes:
+    """PNG of the icon for *key* (see cache_type_key), with the gold smiley
+    on its top-right corner if *found*, laid out like the OpenSAK classic
+    icons in get_cache_type_pixmap_composite(). Uses QImage, not QPixmap, so
+    it may run on a worker thread (the KMZ export does).
+
+    Always OpenSAK classic, whatever icon set is in use, with the user's own
+    icons (#519): the image leaves OpenSAK in an exported file, and the
+    permission for the official Geocaching.com icons (#1442) only covers
+    showing them, unchanged, inside OpenSAK.
+
+    Icons with text need fonts, so a QGuiApplication must exist."""
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.instance() is None:
+        raise RuntimeError("render_icon_png() needs a QGuiApplication")
+    base = _svg_to_image(_get_svg_for_key(key, official=False), size)
+    if found:
+        half = max(8, size // 2) // 2
+        image = QImage(size + half, size + half, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.drawImage(0, half, base)
+        smiley = _get_smiley_svg("gold", official=False)
+        painter.drawImage(size - half, 0, _svg_to_image(smiley, 2 * half))
+        painter.end()
+    else:
+        image = base
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    # PySide6 wants the format as str here; its stubs say bytes.
+    image.save(buffer, "PNG")  # type: ignore[call-overload]
+    return bytes(buffer.data().data())
 
 
 def get_all_type_keys() -> list[str]:
