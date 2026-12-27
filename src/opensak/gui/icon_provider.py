@@ -124,9 +124,9 @@ _OFFICIAL_TYPE_FILE_MAP: dict[str, str] = {
 
 
 # Issue #1445: Groundspeak attribute ID (utils.constants.ATTRIBUTES) → official
-# attribute icon file (without .svg). Every ID has one except 70 (Power
-# trail), which was not in the files Geocaching HQ sent — it gets OpenSAK's
-# own placeholder until it is. attr_AR matches no known ID and is unused.
+# attribute icon file (without .svg). Every known ID has one; an ID OpenSAK
+# doesn't know gets its own placeholder. attr_AR matches no known ID and is
+# unused.
 _OFFICIAL_ATTRIBUTE_FILE_MAP: dict[int, str] = {
     # Permissions
     1: "attr_dogs", 32: "attr_bike", 33: "attr_moto", 34: "attr_quad",
@@ -140,7 +140,8 @@ _OFFICIAL_ATTRIBUTE_FILE_MAP: dict[int, str] = {
     53: "attr_parkgrab", 54: "attr_abandoned", 55: "attr_short",
     56: "attr_medium", 57: "attr_long", 62: "attr_seasonal",
     63: "attr_tourist", 65: "attr_frontyard", 66: "attr_team",
-    69: "attr_Bonus_Cache", 71: "attr_Challenge_Cache",
+    69: "attr_Bonus_Cache", 70: "attr_power_trail",
+    71: "attr_Challenge_Cache",
     # Special
     45: "attr_laf", 61: "attr_partnership", 67: "attr_geotour",
     72: "attr_Native_Solution_Checker",

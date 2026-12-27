@@ -32,7 +32,9 @@ EXPECTED_CACHE_TYPES = {
     )),
     "Adventure_Lab_App_Icon_24x.svg",
 }
-EXPECTED_ATTRIBUTE_COUNT = 71  # as received in attributes.zip, incl. attr_strike.svg
+# 71 as received in attributes.zip, incl. attr_strike.svg, plus Power trail,
+# which Geocaching HQ sent separately.
+EXPECTED_ATTRIBUTE_COUNT = 72
 
 
 def _svgs(folder: Path) -> set[str]:

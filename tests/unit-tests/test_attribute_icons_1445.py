@@ -23,6 +23,7 @@ from opensak.lang import tr
 from opensak.utils.constants import ATTRIBUTES
 
 POWER_TRAIL = 70
+UNKNOWN_ATTRIBUTE = 999
 
 
 def _use(icon_set: str) -> None:
@@ -43,10 +44,9 @@ def _red_pixels(img: QImage) -> int:
 # ── Mapping ───────────────────────────────────────────────────────────────────
 
 class TestMapping:
-    def test_every_known_attribute_but_power_trail_has_an_icon(self):
+    def test_every_known_attribute_has_an_icon(self):
         ids = {attr_id for attr_id, _key in ATTRIBUTES}
-        assert ids - set(ip._OFFICIAL_ATTRIBUTE_FILE_MAP) == {POWER_TRAIL}
-        assert set(ip._OFFICIAL_ATTRIBUTE_FILE_MAP) <= ids
+        assert set(ip._OFFICIAL_ATTRIBUTE_FILE_MAP) == ids
 
     def test_every_mapped_file_exists_and_is_used_once(self):
         files = list(ip._OFFICIAL_ATTRIBUTE_FILE_MAP.values())
@@ -60,7 +60,8 @@ class TestMapping:
 
     def test_has_official_icon(self):
         assert ip.has_official_attribute_icon(1)
-        assert not ip.has_official_attribute_icon(POWER_TRAIL)
+        assert ip.has_official_attribute_icon(POWER_TRAIL)
+        assert not ip.has_official_attribute_icon(UNKNOWN_ATTRIBUTE)
 
 
 # ── Images ────────────────────────────────────────────────────────────────────
@@ -77,8 +78,12 @@ class TestImages:
         assert _red_pixels(yes) == 0
         assert _red_pixels(no) > 20
 
-    def test_power_trail_gets_the_placeholder(self, qapp):
-        assert ip.get_attribute_image(POWER_TRAIL, True, 24) == \
+    def test_power_trail_has_its_own_icon(self, qapp):
+        svg = (ip._OFFICIAL_ATTRIBUTES_DIR / "attr_power_trail.svg").read_text(encoding="utf-8")
+        assert ip.get_attribute_image(POWER_TRAIL, True, 24) == ip._svg_to_image(svg, 24)
+
+    def test_unknown_attribute_gets_the_placeholder(self, qapp):
+        assert ip.get_attribute_image(UNKNOWN_ATTRIBUTE, True, 24) == \
             ip._svg_to_image(ip._ATTRIBUTE_PLACEHOLDER_SVG, 24)
 
     def test_icon_is_never_tinted_or_greyed(self, qapp):
@@ -160,7 +165,7 @@ class TestDetailPanel:
         assert "<b>New</b>" in panel._attr_browser.toPlainText()
         assert "<img" in panel._attr_browser.toHtml()  # placeholder icon
 
-    def test_power_trail_named_with_placeholder(self, monkeypatch, qapp):
+    def test_power_trail_is_named(self, monkeypatch, qapp):
         _use(ICON_SET_OFFICIAL)
         panel = _panel(monkeypatch)
         panel._render_attributes(SimpleNamespace(attributes=[_attr(POWER_TRAIL)]))
