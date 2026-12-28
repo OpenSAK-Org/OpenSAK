@@ -27,8 +27,8 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import collections
-import filecmp
 import hashlib
 import json
 import re
@@ -229,32 +229,47 @@ def _feature(name: str, parent: str | None, geom: dict[str, object], version: in
 
 # ── Zip helpers ───────────────────────────────────────────────────────────────
 
+def _zip_version(path: Path) -> int | None:
+    """The version in the zip's version.ver, or None without a (readable) one."""
+    with zipfile.ZipFile(path) as zf:
+        for info in zf.infolist():
+            if info.filename.rsplit("/", 1)[-1].lower() == "version.ver":
+                try:
+                    return int(zf.read(info))
+                except ValueError:
+                    return None
+    return None
+
+
 def _find_zip(parent: Path, name: str, version: int) -> Path | None:
     """Locate the zip for a given pack name + version.
 
-    GSAK names version 1 <name>.zip or <name>_v1.zip, and later versions
-    <name>_v<N>.zip or <name>V<N>.zip. Falls back to the base <name>.zip,
-    with a warning, as that can be an older version.
+    GSAK names it <name>_v<N>.zip, <name>V<N>.zip or just <name>.zip. The one
+    whose version.ver has the wanted version is used. If there is none, the
+    file name decides, with a warning if the zip can be another version.
     """
+    number = max(version, 1)
     base = parent / f"{name}.zip"
-    if version <= 1:
-        v1 = parent / f"{name}_v1.zip"
-        if not base.exists():
-            return v1 if v1.exists() else None
-        if v1.exists() and not filecmp.cmp(base, v1, shallow=False):
-            print(f"  ! {parent.name}/: {base.name} and {v1.name} differ, using {base.name}")
-        return base
-    for p in (
-        parent / f"{name}_v{version}.zip",
-        parent / f"{name}V{version}.zip",   # ArizonaV3.zip style
-    ):
-        if p.exists():
-            return p
-    if base.exists():
+    paths = [p for p in (
+        parent / f"{name}_v{number}.zip",
+        parent / f"{name}V{number}.zip",   # ArizonaV3.zip style
+        base,
+    ) if p.exists()]
+    if not paths:
+        return None
+    for path in paths:
+        if _zip_version(path) == version:
+            return path
+
+    path = paths[0]
+    found = _zip_version(path)
+    if found is not None:
+        print(f"  ! {parent.name}/: using {path.name} for version {version} of {name}, "
+              f"but its version.ver says {found}")
+    elif path == base and version > 1:
         print(f"  ! {parent.name}/: no zip for version {version} of {name}, "
-              f"using {base.name}, which may be older")
-        return base
-    return None
+              f"using {base.name}, which has no version.ver and may be older")
+    return path
 
 
 def _loose_name(name: str) -> str:
@@ -274,6 +289,16 @@ def _repaired_name(info: zipfile.ZipInfo) -> str | None:
         return None
 
 
+def _coarse_folders(names: Iterable[str]) -> set[str]:
+    """Folders "<x>_5m" that have a more detailed "<x>_500k" next to them.
+
+    Alaska_v6.zip has its regions at both map scales, 1:5 million and 1:500,000.
+    """
+    folders = {n.rsplit("/", 1)[0] for n in names if "/" in n}
+    return {f for f in folders
+            if f.endswith("_5m") and f.removesuffix("_5m") + "_500k" in folders}
+
+
 def _match_entries(
     zf: zipfile.ZipFile, label: str, wanted: Iterable[str]
 ) -> dict[str, zipfile.ZipInfo]:
@@ -282,11 +307,17 @@ def _match_entries(
     bb.db3's names differ from those in some zips (#1512). Exact matches come
     first: Missouri has both "St. Louis" and "St._Louis". A name that fits
     several entries with different content is reported, not guessed. No entry is
-    returned for two names.
+    returned for two names. Coarse folders are ignored as a whole: what only they
+    have is outdated (Valdez-Cordova, since split into Chugach and Copper River).
     """
     names = list(dict.fromkeys(wanted))
     entries = {i.filename: i for i in zf.infolist()
                if not i.is_dir() and not i.filename.startswith("__MACOSX/")}
+    coarse = _coarse_folders(entries)
+    for folder in sorted(coarse):
+        print(f"  {label}: ignoring {folder}/, as there is a more detailed "
+              f"{folder.removesuffix('_5m')}_500k/")
+    entries = {n: i for n, i in entries.items() if n.rpartition("/")[0] not in coarse}
     found = {n: entries[n] for n in names if n in entries}
 
     taken = {i.filename for i in found.values()}
@@ -324,10 +355,22 @@ def _match_entries(
 
 def _read_zip_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
     raw = zf.read(info)
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")  # Kedah (Malaysia)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         return raw.decode("latin-1")  # GSAK files pre-2020 often use Latin-1
+
+
+def _read_polygons(
+    zf: zipfile.ZipFile, label: str, info: zipfile.ZipInfo
+) -> list[list[list[list[float]]]]:
+    """The entry's polygons, with a warning if it has no positions."""
+    polygons = _parse_gsak_txt(_read_zip_entry(zf, info))
+    if not polygons:
+        print(f"  ! {label}: no positions found in {info.filename}")
+    return polygons
 
 
 def _sanitize_filename_part(name: str) -> str:
@@ -381,9 +424,9 @@ def _convert_countries(
             if entry is None:
                 skipped += 1
                 continue
-            content = _read_zip_entry(zf, entry)
+            polygons = _read_polygons(zf, zip_path.name, entry)
 
-            geom = _simplify(_geometry(_parse_gsak_txt(content)), simplify_tolerance)
+            geom = _simplify(_geometry(polygons), simplify_tolerance)
             feature_index = len(features)
             features.append(_feature(country_name, None, geom, version))
 
@@ -437,8 +480,8 @@ def _convert_states(
         pack_name = f"{cc}.geojson"
 
         with zipfile.ZipFile(zip_path) as zf:
-            entries = _match_entries(zf, f"states/{zip_path.name}",
-                                     (f"{row[2]}.txt" for row in by_cc[cc]))
+            label = f"states/{zip_path.name}"
+            entries = _match_entries(zf, label, (f"{row[2]}.txt" for row in by_cc[cc]))
             for row in by_cc[cc]:
                 rowid, _, file_id, max_lat, min_lat, max_lon, min_lon, sname = row
                 sname = clean_region_name("state", sname)
@@ -446,9 +489,9 @@ def _convert_states(
                 entry = entries.pop(f"{file_id}.txt", None)
                 if entry is None:
                     continue
-                content = _read_zip_entry(zf, entry)
+                polygons = _read_polygons(zf, label, entry)
 
-                geom = _simplify(_geometry(_parse_gsak_txt(content)), simplify_tolerance)
+                geom = _simplify(_geometry(polygons), simplify_tolerance)
                 feature_index = len(features)
                 features.append(_feature(sname, cc, geom, version))
 
@@ -514,7 +557,8 @@ def _convert_counties(
         out_pack = f"{cc}_{_sanitize_filename_part(pack_name)}.geojson"
 
         with zipfile.ZipFile(zip_path) as zf:
-            entries = _match_entries(zf, f"counties/{cc}/{zip_path.name}",
+            label = f"counties/{cc}/{zip_path.name}"
+            entries = _match_entries(zf, label,
                                      (f"{row[3]}.txt" for row in by_cc_pack[(cc, pack_name)]))
             for row in by_cc_pack[(cc, pack_name)]:
                 rowid, _, _, file_id, max_lat, min_lat, max_lon, min_lon, cname = row
@@ -523,10 +567,10 @@ def _convert_counties(
                 entry = entries.pop(f"{file_id}.txt", None)
                 if entry is None:
                     continue
-                content = _read_zip_entry(zf, entry)
+                polygons = _read_polygons(zf, label, entry)
 
                 # tolerance=0: no simplification, but still validity-checked/repaired.
-                geom = _simplify(_geometry(_parse_gsak_txt(content)), 0.0)
+                geom = _simplify(_geometry(polygons), 0.0)
                 feature_index = len(pack_features)
                 pack_features.append(_feature(cname, cc, geom, version))
 

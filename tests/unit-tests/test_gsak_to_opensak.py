@@ -256,25 +256,33 @@ def _match(path: Path, *wanted: str) -> dict[str, str]:
         return {n: i.filename for n, i in conv._match_entries(zf, path.name, wanted).items()}
 
 
-def test_find_zip_version_1_with_suffix(tmp_path: Path, capsys) -> None:
-    v1 = _zip(tmp_path / "arm_v1.zip", {"1.txt": "a"})
-    assert conv._find_zip(tmp_path, "arm", 1) == v1
-    base = _zip(tmp_path / "arm.zip", {"1.txt": "a"})
-    base.write_bytes(v1.read_bytes())
-    assert conv._find_zip(tmp_path, "arm", 1) == base
+def test_find_zip_uses_the_matching_version_ver(tmp_path: Path, capsys) -> None:
+    # As for Zimbabwe: the unversioned zip is older and has no version.ver.
+    base = _zip(tmp_path / "zwe.zip", {"1.txt": "old"})
+    assert conv._find_zip(tmp_path, "zwe", 1) == base
+    v1 = _zip(tmp_path / "zwe_v1.zip", {"1.txt": "new", "version.ver": "1"})
+    assert conv._find_zip(tmp_path, "zwe", 1) == v1
+
+    # version.ver counts more than the file name.
+    _zip(tmp_path / "dnk_v3.zip", {"version.ver": "2"})
+    base = _zip(tmp_path / "dnk.zip", {"dnk/Version.ver": "3\r\n"})
+    assert conv._find_zip(tmp_path, "dnk", 3) == base
     assert capsys.readouterr().out == ""
 
-    _zip(base, {"1.txt": "different"})
-    assert conv._find_zip(tmp_path, "arm", 1) == base
-    assert "arm.zip and arm_v1.zip differ" in capsys.readouterr().out
 
-
-def test_find_zip_warns_when_only_the_base_name_exists(tmp_path: Path, capsys) -> None:
+def test_find_zip_falls_back_to_the_file_name(tmp_path: Path, capsys) -> None:
     base = _zip(tmp_path / "nor.zip", {"1.txt": "a"})
     assert conv._find_zip(tmp_path, "nor", 8) == base
     assert "no zip for version 8 of nor" in capsys.readouterr().out
-    v8 = _zip(tmp_path / "nor_v8.zip", {"1.txt": "a"})
+    _zip(base, {"version.ver": "7"})
+    assert conv._find_zip(tmp_path, "nor", 8) == base
+    assert "version 8 of nor, but its version.ver says 7" in capsys.readouterr().out
+
+    v8 = _zip(tmp_path / "nor_v8.zip", {"1.txt": "a", "version.ver": "?"})
     assert conv._find_zip(tmp_path, "nor", 8) == v8
+    v1 = _zip(tmp_path / "arm_v1.zip", {"1.txt": "a"})
+    _zip(tmp_path / "arm.zip", {"1.txt": "b"})
+    assert conv._find_zip(tmp_path, "arm", 1) == v1
     assert capsys.readouterr().out == ""
     assert conv._find_zip(tmp_path, "swe", 1) is None
 
@@ -316,6 +324,44 @@ def test_ambiguous_entries_are_reported(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "3 of 4 file(s) skipped" in out
     assert "B.txt, C D.txt, C_D.txt" in out
+
+
+def test_detailed_folder_is_preferred(tmp_path: Path, capsys) -> None:
+    fine, coarse = "AK Counties_500k/", "AK Counties_5m/"
+    path = _zip(tmp_path / "Alaska_v6.zip", {
+        coarse + "Anchorage.txt": "c", coarse + "Copper_River.txt": "c",
+        coarse + "Valdez-Cordova.txt": "c",
+        fine + "Anchorage.txt": "f", fine + "Copper River.txt": "f"})
+    assert _match(path, "Anchorage.txt", "Copper_River.txt", "Valdez-Cordova.txt") == {
+        "Anchorage.txt": fine + "Anchorage.txt", "Copper_River.txt": fine + "Copper River.txt"}
+    out = capsys.readouterr().out
+    assert "ignoring AK Counties_5m/" in out
+    assert "1 of 3 file(s) not in the zip: Valdez-Cordova.txt" in out
+
+    # Without the detailed folder, the coarse one is used.
+    path = _zip(tmp_path / "b.zip", {coarse + "Anchorage.txt": "c"})
+    assert _match(path, "Anchorage.txt") == {"Anchorage.txt": coarse + "Anchorage.txt"}
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "latin-1", "utf-16", "utf-16-be"])
+def test_polygon_file_encodings(tmp_path: Path, capsys, encoding: str) -> None:
+    raw = f"# GsakName=Kédah\n{_SQUARE}".encode(encoding)
+    if encoding == "utf-16-be":
+        raw = b"\xfe\xff" + raw
+    path = tmp_path / "mys_v1.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Kedah.txt", raw)
+    with zipfile.ZipFile(path) as zf:
+        polygons = conv._read_polygons(zf, "states/mys_v1.zip", zf.getinfo("Kedah.txt"))
+    assert polygons == conv._parse_gsak_txt(_SQUARE)
+    assert capsys.readouterr().out == ""
+
+
+def test_file_without_positions_is_reported(tmp_path: Path, capsys) -> None:
+    path = _zip(tmp_path / "a.zip", {"1.txt": "# GsakName=Empty\n"})
+    with zipfile.ZipFile(path) as zf:
+        assert conv._read_polygons(zf, "states/a.zip", zf.getinfo("1.txt")) == []
+    assert capsys.readouterr().out == "  ! states/a.zip: no positions found in 1.txt\n"
 
 
 def test_missing_and_duplicate_regions(tmp_path: Path, capsys) -> None:
