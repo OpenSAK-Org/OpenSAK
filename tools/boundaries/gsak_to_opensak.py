@@ -27,12 +27,15 @@
 from __future__ import annotations
 
 import argparse
+import collections
+import filecmp
 import hashlib
 import json
 import re
 import sqlite3
 import unicodedata
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from shapely.geometry import mapping as _shp_mapping
@@ -229,29 +232,98 @@ def _feature(name: str, parent: str | None, geom: dict[str, object], version: in
 def _find_zip(parent: Path, name: str, version: int) -> Path | None:
     """Locate the zip for a given pack name + version.
 
-    GSAK names the current version as <name>.zip (version 1) or
-    <name>_v<N>.zip / <name>V<N>.zip (version N > 1), keeping older copies
-    with the version suffix. Falls back to the base <name>.zip.
+    GSAK names version 1 <name>.zip or <name>_v1.zip, and later versions
+    <name>_v<N>.zip or <name>V<N>.zip. Falls back to the base <name>.zip,
+    with a warning, as that can be an older version.
     """
+    base = parent / f"{name}.zip"
     if version <= 1:
-        candidates = [parent / f"{name}.zip"]
-    else:
-        candidates = [
-            parent / f"{name}_v{version}.zip",
-            parent / f"{name}V{version}.zip",   # ArizonaV3.zip style
-            parent / f"{name}.zip",              # fallback
-        ]
-    for p in candidates:
+        v1 = parent / f"{name}_v1.zip"
+        if not base.exists():
+            return v1 if v1.exists() else None
+        if v1.exists() and not filecmp.cmp(base, v1, shallow=False):
+            print(f"  ! {parent.name}/: {base.name} and {v1.name} differ, using {base.name}")
+        return base
+    for p in (
+        parent / f"{name}_v{version}.zip",
+        parent / f"{name}V{version}.zip",   # ArizonaV3.zip style
+    ):
         if p.exists():
             return p
+    if base.exists():
+        print(f"  ! {parent.name}/: no zip for version {version} of {name}, "
+              f"using {base.name}, which may be older")
+        return base
     return None
 
 
-def _read_zip_entry(zf: zipfile.ZipFile, entry: str) -> str | None:
-    try:
-        raw = zf.read(entry)
-    except KeyError:
+def _loose_name(name: str) -> str:
+    """*name* without its folder, and with case and underscore vs. space evened out."""
+    name = unicodedata.normalize("NFC", name.rsplit("/", 1)[-1])
+    return re.sub(r"[\s_]+", " ", name).strip().casefold()
+
+
+def _repaired_name(info: zipfile.ZipInfo) -> str | None:
+    """The entry's name if it was stored as CP850: zipfile reads every name
+    without the UTF-8 flag as CP437, which turns "ø" into "¢"."""
+    if info.flag_bits & 0x800 or info.filename.isascii():
         return None
+    try:
+        return info.filename.encode("cp437").decode("cp850")
+    except UnicodeError:
+        return None
+
+
+def _match_entries(
+    zf: zipfile.ZipFile, label: str, wanted: Iterable[str]
+) -> dict[str, zipfile.ZipInfo]:
+    """Find the zip entry of each file name in *wanted*, and warn about the others.
+
+    bb.db3's names differ from those in some zips (#1512). Exact matches come
+    first: Missouri has both "St. Louis" and "St._Louis". A name that fits
+    several entries with different content is reported, not guessed. No entry is
+    returned for two names.
+    """
+    names = list(dict.fromkeys(wanted))
+    entries = {i.filename: i for i in zf.infolist()
+               if not i.is_dir() and not i.filename.startswith("__MACOSX/")}
+    found = {n: entries[n] for n in names if n in entries}
+
+    taken = {i.filename for i in found.values()}
+    as_read: dict[str, list[zipfile.ZipInfo]] = {}
+    repaired: dict[str, list[zipfile.ZipInfo]] = {}
+    for info in entries.values():
+        if info.filename in taken:
+            continue
+        as_read.setdefault(_loose_name(info.filename), []).append(info)
+        if name := _repaired_name(info):
+            repaired.setdefault(_loose_name(name), []).append(info)
+
+    rest = [n for n in names if n not in found]
+    same_key = collections.Counter(_loose_name(n) for n in rest)
+    missing: list[str] = []
+    ambiguous: list[str] = []
+    for name in rest:
+        key = _loose_name(name)
+        candidates = as_read.get(key) or repaired.get(key)
+        if not candidates:
+            missing.append(name)
+        elif same_key[key] > 1 or len({zf.read(i) for i in candidates}) > 1:
+            ambiguous.append(name)
+        else:
+            found[name] = candidates[0]
+
+    if missing:
+        print(f"  ! {label}: {len(missing)} of {len(names)} file(s) not in the zip: "
+              + ", ".join(missing))
+    if ambiguous:
+        print(f"  ! {label}: {len(ambiguous)} of {len(names)} file(s) skipped, "
+              "more than one possible match: " + ", ".join(ambiguous))
+    return found
+
+
+def _read_zip_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
+    raw = zf.read(info)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -303,11 +375,13 @@ def _convert_countries(
             "SELECT rowid, File, Country, MaxLat, MinLat, MaxLon, MinLon FROM bb_country"
         ).fetchall()
 
+        entries = _match_entries(zf, zip_path.name, (row[1] for row in rows))
         for rowid, file_name, country_name, max_lat, min_lat, max_lon, min_lon in rows:
-            content = _read_zip_entry(zf, file_name)
-            if content is None:
+            entry = entries.pop(file_name, None)  # pop: add each file only once
+            if entry is None:
                 skipped += 1
                 continue
+            content = _read_zip_entry(zf, entry)
 
             geom = _simplify(_geometry(_parse_gsak_txt(content)), simplify_tolerance)
             feature_index = len(features)
@@ -355,6 +429,7 @@ def _convert_states(
         version = versions.get(("s", cc, ""), 1)
         zip_path = _find_zip(gsak_dir / "states", cc, version)
         if zip_path is None:
+            print(f"  ! states/{cc}: no zip found for version {version}")
             missing += 1
             continue
 
@@ -362,12 +437,16 @@ def _convert_states(
         pack_name = f"{cc}.geojson"
 
         with zipfile.ZipFile(zip_path) as zf:
+            entries = _match_entries(zf, f"states/{zip_path.name}",
+                                     (f"{row[2]}.txt" for row in by_cc[cc]))
             for row in by_cc[cc]:
                 rowid, _, file_id, max_lat, min_lat, max_lon, min_lon, sname = row
                 sname = clean_region_name("state", sname)
-                content = _read_zip_entry(zf, f"{file_id}.txt")
-                if content is None:
+                # pop: bb.db3 lists every Jamaican state twice; add each file only once.
+                entry = entries.pop(f"{file_id}.txt", None)
+                if entry is None:
                     continue
+                content = _read_zip_entry(zf, entry)
 
                 geom = _simplify(_geometry(_parse_gsak_txt(content)), simplify_tolerance)
                 feature_index = len(features)
@@ -421,6 +500,7 @@ def _convert_counties(
         version = versions.get(("y", cc, pack_name), 1)
         zip_path = _find_zip(gsak_dir / "counties" / cc, pack_name, version)
         if zip_path is None:
+            print(f"  ! counties/{cc}/{pack_name}: no zip found for version {version}")
             missing += 1
             continue
 
@@ -434,12 +514,16 @@ def _convert_counties(
         out_pack = f"{cc}_{_sanitize_filename_part(pack_name)}.geojson"
 
         with zipfile.ZipFile(zip_path) as zf:
+            entries = _match_entries(zf, f"counties/{cc}/{zip_path.name}",
+                                     (f"{row[3]}.txt" for row in by_cc_pack[(cc, pack_name)]))
             for row in by_cc_pack[(cc, pack_name)]:
                 rowid, _, _, file_id, max_lat, min_lat, max_lon, min_lon, cname = row
                 cname = clean_region_name("county", cname)
-                content = _read_zip_entry(zf, f"{file_id}.txt")
-                if content is None:
+                # pop: add each file only once, as for states.
+                entry = entries.pop(f"{file_id}.txt", None)
+                if entry is None:
                     continue
+                content = _read_zip_entry(zf, entry)
 
                 # tolerance=0: no simplification, but still validity-checked/repaired.
                 geom = _simplify(_geometry(_parse_gsak_txt(content)), 0.0)
