@@ -118,6 +118,25 @@ but complete `data/` directory (three counties, one state, one country) in a
 temp dir via `_build_boundaries()`. It is the authoritative, executable example
 of this contract — copy its output into `data/` for a working hand-made dataset.
 
+## Checking packs and contributions
+
+[`tools/boundaries/pack_format.py`](../tools/boundaries/pack_format.py) checks
+packs against the format above:
+
+```
+python tools/boundaries/pack_format.py PATH              # a contribution: file or folder
+python tools/boundaries/pack_format.py --generated data  # packs built by the pipeline
+```
+
+A contribution (#776) is one `FeatureCollection` per country and layer, named
+`states/<iso3>.geojson` or `counties/<iso3>_<pack>.geojson`. Every feature needs
+`layer`, `name`, `parent` (the `<iso3>` code, lower case), `source` and
+`licence`; `version` and `bbox` are filled in when the dataset is built. In
+OpenSAK-Data the files live in `reverse-geocoding/sources/<iso3>/`, next to a
+`SOURCE.md` with the origin, date and licence. The check also covers the
+geometry (closed rings, no self-intersections, WGS 84 degrees, regions split at
+180° longitude) and the file size. It doesn't cover GSAK `.txt` polygons.
+
 ## Verifying a release
 
 [`tools/boundaries/verify_release.py`](../tools/boundaries/verify_release.py)
