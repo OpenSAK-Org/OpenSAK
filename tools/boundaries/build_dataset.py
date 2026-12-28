@@ -227,20 +227,26 @@ def gsak_packs(gsak_dir: Path, bb_path: Path, staging: Path, tolerance: float,
 def _missing_regions(bb: sqlite3.Connection, converted: sqlite3.Connection) -> list[str]:
     """Regions listed in bb.db3 that the converter dropped, e.g. for a missing zip.
 
-    The converter keeps bb.db3's row ids, so they can be compared directly."""
+    The converter keeps bb.db3's row ids, so they can be compared directly. Rows
+    with the same polygon file are one region: bb.db3 lists every Jamaican state
+    twice, and the converter adds each file only once (#1512)."""
     queries = {
-        "country": "SELECT rowid, 'country zip', Country FROM bb_country",
-        "state": "SELECT rowid, Country, Sname FROM bb_state",
-        "county": "SELECT rowid, Country || '/' || State, Cname FROM bb_county",
+        "country": "SELECT rowid, 'country zip', File, Country FROM bb_country",
+        "state": "SELECT rowid, Country, File, Sname FROM bb_state",
+        "county": "SELECT rowid, Country || '/' || State, File, Cname FROM bb_county",
     }
     lines = []
     for layer, query in queries.items():
         have = {row[0] for row in converted.execute(f"SELECT id FROM region_{layer}")}
         total: collections.Counter[str] = collections.Counter()
         lost: dict[str, list[str]] = {}
-        for rowid, group, name in bb.execute(query):
+        regions: dict[tuple[str, str], tuple[str, bool]] = {}  # name, found
+        for rowid, group, file, name in bb.execute(query):
+            _name, found = regions.get((group, file), ("", False))
+            regions[group, file] = name, found or rowid in have
+        for (group, _file), (name, found) in regions.items():
             total[group] += 1
-            if rowid not in have:
+            if not found:
                 lost.setdefault(group, []).append(clean_region_name(layer, str(name)))
         for group, names in sorted(lost.items()):
             what = (f"all {total[group]}" if len(names) == total[group]

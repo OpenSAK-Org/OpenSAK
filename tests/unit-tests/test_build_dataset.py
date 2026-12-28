@@ -388,6 +388,32 @@ def test_gsak_base_reports_every_gap_by_name(tmp_path: Path, config: Path) -> No
     assert _names(out / "countries" / "world.geojson") == ["United Kingdom", "Norway"]
 
 
+def test_regions_listed_twice_are_not_reported_as_missing() -> None:
+    # bb.db3 has two rows for every Jamaican state; only one is converted (#1512).
+    bb, converted = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
+    try:
+        bb.executescript("""
+            CREATE TABLE bb_country (File, Country);
+            CREATE TABLE bb_state (Country, File, Sname);
+            CREATE TABLE bb_county (Country, State, File, Cname);
+            INSERT INTO bb_state VALUES
+                ('jam', 'Kingston', 'Kingston'), ('jam', 'Hanover', 'Hanover'),
+                ('jam', 'Kingston', 'Kingston'), ('jam', 'Hanover', 'Hanover'),
+                ('nor', 'Oslo_1', 'Oslo'), ('nor', 'Oslo_2', 'Oslo');
+        """)
+        bd.gsak.create_schema(converted)
+        add = "INSERT INTO region_state VALUES (?, 'x', 'x', 'x', 0, 1, 1)"
+        converted.executemany(add, [(1,), (4,), (5,)])  # either row of a pair counts
+        # Two files with the same name are two polygons, so a lost one is a gap.
+        assert bd._missing_regions(bb, converted) == ["state nor: 1 of 2: Oslo"]
+        converted.execute("DELETE FROM region_state WHERE id = 4")
+        assert bd._missing_regions(bb, converted) == [
+            "state jam: 1 of 2: Hanover", "state nor: 1 of 2: Oslo"]
+    finally:
+        bb.close()
+        converted.close()
+
+
 def test_losing_a_pack_of_the_previous_release_is_an_error(
         tmp_path: Path, previous: Path, config: Path) -> None:
     gsak_dir = _gsak(tmp_path)
