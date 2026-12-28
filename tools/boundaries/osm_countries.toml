@@ -17,14 +17,17 @@
 #   county_name_split  cut at this separator and the first part is kept (default: none)
 #   county_name_join   instead of cutting, replace the separator in county names with
 #                      this text, e.g. "Biel/Bienne" -> "Biel-Bienne"
+#   county_suffix_state_name  true: counties sharing a name get their state's name
+#                      appended instead of its code, "Tuxpan (Jalisco)" (default: false)
 #   names              renames applied last, OSM name -> OpenSAK name, so names match
-#                      those geocaching.com / Project-GC use (both layers)
+#                      those geocaching.com / Project-GC use (both layers). The key can
+#                      also be a relation, "r5999810", for a name that isn't unique
 #   county_exclude     county names (after renaming) to leave out, e.g. lake areas that
 #                      OSM tags at the municipality level but belong to no municipality
 #
 # Closed ways tagged boundary=administrative are always left out (mostly mistagged
 # buildings); counties sharing a name get their state's ISO 3166-2 code appended,
-# "Reinach (AG)" / "Reinach (BL)".
+# "Reinach (AG)" / "Reinach (BL)", unless county_suffix_state_name is set.
 #
 # admin_level differs per country — see
 # https://wiki.openstreetmap.org/wiki/Tag:boundary%3Dadministrative#Country_specific_values
@@ -63,3 +66,27 @@ county_exclude = [
 "Crans" = "Crans (VD)"               # Crans-près-Céligny until 2021
 # State names: check against geocaching.com before adding, e.g.
 # "Basel-Landschaft" = "Basel Landschaft"
+
+[MX]
+iso3 = "mex"
+geofabrik = "north-america/mexico"
+state_level = 4            # states and Mexico City (32)
+county_level = 6           # municipalities (municipios) and Mexico City's boroughs (alcaldías)
+county_strip_prefixes = ["Municipio de "]   # "Municipio de Tijuana", to tell it from the city
+county_suffix_state_name = true   # as Project-GC: "Benito Juárez (Distrito Federal)"
+
+[MX.names]
+# The state names geocaching.com shows (checked in December 2026):
+"Ciudad de México" = "Distrito Federal"
+"Estado de México" = "México"
+# Two municipalities of the same name in the same state (Oaxaca), told apart by
+# their district, as on Project-GC (the numbers match their Wikipedia articles):
+"r5999811" = "San Juan Mixtepec (District 08)"    # INEGI 20208
+"r5999810" = "San Juan Mixtepec (District 26)"    # INEGI 20209
+"r5999925" = "San Pedro Mixtepec (District 22)"   # INEGI 20318
+"r5999924" = "San Pedro Mixtepec (District 26)"   # INEGI 20319
+# Errors in OSM, by INEGI's list of municipalities — to be fixed upstream in OSM,
+# then removed here:
+"r20811250" = "Almoloya del Río"                  # INEGI 15006, broken accent
+"Ozuluama de Marcareñas" = "Ozuluama de Mascareñas"   # r5573197, INEGI 30121
+"Tlalchichilco" = "Tlachichilco"                  # r5573210, INEGI 30180
