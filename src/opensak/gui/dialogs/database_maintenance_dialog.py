@@ -15,6 +15,8 @@ For the selected database and its companion database (#1034) together:
   optionally a backup set.
 * **Repair…** — check the data and fix what can be fixed safely, in its own
   dialog (database_repair_dialog.py, #1051).
+* **Purge logs…** — delete old logs of other cachers to make the database
+  smaller, in its own dialog (database_log_purge_dialog.py, #1310).
 
 While the ``companion-db`` feature flag is on, a "Companion data" section
 lists the companion's tables per owner (kind, rows, estimated size) and
@@ -397,8 +399,11 @@ class DatabaseMaintenanceDialog(QDialog):
         self._btn_repair = QPushButton(tr("maint_btn_repair"))
         self._btn_repair.setToolTip(tr("maint_tip_repair"))
         self._btn_repair.clicked.connect(self._open_repair)
+        self._btn_purge = QPushButton(tr("maint_btn_purge"))
+        self._btn_purge.setToolTip(tr("maint_tip_purge"))
+        self._btn_purge.clicked.connect(self._open_purge)
         for w in (self._btn_check, self._thorough, self._btn_optimize,
-                  self._btn_checkpoint, self._btn_compact, self._btn_repair):
+                  self._btn_checkpoint, self._btn_compact, self._btn_repair, self._btn_purge):
             actions.addWidget(w)
         actions.addStretch()
         layout.addLayout(actions)
@@ -425,7 +430,7 @@ class DatabaseMaintenanceDialog(QDialog):
 
         self._action_buttons: list[QWidget] = [
             self._btn_check, self._thorough, self._btn_optimize,
-            self._btn_checkpoint, self._btn_compact, self._btn_repair,
+            self._btn_checkpoint, self._btn_compact, self._btn_repair, self._btn_purge,
         ]
 
     def _build_companion_group(self) -> QGroupBox:
@@ -670,6 +675,18 @@ class DatabaseMaintenanceDialog(QDialog):
         dlg.wait_idle()
         dlg.deleteLater()
         # A repair can compact the file and remove rows.
+        self.refresh()
+
+    def _open_purge(self) -> None:
+        from opensak.gui.dialogs.database_log_purge_dialog import (
+            DatabaseLogPurgeDialog, filter_codes_for,
+        )
+
+        dlg = DatabaseLogPurgeDialog(self._db, self, filter_codes_for(self._db, self))
+        dlg.exec()
+        dlg.wait_idle()
+        dlg.deleteLater()
+        # A purge removes rows and can compact the file.
         self.refresh()
 
     # ── Companion data ────────────────────────────────────────────────────────
