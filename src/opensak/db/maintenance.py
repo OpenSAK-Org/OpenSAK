@@ -30,6 +30,12 @@ They only read, or change no data, so they also work on the active
 database while it is open. The companion database has the same functions
 in db/companion.py; the Maintenance dialog runs both.
 
+Every function that opens its own connection takes an optional *tick*:
+SQLite calls it every ``TICK_STEPS`` virtual machine steps while a
+statement runs, and a true result interrupts the statement. Lua macros
+(opensak.maintenance, which run on the GUI thread) use it to keep the
+windows painted and to stop on Cancel.
+
 Optimize also runs on its own (db/database.py ``optimize_database()``):
 when a database is opened, closed or switched, after migrations, and after
 imports, deletes and moves. Without statistics (``sqlite_stat1``) the query
@@ -52,6 +58,11 @@ from pathlib import Path
 from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+# Called while a statement runs; True interrupts it (see the module docstring).
+Tick = Callable[[], bool]
+# SQLite virtual machine steps between two calls of a tick.
+TICK_STEPS = 10_000
 
 # VACUUM only when at least this much space would come back …
 MIN_RECLAIM_BYTES = 50 * 1024 * 1024
@@ -284,17 +295,19 @@ def vacuum(
     return VacuumResult(db_path, DONE, size_before, size_after, reclaimable, seconds)
 
 
-def vacuum_file(db_path: Path, **kwargs) -> VacuumResult:
+def vacuum_file(db_path: Path, *, tick: Optional[Tick] = None, **kwargs) -> VacuumResult:
     """
     vacuum() on its own connection to the database file *db_path*.
 
     For the Database Manager (#1048): the caller must make sure the
-    database is not open elsewhere (dispose its engine first). Keyword
-    arguments go to vacuum(). Never raises.
+    database is not open elsewhere (dispose its engine first). *tick*: see
+    the module docstring; an interrupted VACUUM leaves the file as it was
+    and gives FAILED. Other keyword arguments go to vacuum(). Never raises.
     """
     db_path = Path(db_path)
     try:
         conn = sqlite3.connect(db_path, timeout=30)
+        _set_tick(conn, tick)
     except Exception as e:
         logger.warning("vacuum %s: cannot open", db_path, exc_info=True)
         size = _file_size(db_path)
@@ -370,19 +383,28 @@ class CheckReport:
         return not (self.problems or self.foreign_key_problems)
 
 
-def _connect(db_path: Path, timeout: float = 30) -> sqlite3.Connection:
+def _connect(
+    db_path: Path, timeout: float = 30, tick: Optional[Tick] = None
+) -> sqlite3.Connection:
     """A connection to the existing file *db_path* — never creates one."""
     db_path = Path(db_path)
     if not db_path.is_file():
         raise sqlite3.OperationalError(f"unable to open database file: {db_path}")
-    return sqlite3.connect(str(db_path), timeout=timeout)
+    conn = sqlite3.connect(str(db_path), timeout=timeout)
+    _set_tick(conn, tick)
+    return conn
 
 
-def file_info(db_path: Path) -> FileInfo:
+def _set_tick(conn: sqlite3.Connection, tick: Optional[Tick]) -> None:
+    if tick is not None:
+        conn.set_progress_handler(tick, TICK_STEPS)
+
+
+def file_info(db_path: Path, tick: Optional[Tick] = None) -> FileInfo:
     """Info for the database *db_path*. Raises sqlite3.Error if it can't be
     read."""
     db_path = Path(db_path)
-    conn = _connect(db_path)
+    conn = _connect(db_path, tick=tick)
     try:
         stats = page_stats(conn)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -406,14 +428,16 @@ def file_info(db_path: Path) -> FileInfo:
     )
 
 
-def check_file(db_path: Path, thorough: bool = False) -> CheckReport:
+def check_file(
+    db_path: Path, thorough: bool = False, tick: Optional[Tick] = None
+) -> CheckReport:
     """
     Check the database *db_path*: ``quick_check`` (or ``integrity_check``
     when *thorough*) and ``foreign_key_check``. Changes nothing. Raises
-    sqlite3.Error if it can't be read at all.
+    sqlite3.Error if it can't be read at all, or was interrupted by *tick*.
     """
     db_path = Path(db_path)
-    conn = _connect(db_path)
+    conn = _connect(db_path, tick=tick)
     try:
         rows = [str(r[0]) for r in conn.execute(
             f"PRAGMA {'integrity_check' if thorough else 'quick_check'}").fetchall()]
@@ -462,11 +486,13 @@ def optimize(conn: sqlite3.Connection) -> None:
 _ANALYSIS_LIMIT = 1000
 
 
-def optimize_file(db_path: Path, timeout: float = 30) -> bool:
+def optimize_file(
+    db_path: Path, timeout: float = 30, tick: Optional[Tick] = None
+) -> bool:
     """optimize() on its own connection to *db_path*. False if it failed
     (logged); never raises. *timeout*: how long to wait for a writer."""
     try:
-        conn = _connect(Path(db_path), timeout)
+        conn = _connect(Path(db_path), timeout, tick)
         try:
             optimize(conn)
         finally:
@@ -477,14 +503,14 @@ def optimize_file(db_path: Path, timeout: float = 30) -> bool:
     return True
 
 
-def checkpoint_file(db_path: Path) -> bool:
+def checkpoint_file(db_path: Path, tick: Optional[Tick] = None) -> bool:
     """
     ``wal_checkpoint(TRUNCATE)`` on *db_path*: write the WAL back into the
     database and empty the -wal file. False if another connection kept it
     from finishing (still reading) or it failed (logged); never raises.
     """
     try:
-        conn = _connect(Path(db_path))
+        conn = _connect(Path(db_path), tick=tick)
         try:
             busy, _log, _done = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         finally:
