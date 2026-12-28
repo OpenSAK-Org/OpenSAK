@@ -197,12 +197,18 @@ def test_source_folder_must_match_the_country(tmp_path: Path) -> None:
     assert "expected sources/bmu/" in _only(pf.validate_file(path))
 
 
-def test_gsak_txt_files_are_reported_as_not_checked(tmp_path: Path) -> None:
-    _write(tmp_path / "states" / "bmu.geojson", _feature())
-    (tmp_path / "1.txt").write_text("1,1", encoding="utf-8")
-    issues = pf.validate_path(tmp_path)[1]
-    assert "1 .txt file(s) not checked" in _only(issues)
-    assert not pf.has_errors(issues)
+def test_gsak_txt_polygons_are_checked_after_conversion(tmp_path: Path) -> None:
+    country = tmp_path / "sources" / "bmu"
+    (country / "states").mkdir(parents=True)
+    polygon = country / "states" / "Hamilton.txt"
+    polygon.write_text("# GsakName=Hamilton\n0,0\n0,2\n2,2\n2,0\n0,0\n", encoding="utf-8")
+    (country / "SOURCE.md").write_text("Source: osm\nLicence: ODbL\n", encoding="utf-8")
+    assert pf.validate_path(tmp_path / "sources") == (1, [])
+
+    polygon.write_text("# GsakName=St_George\n0,0\n0,2\n2,2\n2,0\n0,0\n", encoding="utf-8")
+    assert "underscore" in _only(pf.validate_path(tmp_path / "sources")[1])
+    _write(country / "states" / "bmu.geojson", _feature())
+    assert any("use one format" in i.message for i in pf.validate_path(tmp_path / "sources")[1])
 
 
 def test_missing_or_empty_folder_is_an_error(tmp_path: Path) -> None:
