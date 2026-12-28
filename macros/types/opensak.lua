@@ -1058,7 +1058,7 @@ function opensak.copy_caches(target, options) end
 ---@return opensak.GsakImportReport # What was imported, per database.
 function opensak.import_gsak(source, options) end
 
----Import GPX files and Pocket Query zips without any question (like File → Import GPX / PQ zip, then Import) and return what was done. *source* is the name of an import setting saved in that dialog — its files, folders and target database are used — or else the path of a `.gpx` / `.zip` file or of a folder. A folder imports every GPX / zip file directly in it (not in subfolders), looked up at each run, so the folder Pocket Queries are downloaded to can be imported every night. A GPX file's waypoints file next to it is imported with it. A relative path is resolved against the macro file's folder, and environment variables such as `%USERPROFILE%` are expanded; the files need read permission. The caches go into `database` if given, else the setting's database, else the active one. Files and folders of a setting that no longer exist are left out and listed in `missing`; a file that fails is reported and the others are still imported. Cancel stops after the current file. Unlike the dialog, country and state are not looked up afterwards (reverse geocoding). The summary is printed (unless `quiet`) and written to the log file.
+---Import GPX files, Pocket Query zips, GGZ and LOC files without any question (like File → Import GPX / PQ zip, then Import) and return what was done. *source* is the name of an import setting saved in that dialog — its files, folders and target database are used — or else the path of a `.gpx` / `.zip` / `.ggz` / `.loc` file or of a folder. A folder imports every GPX / zip / GGZ / LOC file directly in it (not in subfolders), looked up at each run, so the folder Pocket Queries are downloaded to can be imported every night. A GPX file's waypoints file next to it is imported with it. A relative path is resolved against the macro file's folder, and environment variables such as `%USERPROFILE%` are expanded; the files need read permission. The caches go into `database` if given, else the setting's database, else the active one. Files and folders of a setting that no longer exist are left out and listed in `missing`; a file that fails is reported and the others are still imported. Cancel stops after the current file. Unlike the dialog, country and state are not looked up afterwards (reverse geocoding). The summary is printed (unless `quiet`) and written to the log file.
 ---
 ---Since API version 3.
 ---
@@ -1068,7 +1068,7 @@ function opensak.import_gsak(source, options) end
 ---print(r.created .. " new, " .. r.updated .. " updated")
 ---if not r.ok then opensak.exit(1) end
 ---```
----@param source string Name of a saved import setting, or a .gpx / .zip file or a folder.
+---@param source string Name of a saved import setting, or a .gpx / .zip / .ggz / .loc file or a folder.
 ---@param options? opensak.GpxImportOptions database, quiet.
 ---@return opensak.GpxImportReport # What was imported, per file.
 function opensak.import_gpx(source, options) end

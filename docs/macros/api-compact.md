@@ -164,8 +164,8 @@ Never reachable from a macro: `geocaching.com`, `coord.info`, `geocachinghq.com`
   - `source`: GSAK backup .zip, GSAK folder or .db3 file.
   - `options`: databases, exclude, target, if_exists, create, filters, locations, quiet.
   - returns: What was imported, per database.
-- `opensak.import_gpx(source: string [, options: opensak.GpxImportOptions]) → opensak.GpxImportReport` — Import GPX files and Pocket Query zips without any question (like File → Import GPX / PQ zip, then Import) and return what was done. *source* is the name of an import setting saved in that dialog — its files, folders and target database are used — or else the path of a `.gpx` / `.zip` file or of a folder. (API 3)
-  - `source`: Name of a saved import setting, or a .gpx / .zip file or a folder.
+- `opensak.import_gpx(source: string [, options: opensak.GpxImportOptions]) → opensak.GpxImportReport` — Import GPX files, Pocket Query zips, GGZ and LOC files without any question (like File → Import GPX / PQ zip, then Import) and return what was done. *source* is the name of an import setting saved in that dialog — its files, folders and target database are used — or else the path of a `.gpx` / `.zip` / `.ggz` / `.loc` file or of a folder. (API 3)
+  - `source`: Name of a saved import setting, or a .gpx / .zip / .ggz / .loc file or a folder.
   - `options`: database, quiet.
   - returns: What was imported, per file.
 - `opensak.set_corrected(code: string, lat: number|string, lon: number|string) → boolean` — Set corrected coordinates, either as decimal degrees or as one coordinate string in any format OpenSAK understands (DMM, DMS, decimal degrees). (API 1)
