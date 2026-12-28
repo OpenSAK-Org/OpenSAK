@@ -6,6 +6,8 @@ import sqlite3
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from tools.boundaries import gsak_to_opensak as conv
 
 _SQUARE = "1.0,1.0\n1.0,2.0\n2.0,2.0\n2.0,1.0\n1.0,1.0\n"
@@ -237,6 +239,168 @@ def test_state_and_county_names_are_corrected(tmp_path: Path) -> None:
     for pack, name in packs.items():
         fc = json.loads((out_dir / pack).read_text(encoding="utf-8"))
         assert [f["properties"]["name"] for f in fc["features"]] == [name]
+
+
+# ── Packs and regions whose names differ from bb.db3 (#1512) ──────────────────
+
+def _zip(path: Path, entries: dict[str, str]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, content in entries.items():
+            zf.writestr(name, content)
+    return path
+
+
+def _match(path: Path, *wanted: str) -> dict[str, str]:
+    with zipfile.ZipFile(path) as zf:
+        return {n: i.filename for n, i in conv._match_entries(zf, path.name, wanted).items()}
+
+
+def test_find_zip_uses_the_matching_version_ver(tmp_path: Path, capsys) -> None:
+    # As for Zimbabwe: the unversioned zip is older and has no version.ver.
+    base = _zip(tmp_path / "zwe.zip", {"1.txt": "old"})
+    assert conv._find_zip(tmp_path, "zwe", 1) == base
+    v1 = _zip(tmp_path / "zwe_v1.zip", {"1.txt": "new", "version.ver": "1"})
+    assert conv._find_zip(tmp_path, "zwe", 1) == v1
+
+    # version.ver counts more than the file name.
+    _zip(tmp_path / "dnk_v3.zip", {"version.ver": "2"})
+    base = _zip(tmp_path / "dnk.zip", {"dnk/Version.ver": "3\r\n"})
+    assert conv._find_zip(tmp_path, "dnk", 3) == base
+    assert capsys.readouterr().out == ""
+
+
+def test_find_zip_falls_back_to_the_file_name(tmp_path: Path, capsys) -> None:
+    base = _zip(tmp_path / "nor.zip", {"1.txt": "a"})
+    assert conv._find_zip(tmp_path, "nor", 8) == base
+    assert "no zip for version 8 of nor" in capsys.readouterr().out
+    _zip(base, {"version.ver": "7"})
+    assert conv._find_zip(tmp_path, "nor", 8) == base
+    assert "version 8 of nor, but its version.ver says 7" in capsys.readouterr().out
+
+    v8 = _zip(tmp_path / "nor_v8.zip", {"1.txt": "a", "version.ver": "?"})
+    assert conv._find_zip(tmp_path, "nor", 8) == v8
+    v1 = _zip(tmp_path / "arm_v1.zip", {"1.txt": "a"})
+    _zip(tmp_path / "arm.zip", {"1.txt": "b"})
+    assert conv._find_zip(tmp_path, "arm", 1) == v1
+    assert capsys.readouterr().out == ""
+    assert conv._find_zip(tmp_path, "swe", 1) is None
+
+
+@pytest.mark.parametrize(("wanted", "entry"), [
+    ("1.txt", "all_blr/1.txt"),
+    ("Aargau.txt", "Aargau.TXT"),
+    ("Aleutians_East.txt", "AK Counties_500k/Aleutians East.txt"),
+])
+def test_entry_names_match_loosely(tmp_path: Path, capsys, wanted: str, entry: str) -> None:
+    path = _zip(tmp_path / "a.zip", {entry: "a", "__MACOSX/" + entry: "junk"})
+    assert _match(path, wanted) == {wanted: entry}
+    assert capsys.readouterr().out == ""
+
+
+def test_cp850_entry_name_is_repaired(tmp_path: Path) -> None:
+    # Python can only write non-ASCII names as UTF-8, so write a placeholder of
+    # the same length and patch in the CP850 bytes.
+    path = _zip(tmp_path / "nor_v8.zip", {"15 M#re og Romsdal.txt": "a"})
+    path.write_bytes(path.read_bytes().replace(b"M#re", "Møre".encode("cp850")))
+    assert _match(path, "15 Møre og Romsdal.txt") == {
+        "15 Møre og Romsdal.txt": "15 M¢re og Romsdal.txt"}
+
+
+def test_exact_entry_names_win(tmp_path: Path) -> None:
+    path = _zip(tmp_path / "a.zip", {"St._Louis.txt": "a", "St. Louis.txt": "b"})
+    names = ("St. Louis.txt", "St._Louis.txt")
+    assert _match(path, *names) == {n: n for n in names}
+    # An entry that belongs to another region isn't used for a missing one.
+    path = _zip(tmp_path / "b.zip", {"St._Louis.txt": "a"})
+    assert _match(path, *names) == {"St._Louis.txt": "St._Louis.txt"}
+
+
+def test_ambiguous_entries_are_reported(tmp_path: Path, capsys) -> None:
+    path = _zip(tmp_path / "a.zip", {"x/A.txt": "same", "y/A.txt": "same",
+                                     "x/B.txt": "one", "y/B.txt": "two",
+                                     "c d.TXT": "c"})
+    assert _match(path, "A.txt", "B.txt", "C D.txt", "C_D.txt") == {"A.txt": "x/A.txt"}
+    out = capsys.readouterr().out
+    assert "3 of 4 file(s) skipped" in out
+    assert "B.txt, C D.txt, C_D.txt" in out
+
+
+def test_detailed_folder_is_preferred(tmp_path: Path, capsys) -> None:
+    fine, coarse = "AK Counties_500k/", "AK Counties_5m/"
+    path = _zip(tmp_path / "Alaska_v6.zip", {
+        coarse + "Anchorage.txt": "c", coarse + "Copper_River.txt": "c",
+        coarse + "Valdez-Cordova.txt": "c",
+        fine + "Anchorage.txt": "f", fine + "Copper River.txt": "f"})
+    assert _match(path, "Anchorage.txt", "Copper_River.txt", "Valdez-Cordova.txt") == {
+        "Anchorage.txt": fine + "Anchorage.txt", "Copper_River.txt": fine + "Copper River.txt"}
+    out = capsys.readouterr().out
+    assert "ignoring AK Counties_5m/" in out
+    assert "1 of 3 file(s) not in the zip: Valdez-Cordova.txt" in out
+
+    # Without the detailed folder, the coarse one is used.
+    path = _zip(tmp_path / "b.zip", {coarse + "Anchorage.txt": "c"})
+    assert _match(path, "Anchorage.txt") == {"Anchorage.txt": coarse + "Anchorage.txt"}
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "latin-1", "utf-16", "utf-16-be"])
+def test_polygon_file_encodings(tmp_path: Path, capsys, encoding: str) -> None:
+    raw = f"# GsakName=Kédah\n{_SQUARE}".encode(encoding)
+    if encoding == "utf-16-be":
+        raw = b"\xfe\xff" + raw
+    path = tmp_path / "mys_v1.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Kedah.txt", raw)
+    with zipfile.ZipFile(path) as zf:
+        polygons = conv._read_polygons(zf, "states/mys_v1.zip", zf.getinfo("Kedah.txt"))
+    assert polygons == conv._parse_gsak_txt(_SQUARE)
+    assert capsys.readouterr().out == ""
+
+
+def test_file_without_positions_is_reported(tmp_path: Path, capsys) -> None:
+    path = _zip(tmp_path / "a.zip", {"1.txt": "# GsakName=Empty\n"})
+    with zipfile.ZipFile(path) as zf:
+        assert conv._read_polygons(zf, "states/a.zip", zf.getinfo("1.txt")) == []
+    assert capsys.readouterr().out == "  ! states/a.zip: no positions found in 1.txt\n"
+
+
+def test_missing_and_duplicate_regions(tmp_path: Path, capsys) -> None:
+    bb_path = tmp_path / "bb.db3"
+    _write_bb_db3(bb_path)
+    db = sqlite3.connect(bb_path)
+    box = "2.0, 1.0, 2.0, 1.0"
+    db.execute(f"INSERT INTO bb_country VALUES ('Lost.txt', 'Lost Country', {box})")
+    for _ in range(2):  # as for Jamaica
+        db.execute(f"INSERT INTO bb_state VALUES ('jam', 'Kingston', {box}, 'Kingston')")
+    db.execute(f"INSERT INTO bb_state VALUES ('arm', 'Yerevan', {box}, 'Yerevan')")
+    db.execute(f"INSERT INTO bb_state VALUES ('arm', 'Guria', {box}, 'Guria')")
+    db.commit()
+    db.close()
+    _write_country_zip(tmp_path / "country_v1.zip", "1", "United States")
+    _write_state_zip(tmp_path / "states" / "jam_v1.zip", "Kingston", "x")
+    _write_state_zip(tmp_path / "states" / "arm_v1.zip", "Yerevan", "x")
+    _write_county_zip(tmp_path / "counties" / "usa" / "california_v3.zip", "1", "x")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _run(bb_path, tmp_path, out_dir)
+
+    out = sqlite3.connect(out_dir / "boundaries.db")
+    try:
+        rows = out.execute("SELECT name, pack, feature_index FROM region_state ORDER BY name")
+        assert rows.fetchall() == [("Kingston", "jam.geojson", 0), ("Yerevan", "arm.geojson", 0)]
+        assert out.execute("SELECT COUNT(*) FROM rtree_state").fetchone() == (2,)
+    finally:
+        out.close()
+    fc = json.loads((out_dir / "states" / "jam.geojson").read_text(encoding="utf-8"))
+    assert len(fc["features"]) == 1
+
+    warnings = [line for line in capsys.readouterr().out.splitlines() if "!" in line]
+    assert warnings == [
+        "  ! country_v1.zip: 1 of 2 file(s) not in the zip: Lost.txt",
+        "  ! states/arm_v1.zip: 1 of 2 file(s) not in the zip: Guria.txt",
+        "  ! states/usa: no zip found for version 2",
+        "  ! counties/usa/texas: no zip found for version 5",
+    ]
 
 
 def _run(bb_path: Path, gsak_dir: Path, out_dir: Path) -> None:

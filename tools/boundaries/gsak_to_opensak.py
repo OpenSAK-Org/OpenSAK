@@ -27,12 +27,15 @@
 from __future__ import annotations
 
 import argparse
+import codecs
+import collections
 import hashlib
 import json
 import re
 import sqlite3
 import unicodedata
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from shapely.geometry import mapping as _shp_mapping
@@ -233,36 +236,148 @@ def _feature(name: str, parent: str | None, geom: dict[str, object], version: in
 
 # ── Zip helpers ───────────────────────────────────────────────────────────────
 
-def _find_zip(parent: Path, name: str, version: int) -> Path | None:
-    """Locate the zip for a given pack name + version.
-
-    GSAK names the current version as <name>.zip (version 1) or
-    <name>_v<N>.zip / <name>V<N>.zip (version N > 1), keeping older copies
-    with the version suffix. Falls back to the base <name>.zip.
-    """
-    if version <= 1:
-        candidates = [parent / f"{name}.zip"]
-    else:
-        candidates = [
-            parent / f"{name}_v{version}.zip",
-            parent / f"{name}V{version}.zip",   # ArizonaV3.zip style
-            parent / f"{name}.zip",              # fallback
-        ]
-    for p in candidates:
-        if p.exists():
-            return p
+def _zip_version(path: Path) -> int | None:
+    """The version in the zip's version.ver, or None without a (readable) one."""
+    with zipfile.ZipFile(path) as zf:
+        for info in zf.infolist():
+            if info.filename.rsplit("/", 1)[-1].lower() == "version.ver":
+                try:
+                    return int(zf.read(info))
+                except ValueError:
+                    return None
     return None
 
 
-def _read_zip_entry(zf: zipfile.ZipFile, entry: str) -> str | None:
-    try:
-        raw = zf.read(entry)
-    except KeyError:
+def _find_zip(parent: Path, name: str, version: int) -> Path | None:
+    """Locate the zip for a given pack name + version.
+
+    GSAK names it <name>_v<N>.zip, <name>V<N>.zip or just <name>.zip. The one
+    whose version.ver has the wanted version is used. If there is none, the
+    file name decides, with a warning if the zip can be another version.
+    """
+    number = max(version, 1)
+    base = parent / f"{name}.zip"
+    paths = [p for p in (
+        parent / f"{name}_v{number}.zip",
+        parent / f"{name}V{number}.zip",   # ArizonaV3.zip style
+        base,
+    ) if p.exists()]
+    if not paths:
         return None
+    for path in paths:
+        if _zip_version(path) == version:
+            return path
+
+    path = paths[0]
+    found = _zip_version(path)
+    if found is not None:
+        print(f"  ! {parent.name}/: using {path.name} for version {version} of {name}, "
+              f"but its version.ver says {found}")
+    elif path == base and version > 1:
+        print(f"  ! {parent.name}/: no zip for version {version} of {name}, "
+              f"using {base.name}, which has no version.ver and may be older")
+    return path
+
+
+def _loose_name(name: str) -> str:
+    """*name* without its folder, and with case and underscore vs. space evened out."""
+    name = unicodedata.normalize("NFC", name.rsplit("/", 1)[-1])
+    return re.sub(r"[\s_]+", " ", name).strip().casefold()
+
+
+def _repaired_name(info: zipfile.ZipInfo) -> str | None:
+    """The entry's name if it was stored as CP850: zipfile reads every name
+    without the UTF-8 flag as CP437, which turns "ø" into "¢"."""
+    if info.flag_bits & 0x800 or info.filename.isascii():
+        return None
+    try:
+        return info.filename.encode("cp437").decode("cp850")
+    except UnicodeError:
+        return None
+
+
+def _coarse_folders(names: Iterable[str]) -> set[str]:
+    """Folders "<x>_5m" that have a more detailed "<x>_500k" next to them.
+
+    Alaska_v6.zip has its regions at both map scales, 1:5 million and 1:500,000.
+    """
+    folders = {n.rsplit("/", 1)[0] for n in names if "/" in n}
+    return {f for f in folders
+            if f.endswith("_5m") and f.removesuffix("_5m") + "_500k" in folders}
+
+
+def _match_entries(
+    zf: zipfile.ZipFile, label: str, wanted: Iterable[str]
+) -> dict[str, zipfile.ZipInfo]:
+    """Find the zip entry of each file name in *wanted*, and warn about the others.
+
+    bb.db3's names differ from those in some zips (#1512). Exact matches come
+    first: Missouri has both "St. Louis" and "St._Louis". A name that fits
+    several entries with different content is reported, not guessed. No entry is
+    returned for two names. Coarse folders are ignored as a whole: what only they
+    have is outdated (Valdez-Cordova, since split into Chugach and Copper River).
+    """
+    names = list(dict.fromkeys(wanted))
+    entries = {i.filename: i for i in zf.infolist()
+               if not i.is_dir() and not i.filename.startswith("__MACOSX/")}
+    coarse = _coarse_folders(entries)
+    for folder in sorted(coarse):
+        print(f"  {label}: ignoring {folder}/, as there is a more detailed "
+              f"{folder.removesuffix('_5m')}_500k/")
+    entries = {n: i for n, i in entries.items() if n.rpartition("/")[0] not in coarse}
+    found = {n: entries[n] for n in names if n in entries}
+
+    taken = {i.filename for i in found.values()}
+    as_read: dict[str, list[zipfile.ZipInfo]] = {}
+    repaired: dict[str, list[zipfile.ZipInfo]] = {}
+    for info in entries.values():
+        if info.filename in taken:
+            continue
+        as_read.setdefault(_loose_name(info.filename), []).append(info)
+        if name := _repaired_name(info):
+            repaired.setdefault(_loose_name(name), []).append(info)
+
+    rest = [n for n in names if n not in found]
+    same_key = collections.Counter(_loose_name(n) for n in rest)
+    missing: list[str] = []
+    ambiguous: list[str] = []
+    for name in rest:
+        key = _loose_name(name)
+        candidates = as_read.get(key) or repaired.get(key)
+        if not candidates:
+            missing.append(name)
+        elif same_key[key] > 1 or len({zf.read(i) for i in candidates}) > 1:
+            ambiguous.append(name)
+        else:
+            found[name] = candidates[0]
+
+    if missing:
+        print(f"  ! {label}: {len(missing)} of {len(names)} file(s) not in the zip: "
+              + ", ".join(missing))
+    if ambiguous:
+        print(f"  ! {label}: {len(ambiguous)} of {len(names)} file(s) skipped, "
+              "more than one possible match: " + ", ".join(ambiguous))
+    return found
+
+
+def _read_zip_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
+    raw = zf.read(info)
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")  # Kedah (Malaysia)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         return raw.decode("latin-1")  # GSAK files pre-2020 often use Latin-1
+
+
+def _read_polygons(
+    zf: zipfile.ZipFile, label: str, info: zipfile.ZipInfo
+) -> list[list[list[list[float]]]]:
+    """The entry's polygons, with a warning if it has no positions."""
+    polygons = _parse_gsak_txt(_read_zip_entry(zf, info))
+    if not polygons:
+        print(f"  ! {label}: no positions found in {info.filename}")
+    return polygons
 
 
 def _sanitize_filename_part(name: str) -> str:
@@ -310,13 +425,15 @@ def _convert_countries(
             "SELECT rowid, File, Country, MaxLat, MinLat, MaxLon, MinLon FROM bb_country"
         ).fetchall()
 
+        entries = _match_entries(zf, zip_path.name, (row[1] for row in rows))
         for rowid, file_name, country_name, max_lat, min_lat, max_lon, min_lon in rows:
-            content = _read_zip_entry(zf, file_name)
-            if content is None:
+            entry = entries.pop(file_name, None)  # pop: add each file only once
+            if entry is None:
                 skipped += 1
                 continue
+            polygons = _read_polygons(zf, zip_path.name, entry)
 
-            geom = _simplify(_geometry(_parse_gsak_txt(content)), simplify_tolerance)
+            geom = _simplify(_geometry(polygons), simplify_tolerance)
             feature_index = len(features)
             features.append(_feature(country_name, None, geom, version))
 
@@ -362,6 +479,7 @@ def _convert_states(
         version = versions.get(("s", cc, ""), 1)
         zip_path = _find_zip(gsak_dir / "states", cc, version)
         if zip_path is None:
+            print(f"  ! states/{cc}: no zip found for version {version}")
             missing += 1
             continue
 
@@ -369,14 +487,18 @@ def _convert_states(
         pack_name = f"{cc}.geojson"
 
         with zipfile.ZipFile(zip_path) as zf:
+            label = f"states/{zip_path.name}"
+            entries = _match_entries(zf, label, (f"{row[2]}.txt" for row in by_cc[cc]))
             for row in by_cc[cc]:
                 rowid, _, file_id, max_lat, min_lat, max_lon, min_lon, sname = row
                 sname = clean_region_name("state", sname)
-                content = _read_zip_entry(zf, f"{file_id}.txt")
-                if content is None:
+                # pop: bb.db3 lists every Jamaican state twice; add each file only once.
+                entry = entries.pop(f"{file_id}.txt", None)
+                if entry is None:
                     continue
+                polygons = _read_polygons(zf, label, entry)
 
-                geom = _simplify(_geometry(_parse_gsak_txt(content)), simplify_tolerance)
+                geom = _simplify(_geometry(polygons), simplify_tolerance)
                 feature_index = len(features)
                 features.append(_feature(sname, cc, geom, version))
 
@@ -428,6 +550,7 @@ def _convert_counties(
         version = versions.get(("y", cc, pack_name), 1)
         zip_path = _find_zip(gsak_dir / "counties" / cc, pack_name, version)
         if zip_path is None:
+            print(f"  ! counties/{cc}/{pack_name}: no zip found for version {version}")
             missing += 1
             continue
 
@@ -441,15 +564,20 @@ def _convert_counties(
         out_pack = f"{cc}_{_sanitize_filename_part(pack_name)}.geojson"
 
         with zipfile.ZipFile(zip_path) as zf:
+            label = f"counties/{cc}/{zip_path.name}"
+            entries = _match_entries(zf, label,
+                                     (f"{row[3]}.txt" for row in by_cc_pack[(cc, pack_name)]))
             for row in by_cc_pack[(cc, pack_name)]:
                 rowid, _, _, file_id, max_lat, min_lat, max_lon, min_lon, cname = row
                 cname = clean_region_name("county", cname)
-                content = _read_zip_entry(zf, f"{file_id}.txt")
-                if content is None:
+                # pop: add each file only once, as for states.
+                entry = entries.pop(f"{file_id}.txt", None)
+                if entry is None:
                     continue
+                polygons = _read_polygons(zf, label, entry)
 
                 # tolerance=0: no simplification, but still validity-checked/repaired.
-                geom = _simplify(_geometry(_parse_gsak_txt(content)), 0.0)
+                geom = _simplify(_geometry(polygons), 0.0)
                 feature_index = len(pack_features)
                 pack_features.append(_feature(cname, cc, geom, version))
 
