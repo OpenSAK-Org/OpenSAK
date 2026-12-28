@@ -780,6 +780,23 @@ def copy_definitions(conn: sqlite3.Connection, source_schema: str) -> list[str]:
     return created
 
 
+def missing_or_different(source_db: Path, target_db: Path) -> list[str]:
+    """
+    The names of the fields stored in *source_db* that *target_db* lacks or
+    has with another type — what copy_definitions() would create there or
+    warn about. Matched the same way: by id, then by name.
+    """
+    target = fields(target_db)
+    by_id = {f.field_id: f for f in target}
+    by_name = {f.name.lower(): f for f in target}
+    result = []
+    for f in stored_fields(source_db):
+        same = by_id.get(f.field_id) or by_name.get(f.name.lower())
+        if same is None or same.type != f.type:
+            result.append(f.name)
+    return result
+
+
 # ── The caches_all view ───────────────────────────────────────────────────────
 
 _gen_lock = threading.Lock()

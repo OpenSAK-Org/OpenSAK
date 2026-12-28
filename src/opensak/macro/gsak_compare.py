@@ -51,7 +51,7 @@ The sandbox keeps the Lua 5.4 `string`, `table`, `math`, `utf8` and `coroutine` 
 | MacroDelete | ✅ | `delete()`, `delete_waypoint/log/attribute/trackable`, `sql_write("DELETE …")` |
 | MacroFlag | ✅ | `macro_flag("set"/"clear"/"swap", codes or {all=true})`, default the active filter; read `macro_flag`, `update(code, {macro_flag=})`, `filter{macro_flag=true}` |
 | MFilter | ✅ | `filter{…}`, `filter{where=}` |
-| MoveCopy | ✅ | `move_caches`, `copy_caches` |
+| MoveCopy | ✅ | `move_caches`, `copy_caches` with `if_exists`, `if_missing`, `merge_logs`, `merge_waypoints`, `flag_existing`, `flag_new`, `custom_fields` |
 | PurgeLogs | ✅ | `delete_log(id)`, `sql_write("DELETE FROM logs WHERE …")` |
 | PurgeNote | ✅ | `update(code, {note=false, gc_note=false})` |
 | SaveFilter / RestoreFilter | ✅ | `save_filter()`, `restore_filter(saved)`; the sort order is not saved |

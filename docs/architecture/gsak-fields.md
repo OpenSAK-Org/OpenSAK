@@ -168,6 +168,7 @@ Custom fields are defined by the user, not at build time, so `custom_values` can
 - `custom_values` is mapped at runtime from the global and local definitions with `registry.map_imperatively`, using its **own `MetaData`** so `create_all` never touches it.
 - One model per open database (`custom_fields.values_model()`), cached by database path and a definition generation, and **rebuilt after every definition change**. The table is in the `companion` schema, so it works in sessions of the engines that attach the companion, next to `Cache`.
 - Bulk paths (GSAK import, move/copy) write on the companion's own connection (`write_values()`, `companion.copy_rows()`), after the caches are committed (main database first).
+- Move/copy creates custom fields the target lacks by default; the user can also choose to copy only the values of fields it has, or to stop before anything is written (`TransferOptions.custom_fields`). A cache added as a copy (`GC1234-COPY1`) gets its own rows under the new code.
 - Prototyped by nagisml on SQLAlchemy 2.1 (inside the `sqlalchemy>=2.0,<2.2` range in `pyproject.toml`). There is no foreign key: `gc_code` links the row to its cache.
 
 #### Applying definitions to a database
