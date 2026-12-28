@@ -1240,6 +1240,7 @@ class MainWindow(QMainWindow):
         )
         # Issue #549: opening the database may just have migrated it.
         self.show_premigration_backup_notices()
+        self.suggest_log_purge()
 
     def show_companion_notices(self) -> None:
         """
@@ -1676,6 +1677,10 @@ class MainWindow(QMainWindow):
             if worker.isRunning():
                 worker.quit()
                 worker.wait(500)
+        # #1310: the log size check reads the database; it ends quickly.
+        suggester = getattr(self, "_log_purge_suggester", None)
+        if suggester is not None:
+            suggester.wait_idle()
         # #1048: fresh planner statistics for the next start. After the
         # exit backup; app.py records the backup state only afterwards, so
         # this doesn't count as a change.
@@ -2466,6 +2471,16 @@ class MainWindow(QMainWindow):
         self._statusbar.showMessage(
             tr("import_table_loaded", count=count), 5000
         )
+        self.suggest_log_purge()
+
+    def suggest_log_purge(self) -> None:
+        """#1310: suggest Purge logs… once when the logs make the active
+        database large (checked in the background)."""
+        suggester = getattr(self, "_log_purge_suggester", None)
+        if suggester is None:
+            from opensak.gui.log_purge_suggestion import LogPurgeSuggester
+            suggester = self._log_purge_suggester = LogPurgeSuggester(self)
+        suggester.check()
 
     def _refresh_table_only(self) -> None:
         """Reload cache-tabellen uden at opdatere kortet. Bruges efter import."""
@@ -4380,6 +4395,17 @@ class MainWindow(QMainWindow):
     def get_clipboard(self) -> str:
         """MacroHost: opensak.get_clipboard()."""
         return QApplication.clipboard().text()
+
+    def new_macro(self, name: str, source: str, origin) -> None:
+        """MacroHost: opensak.new_macro() — the code goes to OpenSAK's
+        macro editor once control is back in the event loop, so the
+        window of the run that asked for it (the editor itself, the Macro
+        manager or a run from an external editor) has finished first."""
+        QTimer.singleShot(0, lambda: self._show_new_macro(name, source, origin))
+
+    def _show_new_macro(self, name: str, source: str, origin) -> None:
+        self._open_macro_dialog()
+        self._macro_dialog.show_new_macro(name, source, origin)
 
     def show_form(self, form, events):
         """MacroHost: opensak.form{}."""
