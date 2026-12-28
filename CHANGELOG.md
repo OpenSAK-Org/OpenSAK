@@ -4,6 +4,80 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.24.0-beta.2] — 2026-12-28
+
+> Headline: **Import GGZ and LOC files.** Also more reliable imports, a fix
+> for a crash in Send to GPS on Windows, corrected state and county names,
+> and the official Power trail icon.
+>
+> The first time you open each database, OpenSAK updates it to correct
+> misspelled state and county names (#1285, #1507). Texts new in this beta
+> are machine-translated in all languages except Danish and English —
+> corrections from native speakers are very welcome.
+
+### Added
+
+- **Import Garmin GGZ files (#694)** — from the Import dialog, by drag &
+  drop, in folder imports, from the command line and in macros. A GGZ
+  without child waypoints keeps the waypoints your caches already have.
+  Contributed by nagisml.
+- **Import LOC files (#1460)** — in the same places. A LOC file holds little
+  more than a name and coordinates, so for a cache you already have, only
+  the coordinates are updated, and a cache with corrected coordinates isn't
+  changed at all. New caches get their name, and the owner and D/T if the
+  file has them; their type is set to Traditional, because the file doesn't
+  say. Contributed by nagisml.
+- **KML export as KMZ with OpenSAK's icons (#1361)** — tick *Save as KMZ
+  with OpenSAK's icons* in the Google Maps export to put the icons in the
+  file, so viewers such as Google Earth show them without internet. The KMZ
+  always uses the OpenSAK classic icons, or your own if you replaced them,
+  whatever your Cache icons setting is. Contributed by nagisml.
+- **Thunderforest maps with large labels (#1417)** — Thunderforest Outdoors
+  and OpenCycleMap also come in a version with all labels and symbols twice
+  as large, for high-resolution screens. Turn them on under
+  Settings → Map → Base maps; they use your existing Thunderforest API key.
+  Contributed by nagisml.
+- **"Show examples" in the Macro manager (#1440)** — untick it to hide the
+  example macros from the list. OpenSAK remembers your choice. Contributed
+  by nagisml.
+- **"Updated" column in Browse OpenSAK-Macros (#1437)** — shows when each
+  macro was last published. Click the header to sort by it. Contributed by
+  nagisml.
+- **Official Power trail icon (#1445)** — the Power trail attribute now has
+  its geocaching.com icon instead of a placeholder.
+
+### Changed
+
+- **Two example macros need the OpenSAK window (#1484)** — *corrected
+  coordinates form* and *puzzle helper* work on the cache selected in the
+  list, so `opensak run` now refuses them instead of starting them without
+  a cache. Contributed by nagisml.
+
+### Fixed
+
+- **Send to GPS no longer crashes when a drive can't be read (#1498)** — on
+  Windows, a drive locked by BitLocker crashed the dialog. Drives that
+  can't be read are now skipped. Reported by Ton2250.
+- **State and county names with underscores or garbled accents (#1285,
+  #1507)** — *Update location* could write names such as "East_Sussex" or
+  "JunÃn". They are now written correctly, and names already in your
+  databases are corrected. Only the known wrong names are changed, so names
+  you typed yourself are left alone. A saved filter on a wrong name must be
+  changed by hand, e.g. from "East_Sussex" to "East Sussex". Contributed by
+  nagisml.
+- **Importing keeps country, state and county (#616)** — importing a GPX
+  file or Pocket Query without these values no longer empties them in a
+  cache that already has them. Contributed by nagisml.
+- **GSAK import reads all date formats GSAK uses (#1464)** — dates with a
+  "T" and milliseconds, used for most Adventure Labs, were imported as
+  empty. Import the GSAK database again to get the missing dates.
+  Contributed by nagisml.
+- **GSAK filter import keeps "My found date" (#1466)** — the "On or before"
+  setting was left out of the imported filter. Import such a filter again
+  to get it. Contributed by nagisml.
+
+---
+
 ## [1.24.0-beta.1] — 2026-12-09
 
 > First beta of the 1.24.0 cycle. Headline: **official Geocaching.com cache

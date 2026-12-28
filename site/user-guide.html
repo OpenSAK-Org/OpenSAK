@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OpenSAK User Guide — v1.24.0-beta.1</title>
+<title>OpenSAK User Guide — v1.24.0-beta.2</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Source+Serif+4:ital,wght@0,300;0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap');
 
@@ -473,7 +473,7 @@
 <nav>
   <div class="nav-header">
     <span class="nav-logo">OpenSAK</span>
-    <div class="nav-version">User Guide · v1.24.0-beta.1</div>
+    <div class="nav-version">User Guide · v1.24.0-beta.2</div>
   </div>
 
   <div class="nav-section-heading">Getting Started</div>
@@ -538,7 +538,7 @@
     <div class="hero-eyebrow">Complete User Guide</div>
     <h1>OpenSAK</h1>
     <p class="hero-sub">The open-source geocache management tool for Windows, Linux, and macOS.</p>
-    <div class="hero-meta">Version 1.24.0-beta.1 &nbsp;·&nbsp; MIT Licence &nbsp;·&nbsp; <a href="https://github.com/OpenSAK-Org/opensak">github.com/OpenSAK-Org/opensak</a></div>
+    <div class="hero-meta">Version 1.24.0-beta.2 &nbsp;·&nbsp; MIT Licence &nbsp;·&nbsp; <a href="https://github.com/OpenSAK-Org/opensak">github.com/OpenSAK-Org/opensak</a></div>
   </div>
 
   <figure class="screenshot" style="margin-top:-0.5rem;">
@@ -669,7 +669,7 @@ python run.py</code></pre>
   <!-- ══════════════════════════════════════════════════════════ -->
   <section id="importing">
     <h2><span class="section-num">03</span>Importing Caches</h2>
-    <p>OpenSAK works with <strong>GPX files</strong> and <strong>Pocket Query ZIP files</strong> — the same files you already download from Geocaching.com. No special export step is needed.</p>
+    <p>OpenSAK works with <strong>GPX files</strong> and <strong>Pocket Query ZIP files</strong> — the same files you already download from Geocaching.com. No special export step is needed. It also imports Garmin <strong>GGZ</strong> files and <strong>LOC</strong> files.</p>
 
     <h3>Downloading a Pocket Query (Recommended)</h3>
     <ol class="steps">
@@ -682,9 +682,9 @@ python run.py</code></pre>
     <h3>Importing into OpenSAK</h3>
     <p>There are three ways to import:</p>
     <ul>
-      <li><strong>Menu:</strong> File → Import GPX / PQ zip… (<kbd>Ctrl+I</kbd>)</li>
+      <li><strong>Menu:</strong> File → Import GPX / PQ zip / GGZ / LOC… (<kbd>Ctrl+I</kbd>)</li>
       <li><strong>Toolbar:</strong> Click the <em>Import</em> button</li>
-      <li><strong>Drag &amp; drop:</strong> Drag one or more <code>.gpx</code>, <code>.zip</code>, or <code>.loc</code> files directly onto the OpenSAK window</li>
+      <li><strong>Drag &amp; drop:</strong> Drag one or more <code>.gpx</code>, <code>.zip</code>, <code>.ggz</code> or <code>.loc</code> files directly onto the OpenSAK window</li>
     </ul>
 
     <p>In the Import dialog you can add multiple files at once and choose which database to import into. Click <strong>Start import</strong>. After import, a summary shows new caches, updated caches, and any errors.</p>
@@ -705,7 +705,7 @@ python run.py</code></pre>
     <div class="callout note"><div class="callout-icon">ℹ️</div><div>Your password is stored in your operating system's secure keyring (Credential Manager, Keychain, or Secret Service/KWallet) — never in a plain-text file. OpenSAK verifies the mail server's security certificate before sending it, so use the server name exactly as your mail provider gives it; servers with a self-signed certificate are refused. Gmail and Outlook.com are not supported yet, as they require a different sign-in method.</div></div>
 
     <h3>Auto-geocoding</h3>
-    <p>After import, OpenSAK automatically runs an <strong>offline reverse-geocode pass</strong> to fill in Country, State/Region, and County for any caches that are missing these fields. This works with no internet connection, and is <strong>enabled by default</strong> — no setup required.</p>
+    <p>After import, OpenSAK automatically runs an <strong>offline reverse-geocode pass</strong> to fill in Country, State/Region, and County for any caches that are missing these fields. If a file has no country, state or county for a cache you already have, the values in your database are kept. This works with no internet connection, and is <strong>enabled by default</strong> — no setup required.</p>
 
     <h3>Supported Formats</h3>
     <table>
@@ -713,7 +713,8 @@ python run.py</code></pre>
       <tbody>
         <tr><td>Pocket Query ZIP</td><td><code>.zip</code></td><td>Recommended — includes full logs and waypoints</td></tr>
         <tr><td>GPX</td><td><code>.gpx</code></td><td>Single-file or Groundspeak-enhanced GPX</td></tr>
-        <tr><td>LOC</td><td><code>.loc</code></td><td>Lightweight coordinate-only format</td></tr>
+        <tr><td>GGZ</td><td><code>.ggz</code></td><td>Garmin's compressed format. If the file has no child waypoints, the waypoints your caches already have are kept</td></tr>
+        <tr><td>LOC</td><td><code>.loc</code></td><td>Little more than names and coordinates. For a cache you already have, only the coordinates are updated, and nothing is changed if it has corrected coordinates. New caches are added as Traditional, because the file doesn't give the type; import a GPX or Pocket Query to get the rest</td></tr>
       </tbody>
     </table>
 
@@ -725,7 +726,7 @@ python run.py</code></pre>
     <p>OpenSAK can also import without opening its window. This is meant for <strong>scheduled imports</strong>: let your computer import the Pocket Queries in a folder every morning, or refresh a database from a GSAK backup overnight, using the operating system's own scheduler. The import does exactly what the Import dialog does — country, state and county are filled in and distances are updated — and caches already in the database are updated, as usual.</p>
     <pre><code>opensak import gpx  &lt;file or folder&gt;… --db "My Caches"
 opensak import gsak &lt;zip, folder or sqlite.db3&gt; --db "My Caches"</code></pre>
-    <p>A folder means every <code>.gpx</code> and <code>.zip</code> file directly in it. <code>--db</code> is the name of the database as it appears in <strong>Databases → Manage databases</strong>, or the path of its file. The database must already exist: the command line never creates one. <code>opensak --help</code>, <code>opensak import gpx --help</code> and <code>opensak import gsak --help</code> list every option.</p>
+    <p>A folder means every <code>.gpx</code>, <code>.zip</code>, <code>.ggz</code> and <code>.loc</code> file directly in it. <code>--db</code> is the name of the database as it appears in <strong>Databases → Manage databases</strong>, or the path of its file. The database must already exist: the command line never creates one. <code>opensak --help</code>, <code>opensak import gpx --help</code> and <code>opensak import gsak --help</code> list every option.</p>
 
     <h4>Useful options</h4>
     <table>
@@ -964,7 +965,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     </ul>
 
     <h3>Base maps</h3>
-    <p>The layer switcher at the top right of the map changes the map background: OpenStreetMap, OpenTopoMap, CyclOSM, OSM Humanitarian and the national maps of Switzerland, Austria, France, the Netherlands, Germany and the USA — all of them except Germany with aerial imagery too — need no key. Esri and MapTiler (both with worldwide aerial imagery) and Thunderforest maps work with a free API key of your own. Choose which maps the switcher offers, and enter API keys, under <strong>Settings → Map → Base maps</strong>. Keys are kept in your system's keyring, not in the settings file or a backup. Google and Bing maps are not included because their terms don't allow it.</p>
+    <p>The layer switcher at the top right of the map changes the map background: OpenStreetMap, OpenTopoMap, CyclOSM, OSM Humanitarian and the national maps of Switzerland, Austria, France, the Netherlands, Germany and the USA — all of them except Germany with aerial imagery too — need no key. Esri and MapTiler (both with worldwide aerial imagery) and Thunderforest maps work with a free API key of your own. The Thunderforest maps also come in a <em>large labels</em> version, with text and symbols twice as large, for high-resolution screens. Choose which maps the switcher offers, and enter API keys, under <strong>Settings → Map → Base maps</strong>. Keys are kept in your system's keyring, not in the settings file or a backup. Google and Bing maps are not included because their terms don't allow it.</p>
 
     <h3>Drawing a shape</h3>
     <p>The <strong>✎ button</strong> in the map's corner draws a polygon, a line or points for the <a href="#filter-types">Line/Polygon filter</a>. Click on the map to add points and double-click (or press <kbd>Enter</kbd>) to finish; <kbd>Esc</kbd> cancels. Drag a point to move it, click the middle of an edge to add a point there, and right-click a point to remove it. The same button (or a right-click on the map) then offers:</p>
@@ -1486,6 +1487,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
     <h2><span class="section-num">22</span>Export to Google Maps (KML)</h2>
     <p>Export your filtered caches as a KML file for viewing in Google Maps.</p>
     <p>Go to <strong>File → Export → Export to Google Maps (KML)…</strong></p>
+    <p>Tick <strong>Save as KMZ with OpenSAK's icons</strong> to put the icons in the file, so that viewers such as Google Earth show them without internet; a plain KML links Google's icons. A KMZ always uses the OpenSAK classic icons, or your own (see <a href="#custom-icon-packs">Custom Icon Packs</a>), whatever your Cache icons setting is.</p>
 
     <h3>Options</h3>
     <ul>
@@ -1619,7 +1621,7 @@ systemctl --user enable --now opensak-pq-import.timer</code></pre>
 -- Description: Key figures, charts and maps of your finds
 -- Permissions: open</code></pre>
     <p>Every line is optional for your own macros. A macro shared in the <a href="#macros-sharing">OpenSAK-Macros</a> repository needs all of them except <code>Network</code>: its checks refuse a macro without <code>Name</code>, <code>Author</code>, <code>Version</code>, <code>Description</code>, <code>Requires-API</code> or <code>Permissions</code> (use <code>none</code> if it needs none). <code>Requires-API</code> is the lowest macro API version the macro needs (see <a href="#macros-api">Macros and new OpenSAK versions</a>); <strong>New macro</strong> fills in the current one. <code>Permissions</code> says what the macro does that you may want to know before running it: <code>write</code> (changes caches or databases), <code>read-files</code> (reads files or folders outside the macros folder and OpenSAK's temp folder; a file you pick in a file dialog doesn't count), <code>write-files</code> (writes, copies, moves or deletes files outside OpenSAK's temp folder, exports included), <code>open</code> (opens a file in its app), <code>run-macros</code> (runs other macros), or <code>none</code> (none of these — not the same as no <code>Permissions</code> line, which means the author didn't say). A <code>Network:</code> line, such as <code>-- Network: api.example.com</code>, lists the web sites the macro contacts, by host name only (no <code>https://</code>, port or path); while web sites are beta-only, a macro with a <code>Network</code> line needs a beta build for that part. Both lines are only the author's statement: OpenSAK still asks before a macro uses any of it (see <a href="#macros-safety">Safety</a>).</p>
-    <p>Search the list, run or edit a macro, or click <strong>Shortcut…</strong> to run it from the main window with a key such as <kbd>Ctrl+Alt+F</kbd>. Use Ctrl, Alt or a function key, so that typing in the cache list doesn't start a macro. The output of macros run from here or by shortcut is shown in the Macro manager.</p>
+    <p>Search the list, untick <strong>Show examples</strong> to hide the example macros, run or edit a macro, or click <strong>Shortcut…</strong> to run it from the main window with a key such as <kbd>Ctrl+Alt+F</kbd>. Use Ctrl, Alt or a function key, so that typing in the cache list doesn't start a macro. The output of macros run from here or by shortcut is shown in the Macro manager.</p>
     <p>Tick <strong>On toolbar</strong> to get a button for the macro on the <strong>Macros toolbar</strong>, at the left of the search fields under the main toolbar. It shows only when it has buttons. Hold <kbd>Shift</kbd> when you click a button for macros that show their options only then. Right-click a button to move it left or right, edit the macro, or remove it from the toolbar. Drag the toolbar by its handle to put it elsewhere, or right-click the toolbar area to hide it; OpenSAK remembers both, and shows it again when you add a macro. A button is greyed out if the macro can't be read or needs a newer macro API (the tooltip says which); a macro you rename or move out of the macros folder loses its button, as it loses its shortcut. The output of a macro run from its button is in the Macro manager too.</p>
 
     <h3>Example macros</h3>
@@ -1704,7 +1706,7 @@ Register-ScheduledTask -TaskName "OpenSAK clean-up" -Action $action -Trigger $tr
     <p>The exit codes are those of <a href="#import-command-line">the command-line import</a>, plus <code>7</code>: the macro needs an answer or an approval it didn't get. A macro can also set its own with <code>opensak.exit()</code>. <code>--json</code> writes the result for your own scripts, and <code>--log-file FILE</code> keeps a macro's output in a file of its own.</p>
 
     <h3 id="macros-sharing">Finding and sharing macros</h3>
-    <p>Macros written by other users are collected in the <a href="https://github.com/OpenSAK-Org/OpenSAK-Macros">OpenSAK-Macros</a> repository on GitHub, one folder per macro with a short description. <strong>Macros → Browse and install macros…</strong> lists them and installs the one you pick; its <strong>Open OpenSAK-Macros on GitHub</strong> link, and the link in an empty Macro manager, open the repository with each macro's README and author.</p>
+    <p>Macros written by other users are collected in the <a href="https://github.com/OpenSAK-Org/OpenSAK-Macros">OpenSAK-Macros</a> repository on GitHub, one folder per macro with a short description. <strong>Macros → Browse and install macros…</strong> lists them and installs the one you pick. Click the <strong>Updated</strong> column to sort them by when they were last published. The dialog's <strong>Open OpenSAK-Macros on GitHub</strong> link, and the link in an empty Macro manager, open the repository with each macro's README and author.</p>
     <ul>
       <li><strong>Installing a macro.</strong> Open the macro's folder in the repository, download its <code>.lua</code> file (and any other files in the folder), and put them in your macros folder: click <strong>Open macros folder</strong> in the Macro manager and save them there. Click <strong>Reload</strong>, and the macro appears in the list.</li>
       <li><strong>What it may do.</strong> The <code>Permissions</code> and <code>Network</code> lines in a macro's header are the author's own statement of what it does. OpenSAK still asks before the macro first changes your caches, uses a folder or contacts a web site (see above), and asks again when an update of the macro changes it.</li>
@@ -1896,7 +1898,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
       <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
       <tbody>
         <tr><td><kbd>Ctrl+D</kbd></td><td>Manage databases</td></tr>
-        <tr><td><kbd>Ctrl+I</kbd></td><td>Import GPX / PQ zip</td></tr>
+        <tr><td><kbd>Ctrl+I</kbd></td><td>Import GPX / PQ zip / GGZ / LOC</td></tr>
         <tr><td><kbd>Ctrl+Q</kbd></td><td>Quit</td></tr>
       </tbody>
     </table>
@@ -1983,7 +1985,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
         <tr><td>Questions and ideas on GitHub</td><td><a href="https://github.com/OpenSAK-Org/OpenSAK/discussions">GitHub Discussions</a></td></tr>
         <tr><td>GSAK forum</td><td><a href="https://forum.gsak.net/index.php?showforum=52">OpenSAK section of the GSAK forum</a></td></tr>
         <tr><td>Releases &amp; downloads</td><td><a href="https://github.com/OpenSAK-Org/opensak/releases">github.com/OpenSAK-Org/opensak/releases</a></td></tr>
-        <tr><td>Changelog</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/v1.24.0-beta.1/CHANGELOG.md">CHANGELOG.md on GitHub</a></td></tr>
+        <tr><td>Changelog</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/v1.24.0-beta.2/CHANGELOG.md">CHANGELOG.md on GitHub</a></td></tr>
         <tr><td>Contributing</td><td><a href="https://github.com/OpenSAK-Org/opensak/blob/main/CONTRIBUTING.md">CONTRIBUTING.md on GitHub</a></td></tr>
         <tr><td>Support the project</td><td><a href="https://opencollective.com/opensak">opencollective.com/opensak</a></td></tr>
         <tr><td>Website</td><td><a href="https://opensak.com">opensak.com</a></td></tr>
@@ -1997,7 +1999,7 @@ print(n .. " caches in the current filter are not found yet")</code></pre>
     <p>The official Geocaching.com icons are not covered by OpenSAK's MIT licence. OpenSAK is not affiliated with or endorsed by Groundspeak, Inc. DBA Geocaching. Geocaching&reg; is a registered trademark of Groundspeak, Inc.</p>
 
     <p style="margin-top:2rem;color:var(--ink-light);font-size:0.85rem;font-style:italic;">
-      This guide was generated from the OpenSAK source code (v1.24.0-beta.1). Last updated December 2026.
+      This guide was generated from the OpenSAK source code (v1.24.0-beta.2). Last updated December 2026.
     </p>
   </section>
 
