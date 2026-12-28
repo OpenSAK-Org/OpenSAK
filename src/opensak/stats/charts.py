@@ -18,6 +18,8 @@ import math
 from html import escape
 from typing import Any, Mapping, Optional, Sequence
 
+from opensak.stats import colors as color_scale
+
 DEFAULT_COLOR = "#2a78d6"
 # Categorical order for stacked series (light theme; the page stylesheet of
 # html.page sets the dark steps as --chart-color-2 …). Never cycled: at most
@@ -505,17 +507,29 @@ def heatmap(
     labels: bool = True,
     row_title: Optional[str] = None,
     col_title: Optional[str] = None,
+    colors: Optional[Sequence[str]] = None,
 ) -> str:
     """A grid of *matrix* ({rows, cols, cells} as from stats.pivot): one
     cell per row × column value, the darker the larger. *labels* writes
     the value into each cell that is not 0; *row_title* / *col_title* name
-    the two fields (e.g. "D" and "T")."""
+    the two fields (e.g. "D" and "T"). *colors* (2 or 3 "#rrggbb") fills
+    the cells from a colour scale instead: the smallest value gets the
+    first colour, the largest the last."""
     rows, cols, cells = _matrix_parts(matrix)
     if len(rows) * len(cols) > MAX_POINTS:
         raise ChartError(f"at most {MAX_POINTS} cells can be drawn")
     values = [[_points([{"v": v}], "v", "v")[0][1] for v in line_] for line_ in cells]
     width = _check_size("width", width)
+    scale = None
+    if colors is not None:
+        if color is not None:
+            raise ChartError("use either color or colors, not both")
+        try:
+            scale = color_scale.ColorScale(colors)
+        except color_scale.ColorScaleError as exc:
+            raise ChartError(str(exc)) from None
     color = _check_color(color)
+    low_value, high_value = color_scale.scale_values(values)
     top_value = max((v for line_ in values for v in line_), default=0) or 1
     left = max([len(_axis_label(r)) for r in rows] + [len(row_title or "")] + [1]) * _CHAR_W + 14
     plot_top = (_TITLE_H if title else 0) + 22
@@ -540,7 +554,12 @@ def heatmap(
             v = values[i][j]
             x = left + j * cell
             tip = escape(f"{_axis_label(r)} / {_axis_label(c)}: {_fmt(v)}")
-            if v > 0:
+            cell_fill = None
+            if v > 0 and scale is not None:
+                cell_fill = scale.at(color_scale.position(v, low_value, high_value))
+                rect = (f'<rect x="{x + 1:.1f}" y="{y + 1:.1f}" width="{cell - 2:.1f}" '
+                        f'height="{cell - 2:.1f}" rx="3" style="fill:{cell_fill}"/>')
+            elif v > 0:
                 alpha = 0.12 + 0.88 * v / top_value
                 rect = (f'<rect x="{x + 1:.1f}" y="{y + 1:.1f}" width="{cell - 2:.1f}" '
                         f'height="{cell - 2:.1f}" rx="3" style="fill:{fill}" '
@@ -551,7 +570,10 @@ def heatmap(
                         f'stroke-opacity="0.12"/>')
             label = ""
             if labels and v > 0 and cell >= 22:
-                ink = 'fill="white"' if v / top_value > 0.5 else 'fill="currentColor"'
+                if cell_fill is not None:
+                    ink = f'fill="{color_scale.ink(cell_fill)}"'
+                else:
+                    ink = 'fill="white"' if v / top_value > 0.5 else 'fill="currentColor"'
                 size = _FONT if cell >= 34 else 10
                 label = (f'<text x="{x + cell / 2:.1f}" y="{y + cell / 2 + size / 3:.1f}" '
                          f'text-anchor="middle" font-size="{size}" {ink}>{_fmt(v)}</text>')

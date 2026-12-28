@@ -39,11 +39,13 @@ import io
 import json
 import locale
 import logging
+import math
 import os
 import queue
 import sqlite3
 import threading
 import time
+import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -109,6 +111,7 @@ from opensak import __version__, geodesy
 from opensak.coord_formats import INPUT_KEYS, parse_any
 from opensak.db import companion as companion_db
 from opensak.db import custom_fields
+from opensak.db import maintenance
 from opensak.db.cache_delete import delete_caches
 from opensak.db.models import Cache
 from opensak.macro import custom_data
@@ -121,12 +124,18 @@ from opensak.export.gpx_content import (
     CHILDREN_CHOICES, GPX_VERSIONS, MAX_COUNTS_CHOICES, GpxContent,
 )
 from opensak.export.file_export_settings import (
+    IF_EXISTS_CHOICES,
     FileExportProfile,
     FileExportSettings,
     expand_file_name,
 )
 from opensak.export.poi_export import write_poi_export
-from opensak.export.poi_export_settings import PoiExportProfile, PoiExportSettings
+from opensak.export.poi_export_settings import (
+    EXTRA_FIELD_CHOICES,
+    PROXIMITY_UNITS,
+    PoiExportProfile,
+    PoiExportSettings,
+)
 from opensak.filters.line_polygon import LineShape, read_points_file
 from opensak.importer.gpx_import_settings import (
     FOLDER_IMPORT_SUFFIXES,
@@ -142,7 +151,7 @@ from opensak.macro import inspect_text
 from opensak.macro import json_codec
 from opensak.macro import settings as macro_settings
 from opensak.macro.errors import MacroError
-from opensak.db.database import get_session, optimize_database
+from opensak.db.database import get_session, optimize_database, release_connections
 from opensak.macro.cache_data import (
     CacheField,
     UnknownField,
@@ -200,6 +209,7 @@ from opensak.macro.permissions import (
     safe_delete,
     safe_write,
     safe_write_stream,
+    safe_zip,
     temp_dir,
     with_grant,
     write_denied_reason,
@@ -247,6 +257,10 @@ MAX_CHOOSE_FILE_TEXT = 200
 MAX_UI_TEXT = 100_000
 # opensak.set_clipboard() / get_clipboard(): longest text
 MAX_CLIPBOARD_TEXT = 10_000_000
+# opensak.new_macro() (#1424): longest code it hands to the editor, and how
+# often a run may call it (the editor shows one macro at a time).
+MAX_NEW_MACRO_SOURCE = 1_000_000
+MAX_NEW_MACROS_PER_RUN = 1
 # A form image (file or base64 data)
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 # Where opensak.form{ remember = true } keeps the last values.
@@ -263,6 +277,17 @@ SLEEP_BUDGET_S = 60.0
 # largest macro file it reads.
 MAX_MACRO_DEPTH = 10
 MAX_MACRO_BYTES = 1024 * 1024
+# opensak.export_poi(): the settings its overrides table may replace for one
+# call (#1395), with the allowed values of the ones that are a choice.
+POI_OVERRIDE_TEXT_KEYS = ("file_name", "category", "icon", "name", "description", "extra")
+POI_OVERRIDE_CHOICES: dict[str, tuple[str, ...]] = {
+    "if_exists": tuple(IF_EXISTS_CHOICES),
+    "extra_field": tuple(EXTRA_FIELD_CHOICES),
+    "proximity_unit": tuple(PROXIMITY_UNITS),
+}
+POI_OVERRIDE_KEYS = frozenset(
+    {*POI_OVERRIDE_TEXT_KEYS, *POI_OVERRIDE_CHOICES, "proximity"}
+)
 # opensak.set_companion_table{}: the keys of its table.
 _COMPANION_TABLE_KEYS = ("name", "linked", "code_column", "description")
 # opensak.export_gpx{}: the keys of its table, and what to do with an
@@ -306,6 +331,17 @@ FILE_SUFFIXES = WRITE_TEXT_SUFFIXES + (
 )
 MAX_COPY_BYTES = 1024 * 1024 * 1024
 COPY_IF_EXISTS = ("overwrite", "skip")
+# opensak.zip_files() (#1404): the keys of an entry, the most entries and
+# the most bytes (before compression) in one ZIP, the longest name in it,
+# and the size of the pieces a file is copied in.
+ZIP_ENTRY_KEYS = ("name", "path", "text")
+MAX_ZIP_ENTRIES = 10_000
+MAX_ZIP_BYTES = 4 * 1024 * 1024 * 1024
+MAX_ZIP_NAME = 1024
+ZIP_CHUNK_BYTES = 1024 * 1024
+# opensak.maintenance (#1412): what a call works on — the active database
+# with its companion (the default), or the macro's own database.
+MAINTENANCE_TARGETS = ("database", "macro")
 # opensak.open(): the file types it opens in their default app (documents
 # only — never a script, program or shortcut), and how often per run.
 OPEN_SUFFIXES = (".html", ".htm", ".svg", ".txt", ".csv", ".tsv", ".md", ".json",
@@ -354,11 +390,13 @@ class _Call:
 # opensak.html.*: the keys of their option tables (Lua name → Python keyword).
 HTML_OPTIONS = {
     "table": {"columns": "columns", "link": "link", "caption": "caption", "bars": "bars",
-              "color": "color"},
+              "color": "color", "decimals": "decimals", "thousands": "thousands",
+              "decimal": "decimal"},
     "page": {"title": "title", "subtitle": "subtitle", "css": "css", "lang": "lang",
              "footer": "footer", "body": "body"},
     "matrix": {"shade": "shade", "percent": "percent", "totals": "totals",
-               "row_title": "row_title", "col_title": "col_title", "color": "color"},
+               "row_title": "row_title", "col_title": "col_title", "color": "color",
+               "colors": "colors"},
 }
 # opensak.stats.*: the keys of their option tables (Lua name → Python keyword).
 STATS_OPTIONS = {
@@ -373,7 +411,8 @@ CHART_KEYS = {
     "bar": frozenset({"x", "y", "title", "width", "height", "color", "horizontal", "labels",
                       "names"}),
     "line": frozenset({"x", "y", "title", "width", "height", "color", "area", "labels"}),
-    "heatmap": frozenset({"title", "width", "color", "labels", "row_title", "col_title"}),
+    "heatmap": frozenset({"title", "width", "color", "labels", "row_title", "col_title",
+                          "colors"}),
     "rose": frozenset({"x", "y", "title", "width", "color", "labels"}),
 }
 # opensak.chart.map() / chart.points(): the keys of the option table.
@@ -1102,6 +1141,15 @@ class MacroHost(Protocol):
     def get_clipboard(self) -> str:
         """The text on the system clipboard, "" if it holds no text."""
 
+    def new_macro(self, name: str, source: str, origin: Optional[Path]) -> None:
+        """opensak.new_macro() (#1424): show *source* in OpenSAK's macro
+        editor as a new, unsaved macro, *name* (a plain file name without
+        ".lua") its suggested file name, telling the user it came from the
+        macro file *origin* (None: an unsaved macro). Called once the run
+        that asked for it has ended (after end_macro()), never while a
+        macro runs. Writes no file: the user reads the code and decides
+        whether to save it, and it is then unapproved like any new macro."""
+
     def show_form(
         self, form: macro_forms.Form, events: macro_forms.FormEvents
     ) -> Optional[tuple[dict[str, Any], str]]:
@@ -1795,6 +1843,25 @@ def _variable_lines(frame: Any, describe: Any, depth: int, globals_: bool) -> li
     return [header] + body
 
 
+def _new_macro_name(func: str, name: Any) -> str:
+    """The suggested file name of opensak.new_macro() without ".lua": a
+    plain file name, no path, valid on every platform."""
+    if not isinstance(name, str):
+        raise MacroError(f"{func}: name must be a string, got {_lua_kind(name) or repr(name)}")
+    stem = name.strip()
+    if stem.lower().endswith(".lua"):
+        stem = stem[:-4]
+    if not stem:
+        raise MacroError(f"{func}: name must not be empty")
+    if "/" in stem or "\\" in stem or stem in (".", ".."):
+        raise MacroError(f"{func}: name must be a file name, not a path: {name!r}")
+    if (helpers.INVALID_NAME_RE.search(stem) or stem != stem.strip(" .")
+            or len(stem) > helpers.MAX_NAME_LENGTH
+            or stem.split(".", 1)[0].upper() in helpers.RESERVED_NAMES):
+        raise MacroError(f"{func}: {name!r} cannot be a file name")
+    return stem
+
+
 def _ui_text(func: str, name: str, value: Any, optional: bool = False) -> str:
     """A text argument of a UI function; numbers are accepted, nil only
     when *optional* (→ "")."""
@@ -1912,6 +1979,9 @@ class MacroRuntime:
         # Macro files the user let read the clipboard in this run (None: an
         # unsaved macro).
         self._clipboard_readers: set[Optional[Path]] = set()
+        # opensak.new_macro() calls of this run: (name, source, the calling
+        # macro's file), handed to the editor once the run has ended.
+        self._new_macros: list[tuple[str, str, Optional[Path]]] = []
         self._cancelled = threading.Event()
         # When _keep_windows_alive() last ran (time.monotonic()); -inf so
         # the first call always repaints, however near 0 monotonic() starts.
@@ -1934,6 +2004,9 @@ class MacroRuntime:
         self._removed: Optional[RemovedFunction] = None
         self._slept = 0.0
         self._polygons: dict[Path, LineShape] = {}
+        # opensak.html.tabs: the calls in this run, which number the ids of
+        # each tab group (#1448)
+        self._tab_groups = 0
         self._boundaries: Optional[tuple[Any, Any]] = None  # (store, resolver)
         # opensak.chart.map / points / geo.*: the boundary data, False once
         # it was found missing in this run.
@@ -2426,6 +2499,69 @@ class MacroRuntime:
         self._host.caches_changed([code], False)
         return True
 
+    # Log cleanup (#1310): the rules of db/log_purge.py, as in Database
+    # Manager → Maintenance → Purge logs….
+
+    _PURGE_OPTIONS = {
+        "keep_newest": "keep_newest", "older_than": "older_than",
+        "keep_coords": "keep_coords", "keep_owner": "keep_owner",
+        "before_find": "before_find", "codes": "codes", "preview": "preview",
+    }
+
+    def _purge_logs(self, lua, options=None):
+        from datetime import date
+
+        from opensak.db import log_purge
+        from opensak.gui.settings import get_settings
+
+        func = "opensak.purge_logs"
+        opts = self._options(func, self._PURGE_OPTIONS, options)
+        older_than = opts.get("older_than")
+        if older_than is not None:
+            try:
+                older_than = date.fromisoformat(str(older_than))
+            except ValueError:
+                raise MacroError(f'{func}: older_than must be a date like "2020-01-31", '
+                                 f"got {older_than!r}") from None
+        before = opts.get("before_find")
+        if before is not None and before != "all" and not (
+                isinstance(before, int) and not isinstance(before, bool) and before > 0):
+            raise MacroError(f'{func}: before_find must be "all" or a number above 0, '
+                             f"got {before!r}")
+        keep_newest = opts.get("keep_newest")
+        if keep_newest is not None and (isinstance(keep_newest, bool)
+                                        or not isinstance(keep_newest, int)):
+            raise MacroError(f"{func}: keep_newest must be a whole number, got {keep_newest!r}")
+        rules = log_purge.PurgeRules(
+            keep_newest=keep_newest, older_than=older_than,
+            keep_coords=bool(opts.get("keep_coords")), keep_owner=bool(opts.get("keep_owner")),
+            before_find_all=before == "all",
+            before_find_found=before if isinstance(before, int) else 0,
+        )
+        codes = None
+        if "codes" in opts:
+            codes = [_gc_code(c, func) for c in _as_list(opts["codes"])]
+        preview = bool(opts.get("preview"))
+        if not preview:
+            self._require_write(func)
+        settings = get_settings()
+        account = (settings.gc_finder_id, settings.gc_username)
+        run = log_purge.plan if preview else log_purge.purge
+        try:
+            with self._active_session() as session:
+                conn = session.connection().connection.dbapi_connection
+                result = run(conn, rules, account, codes)
+        except log_purge.PurgeError as exc:
+            raise MacroError(f"{func}: {exc}") from None
+        if not preview and result.affected_codes:
+            if not self._in_transaction():
+                optimize_database()   # #1048
+            self._host.caches_changed(result.affected_codes, False)
+        return lua.table_from({
+            "deleted": result.delete_count, "logs": result.logs, "caches": result.caches,
+            "affected": result.affected_caches, "bytes": result.bytes,
+        })
+
     def _caches_deleted(self, codes: list[str]) -> None:
         """Tell the host, count the deleted caches *codes* for the report at
         the end of the run, and delete their rows in the companion database
@@ -2760,6 +2896,247 @@ class MacroRuntime:
         except SqlError as exc:
             raise MacroError(f"opensak.companion_tables: {exc}") from None
         return lua.table_from([lua.table_from(t) for t in tables])
+
+    # opensak.maintenance (#1412): what the Maintenance dialog of the
+    # Database Manager does (#1048) — Info, Check, Optimize, Checkpoint and
+    # Compact — for the active database together with its companion, or for
+    # the macro's own database (opensak.macro_db()). GSAK housekeeping macros
+    # purge old caches and logs and then run sqlite("sql", "vacuum").
+    #
+    # Each step opens its own connection and runs on a worker thread, as in
+    # the dialog: one VACUUM statement copies a whole table, so a progress
+    # handler alone would freeze the windows for minutes on a large file.
+    # The GUI thread, which runs the macro (#1398), keeps them painted
+    # meanwhile. Cancel interrupts the step where SQLite allows it; a running
+    # VACUUM either finishes or leaves the file as it was.
+
+    def _maintenance_args(self, func: str, target: Any, options: Any,
+                          names: tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
+        """(target, options) of an opensak.maintenance call; the options
+        table may come first: compact{ force = true }."""
+        if options is None and _is_lua_table(target):
+            target, options = None, target
+        if target is None:
+            target = MAINTENANCE_TARGETS[0]
+        if target not in MAINTENANCE_TARGETS:
+            choices = " or ".join(f'"{t}"' for t in MAINTENANCE_TARGETS)
+            raise MacroError(f"{func}: target must be {choices}, got {target!r}")
+        opts = self._options(func, {n: n for n in names}, options)
+        for key, value in opts.items():
+            if not isinstance(value, bool):
+                raise MacroError(f"{func}: {key} must be true or false, got {value!r}")
+        return target, opts
+
+    def _maintenance_files(self, func: str, target: str) -> list[tuple[str, Path]]:
+        """The files *target* stands for, as (key in the result, path): the
+        active database and its companion (if it has one), or the macro's
+        own database."""
+        if target == "macro":
+            if self._macro_db_path is None:
+                raise MacroError(f"{func}: the macro has no database open — "
+                                 "call opensak.macro_db() first")
+            return [("macro", self._macro_db_path)]
+        path = self._active_db_path()
+        files = [("database", path)]
+        if flags.companion_db and companion_db.exists(path):
+            files.append(("companion", companion_db.companion_path(path)))
+        return files
+
+    def _in_background(self, func: str, work: Callable[[maintenance.Tick], Any]) -> Any:
+        """Run *work* on a worker thread and wait for it, keeping the
+        windows painted (_keep_windows_alive). *work* gets the tick for its
+        connections: True once the run is cancelled. After a cancel this
+        still waits for *work* to end, so that no statement outlives the
+        run, then ends it."""
+        outcome: list[Any] = []
+        finished = threading.Event()
+
+        def work_thread() -> None:
+            try:
+                outcome.append(work(self._cancelled.is_set))
+            except BaseException as exc:            # handed to the GUI thread
+                outcome.append(exc)
+            finally:
+                finished.set()
+
+        threading.Thread(target=work_thread, name=func, daemon=True).start()
+        while not finished.wait(_WAIT_STEP_S):
+            self._keep_windows_alive()
+        self._check_cancelled()
+        [result] = outcome
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def _maintenance_info(self, lua, target=None):
+        func = "opensak.maintenance.info"
+        target, _opts = self._maintenance_args(func, target, None)
+        files = self._maintenance_files(func, target)
+
+        def work(tick: maintenance.Tick) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, path in files:
+                info = maintenance.file_info(path, tick=tick)
+                stats = info.stats
+                entry: dict[str, Any] = {
+                    "path": str(path),
+                    "size": info.file_bytes,
+                    "wal_size": info.wal_bytes,
+                    "free": stats.free_bytes,
+                    "free_percent": round(info.free_fraction * 100, 1),
+                    "page_size": stats.page_size,
+                    "schema_version": info.schema_version,
+                    "compactable": maintenance.is_worthwhile(
+                        stats, maintenance.MANUAL_MIN_RECLAIM_BYTES,
+                        maintenance.MANUAL_MIN_RECLAIM_FRACTION),
+                }
+                if key == "database":
+                    entry["rows"] = dict(info.rows)
+                    entry["sqlite_version"] = info.sqlite_version
+                result[key] = entry
+            return result
+
+        try:
+            result = self._in_background(func, work)
+        except sqlite3.Error as exc:
+            raise MacroError(f"{func}: cannot read the database: {exc}") from None
+        return lua.table_from(result, recursive=True)
+
+    def _maintenance_check(self, lua, target=None, options=None):
+        func = "opensak.maintenance.check"
+        target, opts = self._maintenance_args(func, target, options, ("thorough",))
+        thorough = opts.get("thorough", False)
+        files = self._maintenance_files(func, target)
+        active = self._active_db_path()
+
+        def work(tick: maintenance.Tick) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, path in files:
+                entry: dict[str, Any]
+                if key == "companion":
+                    found = companion_db.check(active, thorough, tick)
+                    if found is None:
+                        continue
+                    entry = {
+                        "ok": found.ok,
+                        "problems": list(found.problems),
+                        "foreign_key_problems": found.foreign_key_problems,
+                        "uuid_mismatch": found.uuid_mismatch,
+                        "orphans": dict(found.orphans),
+                        "missing": list(found.missing),
+                        "unregistered": list(found.unregistered),
+                    }
+                else:
+                    report = maintenance.check_file(path, thorough, tick)
+                    entry = {
+                        "ok": report.ok,
+                        "problems": list(report.problems),
+                        "foreign_key_problems": report.foreign_key_problems,
+                    }
+                result[key] = entry
+            result["ok"] = all(e["ok"] for e in result.values())
+            return result
+
+        try:
+            result = self._in_background(func, work)
+        except sqlite3.Error as exc:
+            raise MacroError(f"{func}: cannot read the database: {exc}") from None
+        return lua.table_from(result, recursive=True)
+
+    def _maintenance_optimize(self, target=None) -> bool:
+        func = "opensak.maintenance.optimize"
+        target, _opts = self._maintenance_args(func, target, None)
+        files = self._maintenance_files(func, target)
+        self._no_transaction(func)
+        return bool(self._in_background(func, lambda tick: all(
+            [maintenance.optimize_file(path, tick=tick) for _key, path in files])))
+
+    def _maintenance_checkpoint(self, target=None) -> bool:
+        func = "opensak.maintenance.checkpoint"
+        target, _opts = self._maintenance_args(func, target, None)
+        files = self._maintenance_files(func, target)
+        self._no_transaction(func)
+        if target == "database":
+            release_connections(files[0][1])    # the GUI's idle connections
+        return bool(self._in_background(func, lambda tick: all(
+            [maintenance.checkpoint_file(path, tick=tick) for _key, path in files])))
+
+    def _maintenance_compact(self, lua, target=None, options=None):
+        func = "opensak.maintenance.compact"
+        target, opts = self._maintenance_args(func, target, options, ("force", "backup"))
+        files = self._maintenance_files(func, target)
+        self._no_transaction(func)
+        active = None
+        if target == "database":
+            self._require_write(func)
+            active = get_db_manager().active
+        backup = opts.get("backup", False)
+        if backup and target != "database":
+            raise MacroError(f"{func}: backup is only for the active database; "
+                             "its backups include the macro's own database")
+        databases = [active] if backup and active is not None else []
+        if backup and not databases:
+            raise MacroError(f"{func}: the active database is not in the database list, "
+                             "so it cannot be backed up")
+        force = opts.get("force", False)
+        if target == "database":
+            # As the Maintenance dialog: VACUUM wants the files to itself.
+            release_connections(files[0][1])
+
+        def work(tick: maintenance.Tick) -> tuple[Optional[Path], list[maintenance.VacuumResult]]:
+            backup_path = None
+            if databases:
+                from opensak.backup.backupset import KIND_MANUAL, write_backup_set
+
+                backup_path = write_backup_set(databases, KIND_MANUAL).backup_set.path
+            results = []
+            for _key, path in files:
+                results.append(maintenance.vacuum_file(
+                    path, tick=tick, force=force,
+                    min_bytes=maintenance.MANUAL_MIN_RECLAIM_BYTES,
+                    min_fraction=maintenance.MANUAL_MIN_RECLAIM_FRACTION,
+                ))
+            # As the dialog: statistics again afterwards (#1048).
+            if any(r.ran for r in results):
+                for (_key, path), r in zip(files, results):
+                    if r.ran:
+                        maintenance.optimize_file(path, tick=tick)
+            return backup_path, results
+
+        from opensak.backup.backupset import BackupError
+
+        try:
+            backup_path, results = self._in_background(func, work)
+        except BackupError as exc:
+            raise MacroError(f"{func}: the backup failed, nothing was compacted: {exc}") from None
+        result: dict[str, Any] = {}
+        if backup_path is not None:
+            result["backup"] = str(backup_path)
+            self._output(f"{func}: backup written to {backup_path}")
+            try:
+                from opensak.backup.exit_state import record_backup_state
+
+                record_backup_state(databases)
+            except Exception:
+                logger.warning("%s: could not record the backup state", func, exc_info=True)
+        freed = 0
+        for (key, path), r in zip(files, results):
+            entry: dict[str, Any] = {
+                "status": r.status,
+                "size_before": r.size_before,
+                "size_after": r.size_after,
+                "freed": max(0, r.size_before - r.size_after),
+                "seconds": round(r.seconds, 1),
+            }
+            if r.error:
+                entry["error"] = r.error
+            result[key] = entry
+            freed += entry["freed"]
+            if r.ran:
+                self._output(f"{func}: {path.name} {r.size_before / 2**20:.1f} MB → "
+                             f"{r.size_after / 2**20:.1f} MB in {r.seconds:.1f} s")
+        result["freed"] = freed
+        return lua.table_from(result, recursive=True)
 
     def _sql_write(self, query=None, params=None) -> int:
         query, params = _sql_args("opensak.sql_write", query, params)
@@ -4260,6 +4637,16 @@ class MacroRuntime:
             raise MacroError(f'{func}: bars must be a list of field names, e.g. {{ "count" }}')
         return self._report_call(func, report_html.table, data, **opts)
 
+    def _format_number(self, value=None, decimals=None, thousands=None, decimal=None) -> str:
+        func = "opensak.text.format_number"
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            kind = _lua_kind(value) or {type(None): "nil", bool: "boolean", str: "string"}.get(
+                type(value), type(value).__name__)
+            raise MacroError(f"{func} expects a number, got {kind}")
+        return self._report_call(func, report_html.format_number, value, decimals,
+                                 "" if thousands is None else thousands,
+                                 "." if decimal is None else decimal)
+
     @staticmethod
     def _html_escape(value=None) -> str:
         if _is_lua_table(value) or _is_lua_function(value):
@@ -4276,6 +4663,22 @@ class MacroRuntime:
         if len(parts) == 1 and _is_lua_table(parts[0]):
             parts = tuple(_from_lua(parts[0]) or [])
         return self._report_call(func, report_html.columns, list(parts))
+
+    def _html_tabs(self, items=None) -> str:
+        func = "opensak.html.tabs"
+        if not _is_lua_table(items):
+            raise MacroError(f'{func}: tabs expects a list of {{ label = "...", body = "..." }}')
+        # The array part are the tabs, `open` the one shown at the start:
+        # html.tabs{ open = 2, {label =, body =}, ... }.
+        named = {k: v for k, v in items.items() if not isinstance(k, int) or isinstance(k, bool)}
+        unknown = set(named) - {"open"}
+        if unknown:
+            raise MacroError(f"{func}: unknown key(s) {sorted(map(str, unknown))}; valid: open")
+        tabs = [_from_lua(items[i]) for i in range(1, len(items) + 1)]
+        opts = {"open": named["open"]} if "open" in named else {}
+        # Numbered per run, not at random, so the same macro writes the same page.
+        self._tab_groups += 1
+        return self._report_call(func, report_html.tabs, tabs, group=self._tab_groups, **opts)
 
     def _html_page(self, spec=None) -> str:
         func = "opensak.html.page"
@@ -4486,6 +4889,170 @@ class MacroRuntime:
         except OSError as exc:
             raise MacroError(f"{func}: cannot create {folder}: {exc}") from None
         return str(target)
+
+    # opensak.zip_files (#1404, GSAK's ZipFile without unzipping): a ZIP of
+    # files the macro may read and of texts it passes, written like every
+    # other file through safe_write_stream() (safe_zip()). No database file goes in but
+    # the macro's own (opensak.macro_db()), so a ZIP can never be a way to
+    # read another database or OpenSAK's own files.
+
+    @staticmethod
+    def _zip_entry_name(func: str, where: str, name: Any) -> str:
+        """The archive name *name* of an entry: relative, with "/" between
+        the folders ("\\" is taken as "/"), without a drive, ".." or an
+        empty part, so that unpacking it can never write outside the
+        folder it is unpacked into."""
+        if not isinstance(name, str) or not name:
+            raise MacroError(f'{func}: {where} needs a name, e.g. name = "GSAKValid.txt"')
+        text = name.replace("\\", "/")
+        if len(text) > MAX_ZIP_NAME:
+            raise MacroError(f"{func}: {where}: the name is longer than {MAX_ZIP_NAME} characters")
+        if any(ord(c) < 32 or ord(c) == 127 for c in text):
+            raise MacroError(f"{func}: {where}: the name {name!r} has a control character")
+        if text.startswith("/") or ":" in text:
+            raise MacroError(f"{func}: {where}: the name {name!r} must be relative, "
+                             'e.g. "Found/sqlite.db3" — no drive, no leading "/"')
+        if any(part in ("", ".", "..") for part in text.split("/")):
+            raise MacroError(f"{func}: {where}: the name {name!r} may not have "
+                             '".." or "." or an empty part (e.g. "a//b" or a final "/")')
+        return text
+
+    def _zip_source(self, func: str, where: str, path: Any) -> Path:
+        """The file *path* of an entry, resolved and checked like a file
+        opensak.read_text() reads. A database file only if it is the
+        macro's own database, and then not inside a transaction, whose
+        changes are not in the file yet."""
+        if not isinstance(path, str) or not path.strip():
+            raise MacroError(f"{func}: {where}: path must be a file path")
+        file = self._file_arg(func, path, "file")
+        own_db = self._macro_db_path
+        try:
+            is_own_db = own_db is not None and resolve_macro_path(file, "read") == own_db
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
+        try:
+            source = self._check_access(file, write=False, allow_database=is_own_db)
+        except MacroError as exc:
+            if not str(exc).endswith("it is a database file"):
+                raise
+            raise MacroError(f"{func}: {exc} — only the macro's own database "
+                             "(opensak.macro_db()) can go into a ZIP") from None
+        if is_own_db and self._in_transaction():
+            raise MacroError(f"{func}: the macro's database cannot be zipped inside "
+                             "opensak.transaction() — its changes are not saved yet")
+        if source.is_dir():
+            raise MacroError(f"{func}: {where}: {source} is a folder — add its files one by one")
+        if not source.is_file():
+            raise MacroError(f"{func}: {where}: file not found: {source}")
+        return source
+
+    def _zip_to_append(self, func: str, target: Path, names: dict[str, str],
+                       count: int, total: int) -> Path:
+        """The existing ZIP *target* that `append = true` adds to: readable
+        for the macro, a ZIP, with none of the new *names* (casefolded →
+        name) in it, and within the limits together with the *count* new
+        entries of *total* bytes."""
+        source = self._check_access(target, write=False)
+        try:
+            with zipfile.ZipFile(source) as zf:
+                infos = zf.infolist()
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise MacroError(f"{func}: cannot add to {source} — it is not a ZIP file "
+                             f"({exc})") from None
+        for info in infos:
+            folded = info.filename.casefold()
+            if folded in names:
+                raise MacroError(f"{func}: {source} already has {info.filename!r} "
+                                 f"(the entry {names[folded]!r})")
+        if count + len(infos) > MAX_ZIP_ENTRIES:
+            raise MacroError(f"{func}: at most {MAX_ZIP_ENTRIES} entries")
+        if total + sum(i.file_size for i in infos) > MAX_ZIP_BYTES:
+            raise MacroError(f"{func}: the files are larger than "
+                             f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB together")
+        return source
+
+    def _zip_files(self, target=None, entries=None, options=None) -> str:
+        func = "opensak.zip_files"
+        dest = self._file_arg(func, target, "target ZIP file")
+        opts = self._options(func, {"overwrite": "overwrite", "append": "append"}, options)
+        for key in ("overwrite", "append"):
+            if not isinstance(opts.get(key, False), bool):
+                raise MacroError(f"{func}: {key} must be true or false, got {opts[key]!r}")
+        overwrite, append = opts.get("overwrite", False), opts.get("append", False)
+        if overwrite and append:
+            raise MacroError(f"{func}: overwrite and append exclude each other")
+        items = _from_lua(entries) if _is_lua_table(entries) else None
+        if not isinstance(items, list) or not items:
+            raise MacroError(f'{func}: entries must be a list of tables, e.g. '
+                             f'{{ {{ path = file, name = "a.gpx" }}, '
+                             f'{{ text = "...", name = "readme.txt" }} }}')
+        if len(items) > MAX_ZIP_ENTRIES:
+            raise MacroError(f"{func}: at most {MAX_ZIP_ENTRIES} entries")
+        # (archive name, source file or None, text or None); all checked
+        # before the user is asked about the target's folder.
+        planned: list[tuple[str, Optional[Path], Optional[bytes]]] = []
+        names: dict[str, str] = {}
+        total = 0
+        for index, entry in enumerate(items, start=1):
+            where = f"entry {index}"
+            if not isinstance(entry, dict) or set(entry) - set(ZIP_ENTRY_KEYS):
+                raise MacroError(f"{func}: {where} must be a table with name and path or text, "
+                                 f'e.g. {{ path = file, name = "a.gpx" }}')
+            if ("path" in entry) == ("text" in entry):
+                raise MacroError(f"{func}: {where} needs either path or text, not "
+                                 f"{'both' if 'path' in entry else 'neither'}")
+            name = self._zip_entry_name(func, where, entry.get("name"))
+            # Case-insensitively: unpacked on Windows or macOS, a second
+            # "a.txt" next to "A.txt" would replace the first.
+            folded = name.casefold()
+            if folded in names:
+                raise MacroError(f"{func}: {where}: the name {name!r} is used twice "
+                                 f"(also {names[folded]!r})")
+            names[folded] = name
+            if "text" in entry:
+                text = entry["text"]
+                if not isinstance(text, (str, bytes)):
+                    raise MacroError(f"{func}: {where}: text must be a string, "
+                                     f"got {_lua_kind(text) or repr(text)}")
+                data = text.encode("utf-8") if isinstance(text, str) else text
+                if len(data) > MAX_WRITE_BYTES:
+                    raise MacroError(f"{func}: {where}: the text is larger than "
+                                     f"{MAX_WRITE_BYTES // (1024 * 1024)} MB")
+                total += len(data)
+                planned.append((name, None, data))
+            else:
+                source = self._zip_source(func, where, entry["path"])
+                total += source.stat().st_size
+                planned.append((name, source, None))
+            if total > MAX_ZIP_BYTES:
+                raise MacroError(f"{func}: the files are larger than "
+                                 f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB together")
+        permissions = self._writable(func, dest, (".zip",))
+        resolved = check_access(dest, write=True, permissions=permissions)
+        keep = None
+        if resolved.exists() and append:
+            keep = self._zip_to_append(func, resolved, names, len(planned), total)
+        elif resolved.exists() and not overwrite:
+            raise MacroError(f"{func}: {resolved} exists — pass {{ overwrite = true }} "
+                             "to replace it, or { append = true } to add to it")
+
+        def piece_written() -> None:
+            # A large file goes in piece by piece: the windows keep painting
+            # (#1398), and a cancelled run stops (removing the temporary file).
+            self._check_cancelled()
+            self._keep_windows_alive(KEEP_ALIVE_INTERVAL_S)
+
+        try:
+            final = safe_zip(dest, planned, permissions, ZIP_CHUNK_BYTES, piece_written,
+                             keep=keep)
+        except FolderAccessDenied as exc:
+            raise MacroError(f"{func}: {exc}") from None
+        except zipfile.BadZipFile as exc:
+            raise MacroError(f"{func}: cannot add to {resolved}: {exc}") from None
+        except OSError as exc:
+            raise MacroError(f"{func}: cannot write {resolved}: {exc}") from None
+        self._written.add(final)
+        return str(final)
 
     def _file_info(self, lua, path=None):
         func = "opensak.file_info"
@@ -5369,6 +5936,39 @@ class MacroRuntime:
             raise MacroError(f"{func}: text is longer than {MAX_CLIPBOARD_TEXT:,} characters")
         self._ui("set_clipboard", func)(text)
 
+    def _new_macro(self, name=None, source=None) -> None:
+        """opensak.new_macro(): keep *source* for the editor, which shows it
+        once the run has ended (_hand_over_new_macros). Nothing is written,
+        so the code cannot run in this run (opensak.run_macro), and the
+        user decides whether it becomes a macro file."""
+        func = "opensak.new_macro"
+        self._ui("new_macro", func)
+        name = _new_macro_name(func, name)
+        if isinstance(source, bytes):       # e.g. opensak.get_url{ binary = true }
+            source = source.decode("utf-8", "replace")
+        if not isinstance(source, str):
+            raise MacroError(f"{func}: source must be a string, "
+                             f"got {_lua_kind(source) or repr(source)}")
+        if len(source) > MAX_NEW_MACRO_SOURCE:
+            raise MacroError(f"{func}: source is longer than "
+                             f"{MAX_NEW_MACRO_SOURCE:,} characters")
+        if len(self._new_macros) >= MAX_NEW_MACROS_PER_RUN:
+            raise MacroError(f"{func}: a run may hand at most {MAX_NEW_MACROS_PER_RUN} "
+                             "macro to the editor")
+        self._new_macros.append((name, source, self._macro_path))
+
+    def _hand_over_new_macros(self) -> None:
+        """Give the editor the code of this run's opensak.new_macro() calls,
+        now that the run has ended — not when the user cancelled it."""
+        new, self._new_macros = self._new_macros, []
+        if self._cancelled.is_set():
+            return
+        show = getattr(self._host, "new_macro", None)
+        if show is None:
+            return
+        for name, source, origin in new:
+            show(name, source, origin)
+
     def _get_clipboard(self, lua) -> str:
         func = "opensak.get_clipboard"
         read = self._ui("get_clipboard", func)
@@ -5594,12 +6194,52 @@ class MacroRuntime:
                 return profile.settings
         raise MacroError(f"no saved POI export setting named {name!r}")
 
-    def _export_poi(self, lua, name=None, folder=None):
+    @staticmethod
+    def _poi_overrides(settings: PoiExportSettings, overrides: Any) -> PoiExportSettings:
+        """*settings* with the values of the Lua table *overrides* of
+        opensak.export_poi() (#1395), for this one call; the saved setting
+        is not changed. Every value is checked here, since
+        PoiExportSettings.from_dict() would quietly use the default for a
+        bad one."""
+        func = "opensak.export_poi"
+        if not _is_lua_table(overrides):
+            raise MacroError(
+                f"{func}: overrides must be a table, e.g. {{ category = \"Mystery\" }}, "
+                f"got {helpers.lua_tostring(overrides)}"
+            )
+        opts = dict(overrides.items())
+        unknown = set(opts) - POI_OVERRIDE_KEYS
+        if unknown:
+            raise MacroError(
+                f"{func}: unknown override(s) {sorted(unknown, key=str)}; "
+                f"valid: {', '.join(sorted(POI_OVERRIDE_KEYS))}"
+            )
+        for key, value in opts.items():
+            if key == "proximity":
+                if (isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not math.isfinite(value) or value < 0):
+                    raise MacroError(
+                        f"{func}: proximity must be a number >= 0, got {value!r}"
+                    )
+            elif not isinstance(value, str):
+                raise MacroError(f"{func}: {key} must be a string, got {value!r}")
+            elif key in POI_OVERRIDE_CHOICES and value not in POI_OVERRIDE_CHOICES[key]:
+                raise MacroError(
+                    f"{func}: {key} must be one of "
+                    f"{', '.join(POI_OVERRIDE_CHOICES[key])}, got {value!r}"
+                )
+        return PoiExportSettings.from_dict({**settings.to_dict(), **opts})
+
+    def _export_poi(self, lua, name=None, folder=None, overrides=None):
         if not isinstance(name, str) or not name.strip():
             raise MacroError("opensak.export_poi expects the name of a saved POI export setting")
         if folder is not None and (not isinstance(folder, str) or not folder.strip()):
-            raise MacroError("opensak.export_poi: folder must be a non-empty string")
+            hint = (" (pass nil as folder to give only overrides)"
+                    if _is_lua_table(folder) else "")
+            raise MacroError(f"opensak.export_poi: folder must be a non-empty string{hint}")
         settings = self._load_poi_settings(name)
+        if overrides is not None:
+            settings = self._poi_overrides(settings, overrides)
         if folder is None and not settings.folder.strip():
             raise MacroError(
                 f"POI export setting {name!r} has no folder — choose one in the "
@@ -5712,10 +6352,12 @@ class MacroRuntime:
         self._written = set()
         self._opened = 0
         self._clipboard_readers = set()
+        self._new_macros = []
         self._cancelled.clear()
         self._exit_code = None
         self._slept = 0.0
         self._polygons = {}
+        self._tab_groups = 0
         self._macro_depth = 0
         self._shift = shift
         self._warned = set()
@@ -5816,6 +6458,7 @@ class MacroRuntime:
             self._load_macro = None
             self._close_progress_windows()
             self._host.end_macro()
+            self._hand_over_new_macros()
 
     def _tick(self) -> Optional[str]:
         """Called by the instruction-count hook while Lua code runs (#1398).
@@ -6154,7 +6797,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 5
+API_VERSION = 6
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
@@ -6391,6 +7034,29 @@ def _rot13(text=None) -> str:
     return rot13(text)
 
 
+def _user_table(lua) -> Any:
+    """opensak.user() (#1422): the account from Settings → General, read on
+    each call, so a change in Settings applies without a restart. A new
+    table each time: changing it in Lua changes no setting."""
+    from opensak.gui.settings import get_settings
+
+    settings = get_settings()
+    return lua.table_from({
+        "name": (settings.gc_username or "").strip(),
+        "finder_id": (settings.gc_finder_id or "").strip(),
+    })
+
+
+@functools.cache
+def _api_reference() -> str:
+    """opensak.api_reference(): the compact reference, rendered once per
+    process from this registry (#1426). Imported here, not at the top:
+    api_docs imports this module."""
+    from opensak.macro.api_docs import render_api_compact
+
+    return render_api_compact()
+
+
 API: tuple[ApiFunction, ...] = (
     ApiFunction(
         name="api_version",
@@ -6401,6 +7067,21 @@ API: tuple[ApiFunction, ...] = (
         since=1,
         bind=lambda rt, lua: lambda: API_VERSION,
         returns=("integer", "The API version."),
+    ),
+    ApiFunction(
+        name="api_reference",
+        description="A compact reference of this build's macro API as "
+                    "Markdown: the signature of every function with its "
+                    "parameters and return value, the filter keys, form "
+                    "keys, cache fields, SQL tables and value lists, without "
+                    "examples. The same text as docs/macros/api-compact.md, "
+                    "but always for the API version the user has, e.g. to "
+                    "give an AI chat with a request for a new macro.",
+        example='local ref = opensak.api_reference()\n'
+                'print(#ref .. " characters for API version " .. opensak.api_version())',
+        since=6,
+        bind=lambda rt, lua: _api_reference,
+        returns=("string", "The reference as Markdown."),
     ),
     ApiFunction(
         name="filter",
@@ -6887,6 +7568,137 @@ API: tuple[ApiFunction, ...] = (
         returns=("opensak.CompanionTable[]", "One table per table or view."),
         companion=True,
     ),
+
+    # -- opensak.maintenance (#1412) --------------------------------------------
+    ApiFunction(
+        name="maintenance.info",
+        description="Size and free space of the active database and its "
+                    "companion database (`target` \"database\", the default), "
+                    "or of the macro's own database (\"macro\", after "
+                    "opensak.macro_db()), as in Manage Databases → Maintenance. "
+                    "Per file (`database`, `companion`, `macro`): `path`, `size` "
+                    "and `wal_size` in bytes, `free` (bytes inside the file "
+                    "that opensak.maintenance.compact() would give back), "
+                    "`free_percent`, `page_size`, `schema_version` (`PRAGMA "
+                    "user_version`) and `compactable` (true if compact() would "
+                    "run without `force`); for the database also `rows` "
+                    "(caches, logs, waypoints) and `sqlite_version`. The "
+                    "companion is only listed while there is one.",
+        example='local i = opensak.maintenance.info()\n'
+                'print(string.format("%.0f MB, %.0f%% free", i.database.size / 2^20, '
+                'i.database.free_percent))',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._maintenance_info(lua, *a),
+        params=(Param("target", '"database"|"macro"',
+                      'The active database with its companion ("database", '
+                      'default) or the macro\'s own database ("macro").', optional=True),),
+        returns=("opensak.MaintenanceInfo", "One table per file."),
+    ),
+    ApiFunction(
+        name="maintenance.check",
+        description="Check the active database and its companion database "
+                    "(or the macro's own database, `target` \"macro\") for "
+                    "damage, as Maintenance → Check: SQLite's `quick_check`, "
+                    "or the slower `integrity_check` with `{ thorough = true }`, "
+                    "and `foreign_key_check`. Changes nothing. Per file "
+                    "(`database`, `companion`, `macro`): `ok`, `problems` (the "
+                    "messages of the check) and `foreign_key_problems` (rows "
+                    "pointing to missing rows); for the companion also "
+                    "`uuid_mismatch` (it belongs to another database), "
+                    "`orphans` (table → rows of caches no longer in the "
+                    "database), `missing` (registered tables that are gone) "
+                    "and `unregistered` (tables without an owner). `ok` at the "
+                    "top is true if every file is ok. A damaged file is "
+                    "repaired in Manage Databases → Maintenance → Repair.",
+        example='local c = opensak.maintenance.check()\n'
+                'if not c.ok then\n'
+                '    print("Database problems:", table.concat(c.database.problems, "; "))\n'
+                'end',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._maintenance_check(lua, *a),
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),
+                Param("options", "{thorough?: boolean}",
+                      "`thorough`: `integrity_check` instead of `quick_check` "
+                      "(default false).", optional=True)),
+        overloads=((Param("options", "{thorough?: boolean}", "As above."),),),
+        returns=("opensak.MaintenanceCheck", "`ok` and one table per file."),
+    ),
+    ApiFunction(
+        name="maintenance.compact",
+        description="Give the free space inside the active database and its "
+                    "companion database (or the macro's own database, "
+                    "`target` \"macro\") back to the disk with SQLite's "
+                    "`VACUUM`, as Maintenance → Compact; GSAK macros do this "
+                    "with `sqlite(\"sql\", \"vacuum\")` after purging caches "
+                    "or logs. Deleting rows leaves the file as large as "
+                    "before. A file is only rewritten when it pays off (at "
+                    "least 10 MB and 5 % of it free, see "
+                    "opensak.maintenance.info()), unless `{ force = true }`, "
+                    "and only when the disk has room for a copy; otherwise "
+                    "its `status` says why not. `{ backup = true }` writes a "
+                    "backup set of the active database first, as the dialog "
+                    "offers; if it fails nothing is compacted. Compacting the "
+                    "active database needs the same approval as changing it "
+                    "(see Changing caches). The windows stay responsive "
+                    "meanwhile; Cancel ends the macro once SQLite stops, and "
+                    "an interrupted file stays as it was. Cannot be used "
+                    "inside opensak.transaction(). Per file (`database`, "
+                    "`companion`, `macro`): `status` (\"done\", "
+                    "\"not_worthwhile\", \"low_disk_space\", \"failed\"), "
+                    "`size_before`, `size_after`, `freed` (bytes, the -wal file "
+                    "included), `seconds` and `error` (if it failed); at the "
+                    "top `freed` in all and `backup` (the backup set written).",
+        example='opensak.sql_write("DELETE FROM logs WHERE log_date < \'2015-01-01\'")\n'
+                'local r = opensak.maintenance.compact()\n'
+                'print(r.database.status, string.format("%.1f MB freed", r.freed / 2^20))',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._maintenance_compact(lua, *a),
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),
+                Param("options", "{force?: boolean, backup?: boolean}",
+                      "`force`: rewrite the file however little is free "
+                      "(default false); `backup`: back up the active database "
+                      "first (default false).", optional=True)),
+        overloads=((Param("options", "{force?: boolean, backup?: boolean}", "As above."),),),
+        returns=("opensak.MaintenanceCompact", "What was done, per file."),
+    ),
+    ApiFunction(
+        name="maintenance.optimize",
+        description="Refresh the statistics SQLite's query planner uses, for "
+                    "the active database and its companion database (or the "
+                    "macro's own database, `target` \"macro\"), as Maintenance "
+                    "→ Optimize. OpenSAK does this itself after deletes, "
+                    "imports and opensak.maintenance.compact(); it helps after "
+                    "a macro created indexes or changed many rows with "
+                    "opensak.sql_write(). Cannot be used inside "
+                    "opensak.transaction().",
+        example='opensak.macro_db()\n'
+                'opensak.sql("CREATE INDEX IF NOT EXISTS macro.seen_code ON seen (code)")\n'
+                'opensak.maintenance.optimize("macro")',
+        since=6,
+        bind=lambda rt, lua: rt._maintenance_optimize,
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),),
+        returns=("boolean", "true if it worked for every file."),
+    ),
+    ApiFunction(
+        name="maintenance.checkpoint",
+        description="Write SQLite's write-ahead log (the `-wal` file next to "
+                    "it) back into the active database and its companion "
+                    "database (or the macro's own database, `target` "
+                    "\"macro\") and empty it, as Maintenance → Checkpoint — "
+                    "e.g. before copying the files elsewhere. Cannot be used "
+                    "inside opensak.transaction().",
+        example='if not opensak.maintenance.checkpoint() then\n'
+                '    print("still in use, the -wal file is not empty yet")\nend',
+        since=6,
+        bind=lambda rt, lua: rt._maintenance_checkpoint,
+        params=(Param("target", '"database"|"macro"', "As in opensak.maintenance.info().",
+                      optional=True),),
+        returns=("boolean", "false if another connection was still reading, "
+                            "so a -wal file could not be emptied."),
+    ),
     ApiFunction(
         name="custom_fields",
         description="The custom fields of the active database (or of "
@@ -7303,6 +8115,46 @@ API: tuple[ApiFunction, ...] = (
         write=True,
     ),
     *_child_api(LOG),
+    ApiFunction(
+        name="purge_logs",
+        description="Delete old logs of other cachers from the active "
+                    "database to make it smaller, like Database Manager → "
+                    "Maintenance → Purge logs…. Set exactly one rule: "
+                    "`keep_newest` keeps the N newest logs of each cache, "
+                    "`older_than` deletes the logs dated before a day (logs "
+                    "without a date are kept). Your own logs are always kept, "
+                    "and the purge refuses to run without a geocaching.com "
+                    "username or finder ID in Settings. `keep_coords` and "
+                    "`keep_owner` also keep logs with coordinates and logs by "
+                    "the cache owner. `before_find` keeps logs up to the day "
+                    "of your first find: \"all\" of them, or the last N found "
+                    "logs of others. `codes` limits the purge to these caches, "
+                    "e.g. opensak.codes() for the active filter; by default it "
+                    "covers the whole database. Log count, last log date and "
+                    "last four logs are recalculated from the remaining logs. "
+                    "With `preview = true` nothing is deleted. The space only "
+                    "goes back to the disk after Compact. Needs the user's "
+                    "permission like opensak.update(), except for a preview.",
+        example='local p = opensak.purge_logs{ keep_newest = 5, keep_owner = true, preview = true }\n'
+                'print(p.deleted .. " of " .. p.logs .. " logs would go")\n'
+                'if opensak.confirm("Delete them?") then\n'
+                '    opensak.purge_logs{ keep_newest = 5, keep_owner = true }\nend',
+        since=6,
+        bind=lambda rt, lua: lambda *a: rt._purge_logs(lua, *a),
+        params=(
+            Param("options",
+                  "{keep_newest?: integer, older_than?: string, keep_coords?: boolean, "
+                  "keep_owner?: boolean, before_find?: \"all\"|integer, codes?: string[], "
+                  "preview?: boolean}",
+                  "The rule (`keep_newest`, or `older_than` as \"YYYY-MM-DD\") and what to "
+                  "keep as well."),
+        ),
+        returns=("{deleted: integer, logs: integer, caches: integer, affected: integer, "
+                 "bytes: integer}",
+                 "Logs deleted (or to delete), logs and caches looked at, caches that lose "
+                 "logs, and roughly how many bytes the deleted logs took."),
+        write=True,
+    ),
     *_child_api(WAYPOINT),
     *_child_api(ATTRIBUTE),
     *_child_api(TRACKABLE),
@@ -7721,6 +8573,58 @@ API: tuple[ApiFunction, ...] = (
         returns=("boolean", "false if the folder did not exist."),
     ),
     ApiFunction(
+        name="zip_files",
+        description="Create a ZIP file (GSAK's ZipFile; there is no unzip) "
+                    "and return it. Each entry adds an existing file "
+                    "(`path`) or a text written as UTF-8 (`text`) under "
+                    "`name` in the ZIP, e.g. a GSAK backup with "
+                    "`<database>/sqlite.db3`, `GSAKValid.txt` and "
+                    "`GsakData.txt`. A name is relative, with `/` between "
+                    "folders; a drive, a leading `/`, `..` and a name used "
+                    "twice are an error. The files' folders need read "
+                    "permission, as for opensak.read_text(), and the "
+                    "target's folder write permission; for an unapproved one "
+                    "the user is asked first. No database file can be added "
+                    "but the macro's own (opensak.macro_db(), not inside "
+                    "opensak.transaction()). An existing target is an error "
+                    "unless `overwrite = true`, or `append = true`, which adds "
+                    "the entries after those already in it (a name it has is "
+                    "an error) and creates the ZIP if there is none. "
+                    "Appending is how one ZIP gets several databases: fill "
+                    "the macro database, add it, empty and fill it again, "
+                    "add it under the next folder. The ZIP is written to a "
+                    "temporary file first, so a failed run leaves no "
+                    "half-written ZIP and the previous one as it was; "
+                    "appending therefore copies the existing entries each "
+                    f"time. At most {MAX_ZIP_ENTRIES} entries and "
+                    f"{MAX_ZIP_BYTES // (1024 * 1024 * 1024)} GB before "
+                    "compression.",
+        example='-- a GSAK backup with two databases, built from the macro database\n'
+                'local zip, db = opensak.temp_dir() .. "/backup.zip", opensak.macro_db()\n'
+                'local names = { "Found", "Archive" }\n'
+                'for i, name in ipairs(names) do\n'
+                '    -- ... empty and fill its tables with opensak.sql("INSERT INTO macro.Caches ...") ...\n'
+                '    opensak.zip_files(zip, { { path = db, name = name .. "/sqlite.db3" } },\n'
+                '                      { overwrite = i == 1, append = i > 1 })\n'
+                'end\n'
+                'opensak.zip_files(zip, {\n'
+                '    { text = "Valid GSAK Backup", name = "GSAKValid.txt" },\n'
+                '    { text = table.concat(names, "\\n") .. "\\n", name = "GsakData.txt" },\n'
+                '}, { append = true })',
+        since=6,
+        bind=lambda rt, lua: rt._zip_files,
+        params=(
+            Param("target", "string", "The ZIP file to write (`.zip`)."),
+            Param("entries", "opensak.ZipEntry[]", "What goes into the ZIP, "
+                  "in this order."),
+            Param("options", "{overwrite?: boolean, append?: boolean}",
+                  "`overwrite`: replace an existing target; `append`: add "
+                  "to it (both default false, not both).",
+                  optional=True),
+        ),
+        returns=("string", "The ZIP file written (full path)."),
+    ),
+    ApiFunction(
         name="export_file",
         description="Export the caches of the active filter with a saved export "
                     "setting (File → Export → GPX/LOC/GGZ: format, folder, file "
@@ -7813,15 +8717,30 @@ API: tuple[ApiFunction, ...] = (
                     "(Settings → Folder permissions); for an unapproved one "
                     "the user is asked first. An existing file is skipped "
                     "when the setting says skip (or ask, and the user "
-                    "answers No).",
+                    "answers No). *overrides* replaces some of the "
+                    "setting's values for this call only, so one setting "
+                    "can write several files, each with its own category "
+                    "and icon; the saved setting is not changed.",
         example='local files, n = opensak.export_poi("Garmin POI")\n'
-                'if files then print(n .. " POIs → " .. table.concat(files, ", ")) end',
+                'if files then print(n .. " POIs → " .. table.concat(files, ", ")) end\n'
+                '-- the same setting, with a category and icon of its own\n'
+                'opensak.export_poi("Garmin POI", nil, {\n'
+                '    file_name = "Mystery", category = "Mystery",\n'
+                '    icon = [[C:\\POIIcons\\Mystery.bmp]],\n'
+                '})',
         since=3,
+        changed=((6, "added `overrides`"),),
         bind=lambda rt, lua: lambda *a: rt._export_poi(lua, *a),
         params=(
             Param("setting", "string", "Name of the saved POI export setting."),
             Param("folder", "string", "Folder to write to instead of the "
-                  "setting's folder, e.g. the device's Garmin/POI folder.",
+                  "setting's folder, e.g. the device's Garmin/POI folder; "
+                  "nil to give only *overrides*.",
+                  optional=True),
+            Param("overrides", "opensak.PoiOverrides", "Values of the setting "
+                  "to use instead for this call: file name, category, "
+                  "icon, proximity alert, POI texts, if the file exists. "
+                  "Unknown keys and bad values are an error.",
                   optional=True),
         ),
         returns=("string[]?, integer?",
@@ -7904,6 +8823,35 @@ API: tuple[ApiFunction, ...] = (
         since=5,
         bind=lambda rt, lua: functools.partial(rt._get_clipboard, lua),
         returns=("string", 'The text, "" if the clipboard holds no text.'),
+    ),
+    ApiFunction(
+        name="new_macro",
+        description="Hand Lua code to OpenSAK's macro editor as a new, "
+                    "unsaved macro, e.g. code an AI wrote that the macro "
+                    "read from the clipboard. Nothing is written: once the "
+                    "run has ended, the editor shows the code with a note "
+                    "naming the macro it came from, and the user reads it "
+                    "and decides whether to save it. *name* is the "
+                    "suggested file name (`.lua` is added; if the file "
+                    "exists, `name-2.lua`, ... is suggested instead). The "
+                    "user can still pick any name, also an existing file, "
+                    "when saving. The new macro is not approved for "
+                    "anything, has no toolbar button or shortcut, and "
+                    "cannot be run in the run that created it. If the "
+                    "editor has unsaved changes the user is asked first; "
+                    "if they cancel, the code is dropped and the editor's "
+                    "output pane says so. A run may call it once; the "
+                    "code may be at most "
+                    f"{MAX_NEW_MACRO_SOURCE:,} characters. Needs the user "
+                    "interface.",
+        example='local code = opensak.get_clipboard()\n'
+                'opensak.new_macro("from-ai", code)',
+        since=6,
+        bind=lambda rt, lua: rt._new_macro,
+        params=(
+            Param("name", "string", "Suggested file name, without a folder."),
+            Param("source", "string", "The macro's Lua code."),
+        ),
     ),
     ApiFunction(
         name="message",
@@ -8111,6 +9059,24 @@ API: tuple[ApiFunction, ...] = (
         since=5,
         bind=lambda rt, lua: lambda: rt._macro_info_table(lua),
         returns=("opensak.MacroInfo", "The header values."),
+    ),
+    ApiFunction(
+        name="user",
+        description="The user's geocaching account as set in Settings → "
+                    "General: the name and the numeric finder ID that "
+                    "OpenSAK uses for finds and `owned`. A value that is not "
+                    'set gives "". Read-only; the settings are read on each '
+                    "call. To find the user's own logs, match `logs.finder_id` "
+                    "when `finder_id` is set (it survives a name change) and "
+                    "the name otherwise.",
+        example='local u = opensak.user()\n'
+                'if u.name == "" and u.finder_id == "" then\n'
+                '    error("Set your geocaching name in Settings → General first")\n'
+                'end\n'
+                'print("Report for " .. u.name)',
+        since=6,
+        bind=lambda rt, lua: lambda: _user_table(lua),
+        returns=("opensak.User", "The account from Settings."),
     ),
     ApiFunction(
         name="run_macro",
@@ -8759,6 +9725,34 @@ API: tuple[ApiFunction, ...] = (
         ),
         returns=("string", "The code."),
     ),
+    ApiFunction(
+        name="text.format_number",
+        description="A number as text with a fixed number of decimals, rounded "
+                    "half up (2.5 → 3), and optional separators, like GSAK's "
+                    "FormatNumber. Without `decimals` it shows up to 2 decimals "
+                    "and drops trailing zeros, as opensak.html.table() does. "
+                    "`thousands` goes between groups of three digits (default: "
+                    "none), `decimal` is the decimal mark (default \".\"); each "
+                    f"at most {report_html.MAX_SEPARATOR} characters, no digits. "
+                    "For opensak.html.tiles(), captions and messages; in "
+                    "opensak.html.table() use its options of the same names, "
+                    "so the column stays a right-aligned number column.",
+        example='print(opensak.text.format_number(12345.678, 1, "\'"))     -- 12\'345.7\n'
+                'print(opensak.text.format_number(1234.5, 2, ".", ","))  -- 1.234,50\n'
+                'print(opensak.text.format_number(2.5, 0))               -- 3',
+        since=6,
+        bind=lambda rt, lua: rt._format_number,
+        params=(
+            Param("value", "number", "The number."),
+            Param("decimals", "integer",
+                  f"Digits after the decimal point, 0 to {report_html.MAX_DECIMALS}.",
+                  optional=True),
+            Param("thousands", "string", "Thousands separator, e.g. \"'\" (default: none).",
+                  optional=True),
+            Param("decimal", "string", "Decimal mark (default \".\").", optional=True),
+        ),
+        returns=("string", "The formatted number."),
+    ),
 
     # -- opensak.chart --------------------------------------------------------
     ApiFunction(
@@ -8831,17 +9825,39 @@ API: tuple[ApiFunction, ...] = (
                     "SVG string: one cell per row × column value, the darker "
                     "the larger, e.g. finds per difficulty × terrain. "
                     "`labels = false` leaves the numbers out of the cells; "
-                    "`row_title` and `col_title` name the two fields.",
+                    "`row_title` and `col_title` name the two fields. "
+                    "`colors` (2 or 3 \"#rrggbb\") fills the cells from a "
+                    "colour scale instead of one colour: the scale runs from "
+                    "the smallest value shown (first colour) to the largest "
+                    "(last colour), not from 0; with 3 colours the middle one "
+                    "is exactly halfway between them. If all cells have the "
+                    "same value, they get the last colour. Cells that are 0 "
+                    "stay empty and do not count for the smallest value. "
+                    "Green → red alone turns brown in the middle, so use a "
+                    "yellow middle colour; and since red and green are hard "
+                    "to tell apart for many colour-blind readers, a scale "
+                    "like `{ \"#440154\", \"#21918c\", \"#fde725\" }` "
+                    "(dark purple → teal → yellow) is safer. These fills are "
+                    "fixed, so --chart-color does not change them, and the "
+                    "numbers are white or black, whichever reads better. Not "
+                    "together with `color`.",
         example='local dt = opensak.stats.pivot(finds, "difficulty", "terrain",\n'
                 '  { rows = {1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5}, cols = {1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5} })\n'
-                'local svg = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T" })',
+                'local svg = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T" })\n'
+                'local svg2 = opensak.chart.heatmap(dt, { row_title = "D", col_title = "T",\n'
+                '  colors = { "#2e7d32", "#f9a825", "#c62828" } })\n'
+                '-- Easier to read with colour blindness\n'
+                'local svg3 = opensak.chart.heatmap(dt, { colors = { "#440154", "#21918c", "#fde725" } })',
         since=3,
+        changed=((6, "added `colors`"),),
         bind=lambda rt, lua: functools.partial(rt._chart, "heatmap"),
         params=(
             Param("matrix", "opensak.Matrix", "The result of opensak.stats.pivot()."),
             Param("options", "{title?: string, width?: number, color?: string, "
-                  "labels?: boolean, row_title?: string, col_title?: string}",
-                  "As for opensak.chart.bar, plus the field titles.", optional=True),
+                  "labels?: boolean, row_title?: string, col_title?: string, "
+                  "colors?: string[]}",
+                  "As for opensak.chart.bar, plus the field titles and `colors`.",
+                  optional=True),
         ),
         returns=("string", "The chart as SVG."),
     ),
@@ -9194,18 +10210,31 @@ API: tuple[ApiFunction, ...] = (
                     "{\"count\"}` adds a bar next to each value of those "
                     "number fields, scaled to the largest (in `color`, "
                     "\"#rrggbb\"). The bars use inline styles only, so they "
-                    "also show without the stylesheet of opensak.html.page.",
+                    "also show without the stylesheet of opensak.html.page. "
+                    "`decimals = { km = 0 }` shows the numbers of those fields "
+                    f"with that many decimals (0 to {report_html.MAX_DECIMALS}), "
+                    "rounded half up; other numbers keep up to 2 decimals. "
+                    "`thousands = \"'\"` puts a separator between groups of "
+                    "three digits and `decimal = \",\"` sets the decimal mark, "
+                    "both for every number in the table (a year stored as a "
+                    "number gets the separator too). As with "
+                    "opensak.text.format_number(), only the text changes: the "
+                    "value stays a number, so the column stays right-aligned and "
+                    "the bars use the exact value.",
         example='local rows = opensak.sql(\n'
                 '  "SELECT country, COUNT(*) AS n FROM caches GROUP BY country ORDER BY n DESC")\n'
                 'local html = opensak.html.table(rows, {\n'
-                '  columns = { {"country", "Country"}, {"n", "Caches"} }, bars = { "n" } })',
+                '  columns = { {"country", "Country"}, {"n", "Caches"} }, bars = { "n" },\n'
+                '  thousands = "\'" })',
         since=3,
+        changed=((6, "added `decimals`, `thousands` and `decimal`"),),
         bind=lambda rt, lua: rt._html_table,
         params=(
             Param("rows", "table[]", "The rows."),
             Param("options", "{columns?: (string|string[])[], link?: table<string, string>, "
-                  "caption?: string, bars?: string[], color?: string}", "See above.",
-                  optional=True),
+                  "caption?: string, bars?: string[], color?: string, "
+                  "decimals?: table<string, integer>, thousands?: string, decimal?: string}",
+                  "See above.", optional=True),
         ),
         returns=("string", "HTML."),
     ),
@@ -9217,17 +10246,27 @@ API: tuple[ApiFunction, ...] = (
                     "a share of all, `totals = true` adds a total row and "
                     "column, `shade = false` leaves the colours out; "
                     "`row_title` and `col_title` name the fields, `color` "
-                    "(\"#rrggbb\") the shading. Inline styles only, so the "
-                    "shading also shows without the stylesheet of "
-                    "opensak.html.page.",
+                    "(\"#rrggbb\") the shading. `colors` (2 or 3 "
+                    "\"#rrggbb\") shades from a colour scale instead, as in "
+                    "opensak.chart.heatmap: from the smallest value shown "
+                    "(first colour) to the largest (last colour), not from "
+                    "0, the middle colour halfway; empty cells do not count. "
+                    "Text white or black, whichever reads better; not "
+                    "together with `color`. See opensak.chart.heatmap for "
+                    "scales that colour-blind readers can tell apart. Inline styles "
+                    "only, so the shading also shows without the stylesheet "
+                    "of opensak.html.page.",
         example='local dt = opensak.stats.pivot(finds, "difficulty", "terrain")\n'
-                'local html = opensak.html.matrix(dt, { row_title = "D", col_title = "T", totals = true })',
+                'local html = opensak.html.matrix(dt, { row_title = "D", col_title = "T", totals = true })\n'
+                'local html2 = opensak.html.matrix(dt, { colors = { "#2e7d32", "#c62828" } })',
         since=3,
+        changed=((6, "added `colors`"),),
         bind=lambda rt, lua: rt._html_matrix,
         params=(
             Param("matrix", "opensak.Matrix", "The matrix."),
             Param("options", "{shade?: boolean, percent?: boolean, totals?: boolean, "
-                  "row_title?: string, col_title?: string, color?: string}",
+                  "row_title?: string, col_title?: string, color?: string, "
+                  "colors?: string[]}",
                   "See above.", optional=True),
         ),
         returns=("string", "HTML."),
@@ -9257,15 +10296,76 @@ API: tuple[ApiFunction, ...] = (
         returns=("string", "HTML."),
     ),
     ApiFunction(
+        name="html.tabs",
+        description="HTML parts as tabs, one shown at a time: a list of "
+                    "`{label =, body =}`, `body` a string or a list of "
+                    "strings. The first tab is shown at the start, or the "
+                    "one numbered `open` (`open = 2` for the second). CSS "
+                    "only, no script, so "
+                    f"they work in any browser; at most {report_html.MAX_TABS} "
+                    "tabs. The rules are in the stylesheet of "
+                    "opensak.html.page — without it all panels show one "
+                    "below the other. Labels are escaped, bodies put in as "
+                    "they are. Each call gets its own ids (numbered in the "
+                    "order of the calls, so a macro writes the same page each "
+                    "run), so a page can have several tab groups, also one "
+                    "inside another. Printed, all panels show.",
+        example='local html = opensak.html.page{ title = "My finds",\n'
+                '  opensak.html.tabs{\n'
+                '    { label = "Finds",  body = opensak.chart.bar(per_year, { title = "Finds per year" }) },\n'
+                '    { label = "Placed", body = opensak.html.table(placed) },\n'
+                '    { label = "D/T",    body = opensak.chart.heatmap(dt) },\n'
+                '  } }\n'
+                'local second_open = opensak.html.tabs{ open = 2,\n'
+                '  { label = "Table", body = opensak.html.table(placed) },\n'
+                '  { label = "Chart", body = opensak.chart.bar(per_year) } }',
+        since=6,
+        bind=lambda rt, lua: rt._html_tabs,
+        params=(Param("items", "{open?: number, "
+                      "[integer]: {label: string, body: string|string[]}}",
+                      "The tabs, and `open`: the number of the tab shown at the start "
+                      "(default 1)."),),
+        returns=("string", "HTML."),
+    ),
+    ApiFunction(
         name="html.page",
         description="A complete HTML page for opensak.write_text: `title` "
                     "(also the heading), `subtitle`, the body — the strings "
                     "in the list part of the table, and/or `body` — and "
                     "`footer`. A built-in stylesheet with a light and a dark "
-                    "theme styles headings (`<h2>`), tables, tiles and "
-                    "columns; `css` is added after it. The body is put in as "
+                    "theme styles headings (`<h2>`), tables, tiles, columns "
+                    "and tabs; `css` is added after it. The body is put in as "
                     "it is: build it from the html.* functions, or escape "
-                    "your own text with html.escape.",
+                    "your own text with html.escape.\n\n"
+                    "Styling the page: `css` comes after the built-in sheet, "
+                    "so its rules win. The colours are CSS variables on "
+                    "`:root`, set again for the dark theme inside "
+                    "`@media (prefers-color-scheme: dark)`. A variable you "
+                    "set in `:root` applies to both themes; for a different "
+                    "dark value, set it again in your own `@media "
+                    "(prefers-color-scheme: dark)` block. Change `--bg` and "
+                    "`--fg` together, or one theme becomes hard to read.\n\n"
+                    "- `--bg`, `--fg`: page background and text\n"
+                    "- `--muted`: subtitle, table headings, tile labels, "
+                    "footer, inactive tabs\n"
+                    "- `--line`: table lines, tile and tab borders, the "
+                    "active tab\n"
+                    "- `--accent`: links\n"
+                    "- `--chart-color`: the bars, lines and cells of every "
+                    "opensak.chart.* (series 1); `--chart-color-2` … "
+                    "`--chart-color-8` the further series of stacked bars\n\n"
+                    "Class names: `.tiles` with `.tile` (`.value`, `.label`) "
+                    "from html.tiles; `.columns` from html.columns; `.table` "
+                    "around each table, with `td.num` / `th.num` for "
+                    "numbers; `.tabs` with `.tab` (the label of a tab) and "
+                    "`.tab-panel` from html.tabs; "
+                    "`p.sub` (subtitle) and `footer`. Charts are `<svg>` "
+                    "elements with 12 px text.\n\n"
+                    "The variables and class names listed here are stable "
+                    "from API 6: they are not renamed without a new API "
+                    "version. Everything else in the HTML of the html.* "
+                    "functions (other elements, their order, inline styles) "
+                    "can change, so do not rely on it in `css`.",
         example='local rows = opensak.sql("SELECT code, name, difficulty FROM caches LIMIT 50")\n'
                 'local page = opensak.html.page{\n'
                 '  title = "Caches", subtitle = opensak.database(),\n'
@@ -9273,7 +10373,17 @@ API: tuple[ApiFunction, ...] = (
                 '  "<h2>First 50</h2>",\n'
                 '  opensak.html.table(rows, { columns = { "code", "name", "difficulty" } }),\n'
                 '}\n'
-                'opensak.write_text(opensak.temp_dir() .. "/caches.html", page)',
+                'opensak.write_text(opensak.temp_dir() .. "/caches.html", page)\n'
+                '\n'
+                '-- Smaller tables to match the 12 px chart text, green charts in both themes\n'
+                'local css = [[\n'
+                'table { font-size: 12px; }\n'
+                'th, td { padding: 2px 8px; border-bottom: 1px solid #ccc; }\n'
+                ':root { --chart-color: #2e7d32; }\n'
+                '@media (prefers-color-scheme: dark) { :root { --chart-color: #66bb6a; } }\n'
+                ']]\n'
+                'local styled = opensak.html.page{ title = "Caches", css = css,\n'
+                '  opensak.html.table(rows) }',
         since=3,
         bind=lambda rt, lua: rt._html_page,
         params=(Param("spec", "{title?: string, subtitle?: string, css?: string, "
