@@ -68,3 +68,19 @@ def mark_seen(macro: str | Path, info: MacroInfo) -> None:
     entries = [e for e in _load() if macro_key(e["path"]) != key]
     entries.append({"path": str(Path(macro).resolve()), "declared": list(info.declared)})
     get_store().set(STORE_KEY, entries)
+
+
+def forget(macro: str | Path) -> None:
+    """The macro file *macro* was deleted: a new one at its path is shown
+    its own declaration."""
+    from opensak.settings_store import get_store
+
+    key = macro_key(macro)
+    entries = _load()
+    kept = [e for e in entries if macro_key(e["path"]) != key]
+    if len(kept) == len(entries):
+        return
+    if kept:
+        get_store().set(STORE_KEY, kept)
+    else:
+        get_store().delete(STORE_KEY)

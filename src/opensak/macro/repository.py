@@ -30,7 +30,10 @@ longer has, if unchanged since they were installed) into the hidden
 ``.previous/`` folder next to them, which discover_macros() leaves out.
 Every download is checked against the size and SHA-256 in the index before
 anything is written. Removing never deletes the macro's companion database
-(``<name>.db3``) unless asked to: it holds the user's data.
+(``<name>.db3``) unless asked to: it holds the user's data. What OpenSAK
+keeps for the macro's path (shortcut, toolbar button, recent entry,
+approvals) always goes, so a new macro at that path does not inherit it
+(#1382).
 
 Nothing here runs without the user: there is no automatic installing.
 Approvals stay keyed on the code hash (#1091), so an updated macro asks for
@@ -819,23 +822,33 @@ def remove(lua: Path, delete_data: bool = False) -> RemoveResult:
     macro file without one), its ``.previous/`` folder if it has its own
     folder, and with *delete_data* its data_files(). Files changed since
     installed are removed too when they are the macro file itself (the
-    user asked to remove the macro) but kept otherwise. The record is
-    dropped and the folder deleted if nothing else is left in it."""
+    user asked to remove the macro) but kept otherwise. The record and
+    everything else stored for the macro's path is dropped, and the folder
+    deleted if nothing else is left in it.
+
+    The macro file goes first: if it cannot be deleted, nothing changes. An
+    OSError after that (e.g. a locked database) leaves the rest behind."""
     from opensak.macro.settings import remove_saved_file
 
     lua = Path(lua)
     record = record_for(lua)
-    files = {lua: ""}
-    if record is not None:
-        files.update({_path(k): v for k, v in record.files.items()})
     data = data_files(lua)          # before the macro file is gone
+    # A link is forgotten itself, not the file it leads to.
+    stored_as = lua if lua.is_symlink() else lua.resolve()
     removed: list[Path] = []
     kept: list[Path] = []
+    if lua.is_file():
+        lua.unlink()
+        removed.append(lua)
+    if record is not None:
+        drop_record(record.id)
+    _forget_path(stored_as)
+    files = {} if record is None else {_path(k): v for k, v in record.files.items()}
     for path, sha in files.items():
         if not path.is_file():
             continue
         try:
-            same = path == lua or not sha or _sha_of(path) == sha
+            same = not sha or _sha_of(path) == sha
         except OSError:
             same = False
         if same:
@@ -855,18 +868,37 @@ def remove(lua: Path, delete_data: bool = False) -> RemoveResult:
     folder = lua.parent
     own_folder = folder.resolve() != macros_dir().resolve()
     if record is not None:
-        drop_record(record.id)
         previous = folder / PREVIOUS_DIR
         if own_folder and folder.name == record.id and previous.is_dir():
             shutil.rmtree(previous)
     if own_folder:
-        _remove_empty(folder)       # only folders with nothing left in them
-    set_tracked(lua, True)          # forget a "stop tracking" for the path
+        # Only folders with nothing left in them; the subfolders of a
+        # folder the user made are not ours to tidy up.
+        _remove_empty(folder, subfolders=record is not None)
     return RemoveResult(tuple(removed), tuple(kept), () if delete_data else tuple(data))
 
 
-def _remove_empty(folder: Path) -> None:
-    for sub in sorted((p for p in folder.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
+def _forget_path(lua: Path) -> None:
+    """Drop what is stored for the deleted macro file *lua*, so a new macro
+    saved at its path does not inherit it (#1382)."""
+    from opensak.macro import db_access, declarations
+    from opensak.macro.recent import remove_recent_macro
+    from opensak.macro.shortcuts import set_macro_shortcut
+    from opensak.macro.toolbar import set_on_toolbar
+
+    set_macro_shortcut(lua, "")
+    set_on_toolbar(lua, False)
+    remove_recent_macro(lua)
+    db_access.forget(lua)
+    declarations.forget(lua)
+    set_tracked(lua, True)          # a "stop tracking"
+
+
+def _remove_empty(folder: Path, subfolders: bool = True) -> None:
+    """Delete *folder* if it is empty, with *subfolders* its empty
+    subfolders first."""
+    subs = [p for p in folder.rglob("*") if p.is_dir()] if subfolders else []
+    for sub in sorted(subs, key=lambda p: -len(p.parts)):
         try:
             sub.rmdir()
         except OSError:

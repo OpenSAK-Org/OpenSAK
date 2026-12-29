@@ -39,7 +39,7 @@ from opensak.gui.dialogs.macro_manager import shift_held
 from opensak.gui.dialogs.widgets import clamp_dialog_height_to_screen
 from opensak.lang import tr
 from opensak.macro import FolderApproval, MacroError, MacroHost, MacroRuntime, WriteApproval
-from opensak.macro.db_access import MacroChange, carry_over, source_hash
+from opensak.macro.db_access import MacroChange, carry_over, macro_key, source_hash
 from opensak.macro.net_access import HostPermission
 from opensak.macro.permissions import FolderPermission
 from opensak.macro.metadata import parse_header
@@ -289,6 +289,20 @@ class MacroDialog(QDialog):
     def path(self) -> Path | None:
         """The file being edited, None for an unsaved new macro."""
         return self._path
+
+    def _is_open(self, path: Path) -> bool:
+        return self._path is not None and macro_key(self._path) == macro_key(path)
+
+    def has_unsaved_changes(self, path: Path) -> bool:
+        """The macro file *path* is open here with unsaved changes."""
+        return self._is_open(path) and self._editor.document().isModified()
+
+    def macro_deleted(self, path: Path) -> None:
+        """The user deleted the macro file *path* in the Macro manager
+        (#1382): start a new macro if it was open, instead of offering to
+        save it again."""
+        if self._is_open(path):
+            self._set_text(NEW_MACRO, None)
 
     def refresh_sizes(self) -> None:
         """Re-apply the Text size setting after Settings was saved."""

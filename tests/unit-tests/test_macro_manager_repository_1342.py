@@ -62,7 +62,7 @@ def answers(monkeypatch):
         state["installs"].append((macro.id, targets, replaced, kw))
         return state["install"]
 
-    def remove(parent, name, lua, withdrawn=False):
+    def remove(parent, name, lua, withdrawn=False, unsaved=False):
         state["removes"].append((name, lua, withdrawn))
         return state["remove"]
 
@@ -322,7 +322,7 @@ def test_remove_question_has_unticked_data_box(macros_dir, monkeypatch):
 
     def fake_exec(box):
         seen["check"] = box.checkBox().isChecked()
-        next(b for b in box.buttons() if b.text() == "Remove").click()
+        next(b for b in box.buttons() if b.text() == "Delete").click()
         return 0
 
     monkeypatch.setattr(mr.QMessageBox, "exec", fake_exec)
@@ -339,7 +339,7 @@ def test_remove_question_offers_saved_settings(macros_dir, monkeypatch):
     def fake_exec(box):
         seen["text"] = box.checkBox().text()
         box.checkBox().setChecked(True)
-        next(b for b in box.buttons() if b.text() == "Remove").click()
+        next(b for b in box.buttons() if b.text() == "Delete").click()
         return 0
 
     monkeypatch.setattr(mr.QMessageBox, "exec", fake_exec)
