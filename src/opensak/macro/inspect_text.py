@@ -120,7 +120,23 @@ def is_name(key: Any) -> bool:
     return isinstance(key, str) and bool(_NAME.match(key)) and key not in _KEYWORDS
 
 
-def inspect(value: Any, describe: Callable[[Any], Any], depth: int = DEFAULT_DEPTH,
+def lua_items(table: Any, describe: Callable[..., Any]) -> list[tuple[Any, Any]]:
+    """The (key, value) pairs of a Lua table, strings that are not UTF-8 as
+    bytes. lupa fails to decode those, so such a table is read again through
+    *describe* (runtime._lua_describe())."""
+    try:
+        return list(table.items())
+    except UnicodeDecodeError:
+        pass
+    entries = describe(table, True)
+    return [
+        (entry[1].encode("latin-1") if entry[3] else entry[1],
+         entry[2].encode("latin-1") if entry[4] else entry[2])
+        for entry in (entries[i] for i in range(1, len(entries) + 1))
+    ]
+
+
+def inspect(value: Any, describe: Callable[..., Any], depth: int = DEFAULT_DEPTH,
             indent: int = DEFAULT_INDENT, limit: int = MAX_INSPECT_TEXT) -> str:
     """*value* as readable text (see the module docstring).
 
@@ -152,7 +168,7 @@ def inspect(value: Any, describe: Callable[[Any], Any], depth: int = DEFAULT_DEP
         _, address = describe(v)
         if address in active:
             return budget.spend("<cycle>")
-        items = list(v.items())
+        items = lua_items(v, describe)
         if not items:
             return budget.spend("{}")
         if level >= depth:

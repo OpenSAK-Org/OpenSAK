@@ -41,9 +41,11 @@ import locale
 import logging
 import os
 import queue
+import re
 import sqlite3
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -717,7 +719,7 @@ local os_time, os_date, os_clock = os.time, os.date, os.clock
 os = { time = os_time, date = os_date, clock = os_clock }
 local raw_load, next = load, next
 local getlocal, getupvalue, rawequal = debug.getlocal, debug.getupvalue, rawequal
-local type, sub, select = type, string.sub, select
+local type, sub = type, string.sub
 io, debug, package, require, dofile, loadfile, load, collectgarbage, python = nil
 local function stop(msg)
   stopped = msg
@@ -725,19 +727,26 @@ local function stop(msg)
   sethook(main, hook, "", 1)
 end
 -- lupa decodes every string passed to Python as UTF-8 and fails on anything
--- else. For the functions with ApiFunction.binary, argument *index* is
--- therefore checked here: if it is not UTF-8, each byte is sent as the
--- character with that number, which MacroRuntime._binary_function() turns
--- back into bytes. fn's first argument says whether that was done.
+-- else. For print() and the functions with ApiFunction.binary, argument
+-- *index* (every argument if nil) is therefore checked here: if it is not
+-- UTF-8, each byte is sent as the character with that number, which
+-- MacroRuntime._binary_function() turns back into bytes. fn's first argument
+-- lists the positions this was done for, false if none.
 local gsub, utf8_len, binary_fns, byte_chars = string.gsub, utf8.len, {}, {}
 for b = 128, 255 do byte_chars[string.char(b)] = utf8.char(b) end
 local function binary_function(fn, index)
   local function call(...)
-    local value = (select(index, ...))
-    if type(value) ~= "string" or utf8_len(value) then return fn(false, ...) end
-    local args = pack(...)
-    args[index] = gsub(value, "[\\128-\\255]", byte_chars)
-    return fn(true, unpack(args, 1, args.n))
+    local args, encoded = pack(...), nil
+    for i = index or 1, index or args.n do
+      local value = args[i]
+      if type(value) == "string" and not utf8_len(value) then
+        args[i] = gsub(value, "[\\128-\\255]", byte_chars)
+        encoded = encoded or {}
+        encoded[#encoded + 1] = i
+      end
+    end
+    if not encoded then return fn(false, ...) end
+    return fn(encoded, unpack(args, 1, args.n))
   end
   binary_fns[call] = true
   return call
@@ -834,6 +843,39 @@ local function variables(level, globals)
            varargs = varargs, upvalues = upvalues, globals = changed }
 end
 return stop, where, line, make_loader, variables, binary_function
+"""
+
+# _lua_describe(): describe(v) gives type(v) and a table's address,
+# describe(t, true) the entries of table *t* for inspect_text.lua_items():
+# { key, value, key encoded, value encoded }, where a string that is not UTF-8
+# is encoded as in the sandbox's binary_function().
+_DESCRIBE_LUA = """
+local type, next, format, gsub, len = type, next, string.format, string.gsub, utf8.len
+local char, uchar = string.char, utf8.char
+local chars
+local function encode(v)
+  if type(v) ~= "string" or len(v) then return v, false end
+  if not chars then
+    chars = {}
+    for b = 128, 255 do chars[char(b)] = uchar(b) end
+  end
+  return (gsub(v, "[\\128-\\255]", chars)), true
+end
+return function(v, entries)
+  if entries then
+    local list, n = {}, 0
+    for key, value in next, v do
+      local k, k_encoded = encode(key)
+      local x, x_encoded = encode(value)
+      n = n + 1
+      list[n] = { k, x, k_encoded, x_encoded }
+    end
+    return list
+  end
+  local t = type(v)
+  if t == "table" then return t, format("%p", v) end
+  return t
+end
 """
 
 # opensak.log_vars() (#1276), written in Lua so that it reads the variables
@@ -1733,12 +1775,29 @@ def _to_lua(lua, value: Any) -> Any:
 
 
 def _lua_describe(lua) -> Any:
-    """The *describe* function of settings.to_json(): type() and a table's
-    address, captured before the macro could replace them: lupa gives no
-    stable Python identity for tables."""
-    return lua.eval('(function(type, fmt) return function(v) local t = type(v) '
-                    'if t == "table" then return t, fmt("%p", v) end return t end '
-                    'end)(type, string.format)')
+    """The *describe* function of settings.to_json() and inspect(): type()
+    and a table's address, captured before the macro could replace them: lupa
+    gives no stable Python identity for tables. With true as the second
+    argument, the entries of a table holding binary strings."""
+    return lua.execute(_DESCRIBE_LUA)
+
+
+# How Lua starts an error message: "macro:3: ".
+_LUA_ERROR_START = re.compile(rb"[^\n]*?:\d+: ")
+
+
+def _lua_error_text(exc: UnicodeDecodeError) -> Optional[str]:
+    """The message of a Lua error whose text is not UTF-8, e.g. error() with
+    binary data: lupa fails to decode it and raises *exc* instead of a
+    LuaError. None if *exc* comes from anything else: an argument of a Python
+    function (another place in lupa) or a value the macro returned (no line
+    number in front)."""
+    names = [frame.f_code.co_name for frame, _ in traceback.walk_tb(exc.__traceback__)]
+    if not any(name.endswith("unpack_lua_results") for name in names[-2:]):
+        return None
+    if not _LUA_ERROR_START.match(exc.object):
+        return None
+    return exc.object.decode("utf-8", errors="replace")
 
 
 def _lua_list(table: Any) -> list:
@@ -1746,13 +1805,13 @@ def _lua_list(table: Any) -> list:
     return [table[i] for i in range(1, len(table) + 1)]
 
 
-def _unique(entries: list) -> list[tuple[Any, Any]]:
-    """(name, value) of the sandbox's { name, value } entries; of several
-    with one name only the last, the one the code sees."""
+def _unique(entries: list[tuple[Any, Any]]) -> list[tuple[Any, Any]]:
+    """The (name, value) *entries*; of several with one name only the last,
+    the one the code sees."""
     last: dict[Any, Any] = {}
-    for entry in entries:
-        last.pop(entry[1], None)
-        last[entry[1]] = entry[2]
+    for name, value in entries:
+        last.pop(name, None)
+        last[name] = value
     return list(last.items())
 
 
@@ -1770,6 +1829,11 @@ def _variable_lines(frame: Any, describe: Any, depth: int, globals_: bool) -> li
         left -= len(line)
         body.append(line)
 
+    def entries(table: Any) -> list[tuple[Any, Any]]:
+        """(name, value) of a list of the sandbox's { name, value } entries."""
+        pairs = (dict(inspect_text.lua_items(entry, describe)) for entry in _lua_list(table))
+        return [(pair[1], pair.get(2)) for pair in pairs]
+
     def show(value: Any) -> str:
         return inspect_text.inspect(value, describe, depth=depth, indent=0,
                                     limit=max(left, 1))
@@ -1779,21 +1843,21 @@ def _variable_lines(frame: Any, describe: Any, depth: int, globals_: bool) -> li
             return name
         return "[" + inspect_text.inspect(name, describe, depth=1, indent=0) + "]"
 
-    locals_ = _unique(_lua_list(frame["locals"]))
+    locals_ = _unique(entries(frame["locals"]))
     hidden = {name for name, _ in locals_}
-    upvalues = [(name, value) for name, value in _unique(_lua_list(frame["upvalues"]))
+    upvalues = [(name, value) for name, value in _unique(entries(frame["upvalues"]))
                 if name not in hidden]
-    varargs = frame["varargs"]
+    varargs = dict(inspect_text.lua_items(frame["varargs"], describe))
     count = int(varargs["n"])
     globals_found = None if frame["globals"] is None else sorted(
-        ((entry[1], entry[2]) for entry in _lua_list(frame["globals"])),
+        entries(frame["globals"]),
         key=lambda pair: inspect_text.key_order(pair[0]))
 
     for name, value in locals_:
         if left > 0:
             add(f"{name} = {show(value)}")
     if count and left > 0:
-        add("... = " + ", ".join(show(varargs[i]) for i in range(1, count + 1)))
+        add("... = " + ", ".join(show(varargs.get(i)) for i in range(1, count + 1)))
     if upvalues and left > 0:
         body.append("-- upvalues")
         for name, value in upvalues:
@@ -4715,7 +4779,14 @@ class MacroRuntime:
         try:
             self._show_declarations()
             self._warn_header()
-            result = fn(*args)
+            try:
+                result = fn(*args)
+            except UnicodeDecodeError as exc:
+                message = _lua_error_text(exc)
+                if message is None:
+                    raise
+                from lupa.lua54 import LuaError
+                raise LuaError(message) from None
         except BaseException:
             self._end_called_macro(previous, caller_dbs, failed=True)
             raise
@@ -5762,7 +5833,7 @@ class MacroRuntime:
         )
 
         g = lua.globals()
-        g.print = self._wrap(self._lua_print)
+        g.print = binary_function(self._wrap(self._binary_function(self._lua_print)))
         # "coords.parse" → opensak.coords.parse
         api: dict[str, Any] = {}
         for func in API:
@@ -5791,9 +5862,10 @@ class MacroRuntime:
                 if func.deprecated:
                     bound = self._deprecated_function(func, bound)
                 if func.binary is not None:
-                    index = [p.name for p in func.params].index(func.binary)
+                    index = None if func.binary == "..." else \
+                        [p.name for p in func.params].index(func.binary) + 1
                     table[name] = binary_function(
-                        self._api_function(self._binary_function(bound, index)), index + 1)
+                        self._api_function(self._binary_function(bound)), index)
                 else:
                     table[name] = self._api_function(bound)
         g.opensak = lua.table_from(api, recursive=True)
@@ -5823,6 +5895,10 @@ class MacroRuntime:
                 ) from exc
             raise MacroError(self._explain_removed(str(exc))) from exc
         except Exception as exc:
+            if isinstance(exc, UnicodeDecodeError):
+                message = _lua_error_text(exc)
+                if message is not None:
+                    raise MacroError(self._explain_removed(message)) from exc
             # A Python exception raised inside a callback (e.g. the
             # attribute_filter) propagates as itself, not as a LuaError.
             raise MacroError(f"{type(exc).__name__}: {exc}") from exc
@@ -5862,14 +5938,17 @@ class MacroRuntime:
         return self._wrap(func)
 
     @staticmethod
-    def _binary_function(func: Callable, index: int) -> Callable:
-        """*func*, called through the sandbox's binary_function(): argument
-        *index* becomes bytes if it was a Lua string that is not UTF-8."""
+    def _binary_function(func: Callable) -> Callable:
+        """*func*, called through the sandbox's binary_function(): the
+        arguments at the positions listed in *encoded* were Lua strings that
+        are not UTF-8 and become bytes."""
 
-        def call(encoded: bool, *args):
+        def call(encoded: Any, *args):
             if encoded:
-                data = args[index].encode("latin-1")
-                args = (*args[:index], data, *args[index + 1:])
+                values = list(args)
+                for i in _lua_list(encoded):
+                    values[i - 1] = values[i - 1].encode("latin-1")
+                return func(*values)
             return func(*args)
 
         return call
@@ -6036,6 +6115,10 @@ class _FormSession:
         from lupa.lua54 import LuaError
         if isinstance(exc, LuaError):
             raise MacroError(str(exc)) from exc
+        if isinstance(exc, UnicodeDecodeError):
+            message = _lua_error_text(exc)
+            if message is not None:
+                raise MacroError(message) from exc
         raise MacroError(f"{type(exc).__name__}: {exc}") from exc
 
     def dispatch(
@@ -6254,8 +6337,9 @@ class ApiFunction:
     # Not a function: *bind* gives the value of opensak.<name> (opensak.args)
     # and *returns* its type and description.
     value: bool = False
-    # The parameter that takes binary data too: a Lua string that is not
-    # UTF-8 reaches the Python callable as bytes instead of failing.
+    # The parameter that takes binary data too ("..." for every argument): a
+    # Lua string that is not UTF-8 reaches the Python callable as bytes
+    # instead of failing.
     binary: Optional[str] = None
     # (API version, what to use instead) once the function is deprecated;
     # it is removed no earlier than one stable release later (API_STABLE),
@@ -8249,6 +8333,8 @@ API: tuple[ApiFunction, ...] = (
         example='opensak.log("checked " .. opensak.count() .. " caches")\n'
                 'opensak.log("cache:", opensak.cache("GC12345"))',
         since=3,
+        changed=((6, "accepts binary strings"),),
+        binary="...",
         bind=lambda rt, lua: functools.partial(rt._lua_log, _lua_describe(lua)),
         params=(Param("...", "any", "Values, joined with tabs like print()."),),
     ),
@@ -8258,7 +8344,8 @@ API: tuple[ApiFunction, ...] = (
                     "holds while writing a macro: print() only shows a "
                     "table's address. The list part comes first, then the "
                     "other keys sorted, so the same table always gives the "
-                    "same text. Strings are quoted. A table nested deeper "
+                    "same text. Strings are quoted, with bytes that are not "
+                    "UTF-8 (binary data) as `\\255`. A table nested deeper "
                     "than `depth` shows as `{...}`, a table inside itself as "
                     "`<cycle>`, a function as `<function>`; metatables are "
                     "ignored. Short tables stay on one line. Text longer "
@@ -8268,6 +8355,8 @@ API: tuple[ApiFunction, ...] = (
                 '-- { 10, 20, name = "Hut", tags = { "a", "b" } }\n'
                 'opensak.log(opensak.inspect(opensak.cache("GC12345"), { depth = 1 }))',
         since=5,
+        changed=((6, "accepts binary strings"),),
+        binary="value",
         bind=lambda rt, lua: functools.partial(rt._inspect, lua, _lua_describe(lua)),
         params=(
             Param("value", "any", "The value to show."),
@@ -8300,6 +8389,7 @@ API: tuple[ApiFunction, ...] = (
                 '-- tags = { "a", "b" }\n'
                 'opensak.log_vars({ globals = true, depth = 1 })',
         since=5,
+        changed=((6, "accepts binary strings"),),
         bind=lambda rt, lua: lua.execute(
             _LOG_VARS_LUA, rt._variables,
             rt._wrap(functools.partial(rt._log_vars, _lua_describe(lua)))),

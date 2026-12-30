@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from opensak.macro import MacroError, MacroRuntime
+from opensak.macro import FolderPermission, MacroError, MacroRuntime
 from opensak.macro.inspect_text import MAX_INSPECT_TEXT, TRUNCATED, inspect
 from opensak.macro.runtime import _lua_describe
 
@@ -44,8 +44,82 @@ def test_scalars(expr, shown):
 
 
 def test_bytes_that_are_not_utf8_are_escaped():
-    # lupa hands a Lua string that is not UTF-8 to Python as bytes.
     assert inspect(b"a\xff", lambda v: None) == r'"a\255"'
+
+
+# ── strings that are not UTF-8 (#1517) ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("expr, shown", [
+    (r'"a\xff"', r'"a\255"'),
+    (r'"ü\xfc"', r'"ü\252"'),
+    (r'"\xed\xa0\x80"', r'"\237\160\128"'),
+    (r'{ "ok", "a\xff" }', r'{ "ok", "a\255" }'),
+    (r'{ ["k\xff"] = 1, name = "ü" }', r'{ ["k\255"] = 1, name = "ü" }'),
+    (r'{ a = { b = { "\xff" } }, [true] = "\xfe", f = print }',
+     r'{ a = { b = { "\255" } }, f = <function>, [true] = "\254" }'),
+])
+def test_binary_strings(expr, shown):
+    assert _show(expr) == shown
+
+
+def test_table_with_binary_strings_inside_itself():
+    out = _run('local t = { "\\xff" } t.me = t print(opensak.inspect(t))')
+    assert out == [r'{ "\255", me = <cycle> }']
+
+
+def test_inspect_of_binary_strings_ignores_replaced_library_functions():
+    out = _run('type, next, string.gsub, utf8.len = nil\n'
+               'print(opensak.inspect({ "\\xff" }))')
+    assert out == [r'{ "\255" }']
+
+
+def test_print_replaces_invalid_bytes():
+    assert _run(r'print("a\xff", 1, "ü", nil, "\xfe")') == ["a\ufffd\t1\tü\tnil\t\ufffd"]
+    assert _run(r'print(opensak.text.base64_decode("/wA="))') == ["\ufffd\0"]
+
+
+def test_log_with_binary_strings():
+    log: list[str] = []
+    MacroRuntime(MagicMock(), output=lambda s: None, log=log.append).run(
+        r'opensak.log("a\xff", 1, { "b\xff" })')
+    assert log == ["a\ufffd\t1\t{ \"b\\255\" }"]
+
+
+def test_error_with_a_binary_message_keeps_message_and_line():
+    with pytest.raises(MacroError, match="^macro:2: a\ufffd") as info:
+        _run('\nerror("a\\xff")')
+    assert "UnicodeDecodeError" not in str(info.value)
+
+
+def test_binary_error_message_caught_by_pcall_is_unchanged():
+    assert _run(r'local ok, m = pcall(error, "a\xff", 0) print(ok, m == "a\xff")') \
+        == ["false\ttrue"]
+
+
+def test_binary_error_in_a_called_macro(tmp_path):
+    (tmp_path / "sub.lua").write_text('error("a\\xff")', encoding="utf-8")
+    out: list[str] = []
+    runtime = MacroRuntime(MagicMock(), output=out.append, folder_permissions=[
+        FolderPermission(str(tmp_path), read=True, write=False)])
+    with pytest.raises(MacroError, match="sub.lua:1: a\ufffd"):
+        runtime.run('opensak.run_macro("sub")', base_dir=tmp_path)
+    runtime.run('print(select(2, pcall(opensak.run_macro, "sub")))', base_dir=tmp_path)
+    assert "sub.lua:1: a\ufffd" in out[0]
+
+
+@pytest.mark.parametrize("source", [
+    r'opensak.text.trim("macro:1: \xff")',     # an argument, not an error message
+    r'return "\xff"',
+])
+def test_other_binary_strings_are_not_taken_for_an_error_message(source):
+    with pytest.raises(MacroError, match="UnicodeDecodeError"):
+        _run(source)
+
+
+def test_text_functions_still_refuse_binary_strings():
+    with pytest.raises(MacroError, match="UnicodeDecodeError"):
+        _run(r'opensak.text.trim("\xff")')
 
 
 def test_functions():
