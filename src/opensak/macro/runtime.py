@@ -717,15 +717,35 @@ local os_time, os_date, os_clock = os.time, os.date, os.clock
 os = { time = os_time, date = os_date, clock = os_clock }
 local raw_load, next = load, next
 local getlocal, getupvalue, rawequal = debug.getlocal, debug.getupvalue, rawequal
-local type, sub = type, string.sub
+local type, sub, select = type, string.sub, select
 io, debug, package, require, dofile, loadfile, load, collectgarbage, python = nil
 local function stop(msg)
   stopped = msg
   sethook(hook, "", 1)
   sethook(main, hook, "", 1)
 end
+-- lupa decodes every string passed to Python as UTF-8 and fails on anything
+-- else. For the functions with ApiFunction.binary, argument *index* is
+-- therefore checked here: if it is not UTF-8, each byte is sent as the
+-- character with that number, which MacroRuntime._binary_function() turns
+-- back into bytes. fn's first argument says whether that was done.
+local gsub, utf8_len, binary_fns, byte_chars = string.gsub, utf8.len, {}, {}
+for b = 128, 255 do byte_chars[string.char(b)] = utf8.char(b) end
+local function binary_function(fn, index)
+  local function call(...)
+    local value = (select(index, ...))
+    if type(value) ~= "string" or utf8_len(value) then return fn(false, ...) end
+    local args = pack(...)
+    args[index] = gsub(value, "[\\128-\\255]", byte_chars)
+    return fn(true, unpack(args, 1, args.n))
+  end
+  binary_fns[call] = true
+  return call
+end
 local function where()
-  local info = getinfo(3, "Sl")
+  local info = getinfo(3, "Slf")
+  -- The macro's line is that of the caller of binary_function's wrapper.
+  if info and binary_fns[info.func] then info = getinfo(4, "Sl") end
   if info and info.currentline > 0 then
     return info.short_src .. ":" .. info.currentline .. ": "
   end
@@ -813,7 +833,7 @@ local function variables(level, globals)
   return { where = info.short_src .. ":" .. info.currentline, locals = locals,
            varargs = varargs, upvalues = upvalues, globals = changed }
 end
-return stop, where, line, make_loader, variables
+return stop, where, line, make_loader, variables, binary_function
 """
 
 # opensak.log_vars() (#1276), written in Lua so that it reads the variables
@@ -5736,7 +5756,8 @@ class MacroRuntime:
             # script only gets the plain functions in the opensak table.
             attribute_filter=self._deny_attribute,
         )
-        self._stop, self._where, self._line, make_loader, self._variables = lua.execute(
+        (self._stop, self._where, self._line, make_loader, self._variables,
+         binary_function) = lua.execute(
             _SANDBOX_SETUP, self._instruction_limit, self._tick, TICK_HOOKS
         )
 
@@ -5769,7 +5790,12 @@ class MacroRuntime:
             else:
                 if func.deprecated:
                     bound = self._deprecated_function(func, bound)
-                table[name] = self._api_function(bound)
+                if func.binary is not None:
+                    index = [p.name for p in func.params].index(func.binary)
+                    table[name] = binary_function(
+                        self._api_function(self._binary_function(bound, index)), index + 1)
+                else:
+                    table[name] = self._api_function(bound)
         g.opensak = lua.table_from(api, recursive=True)
         self._install_removed(lua, g.opensak)
         self._load_macro = make_loader(f"={chunk_name}")
@@ -5834,6 +5860,19 @@ class MacroRuntime:
         """*func* as a function for Lua: MacroError becomes a Lua error
         reported at the line of the macro that called it."""
         return self._wrap(func)
+
+    @staticmethod
+    def _binary_function(func: Callable, index: int) -> Callable:
+        """*func*, called through the sandbox's binary_function(): argument
+        *index* becomes bytes if it was a Lua string that is not UTF-8."""
+
+        def call(encoded: bool, *args):
+            if encoded:
+                data = args[index].encode("latin-1")
+                args = (*args[:index], data, *args[index + 1:])
+            return func(*args)
+
+        return call
 
     # -- Deprecations (#1185) --------------------------------------------------
 
@@ -6154,7 +6193,7 @@ class _FormSession:
 
 # Raised whenever functions are added or changed in a released build, so
 # macros can check opensak.api_version() before using newer functions.
-API_VERSION = 5
+API_VERSION = 6
 
 # API version → the stable release it first shipped in. Within an API
 # version the API only grows; renaming or removing anything needs a new
@@ -6215,6 +6254,9 @@ class ApiFunction:
     # Not a function: *bind* gives the value of opensak.<name> (opensak.args)
     # and *returns* its type and description.
     value: bool = False
+    # The parameter that takes binary data too: a Lua string that is not
+    # UTF-8 reaches the Python callable as bytes instead of failing.
+    binary: Optional[str] = None
     # (API version, what to use instead) once the function is deprecated;
     # it is removed no earlier than one stable release later (API_STABLE),
     # and then goes to REMOVED. Its first call in a run prints a warning.
@@ -7458,7 +7500,8 @@ API: tuple[ApiFunction, ...] = (
     ApiFunction(
         name="write_text",
         description="Write *text* to a file as UTF-8 and return the file "
-                    "written. A relative path is resolved against the macro "
+                    "written. Text that is not UTF-8 (binary data) is written "
+                    "byte for byte. A relative path is resolved against the macro "
                     "file's folder. The folder needs write permission (the "
                     "OpenSAK temp folder, opensak.temp_dir(), has it by "
                     "default); for an unapproved one the user is asked first. "
@@ -7470,6 +7513,8 @@ API: tuple[ApiFunction, ...] = (
                 '  "<h1>" .. opensak.count() .. " caches</h1>")\n'
                 'print("written: " .. path)',
         since=3,
+        changed=((6, "accepts binary data"),),
+        binary="text",
         bind=lambda rt, lua: rt._write_text,
         params=(
             Param("path", "string", "The file to write."),
@@ -7887,6 +7932,7 @@ API: tuple[ApiFunction, ...] = (
                     "interface.",
         example='opensak.set_clipboard("Copied by a macro")',
         since=5,
+        binary="text",
         bind=lambda rt, lua: rt._set_clipboard,
         params=(Param("text", "string", "The text."),),
     ),
@@ -8518,6 +8564,7 @@ API: tuple[ApiFunction, ...] = (
                 'local a = opensak.json.decode("[1, null, 3]", { null = false })\n'
                 'print(#a, a[2])              -- 3   false',
         since=5,
+        binary="text",
         bind=lambda rt, lua: functools.partial(rt._json_decode, lua),
         params=(
             Param("text", "string", "The JSON text."),
@@ -8714,11 +8761,15 @@ API: tuple[ApiFunction, ...] = (
     ),
     ApiFunction(
         name="text.base64_encode",
-        description="Base64-encode text (GSAK's MimeEncode).",
+        description="Base64-encode text (GSAK's MimeEncode) or binary data, "
+                    "e.g. a picture downloaded with "
+                    "`opensak.get_url(url, { binary = true })`.",
         example='print(opensak.text.base64_encode("Zürich"))  -- WsO8cmljaA==',
         since=3,
+        changed=((6, "accepts binary data"),),
+        binary="text",
         bind=lambda rt, lua: helpers.base64_encode,
-        params=(_TEXT,),
+        params=(Param("text", "string", "The text or binary data."),),
         returns=("string", "The Base64 text."),
     ),
     ApiFunction(
@@ -8729,7 +8780,7 @@ API: tuple[ApiFunction, ...] = (
         since=3,
         bind=lambda rt, lua: helpers.base64_decode,
         params=(Param("text", "string", "The Base64 text."),),
-        returns=("string", "The decoded text."),
+        returns=("string", "The decoded text or binary data."),
     ),
     ApiFunction(
         name="text.gc_to_id",

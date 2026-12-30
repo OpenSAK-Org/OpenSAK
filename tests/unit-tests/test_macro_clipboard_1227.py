@@ -164,3 +164,9 @@ def test_read_clipboard_can_be_declared():
 
     assert "read-clipboard" in PERMISSIONS
     assert set(_PERMISSION_KEYS) == set(PERMISSIONS)
+
+
+def test_set_clipboard_replaces_bytes_that_are_not_utf8(host):
+    runtime, _ = _runtime(host)
+    runtime.run('opensak.set_clipboard("Z\\xfcrich")')
+    assert host.clipboard == "Z\ufffdrich"

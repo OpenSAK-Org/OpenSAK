@@ -11,6 +11,7 @@ Most tests treat every address as public (the `public` fixture).
 
 from __future__ import annotations
 
+import base64
 import http.server
 import socket
 import threading
@@ -641,3 +642,9 @@ def test_pause_between_requests_keeps_the_windows_alive(server, public, monkeypa
     run(host, f'opensak.get_url("{url(server, "/")}")\nopensak.get_url("{url(server, "/")}")')
     assert len(waits) == 1 and 0 < waits[0] <= 0.5
     assert host.kept_alive - before >= 1
+
+
+def test_binary_body_can_be_base64_encoded(server, public):
+    source = (f'local b = opensak.get_url("{url(server, "/binary")}", {{ binary = true }})\n'
+              "print(opensak.text.base64_encode(b))")
+    assert run(Host(), source) == [base64.b64encode(bytes(range(256))).decode("ascii")]
