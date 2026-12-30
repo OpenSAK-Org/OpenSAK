@@ -448,7 +448,10 @@ def format_coordinate(lat: float, lon: float, fmt: Any = None) -> str:
 
 
 def lua_tostring(value: Any) -> str:
-    """What Lua's tostring() gives for a nil, boolean, number or string."""
+    """What Lua's tostring() gives for a nil, boolean, number or string; in
+    a string that is not UTF-8 (bytes), invalid bytes are replaced."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
     if value is None:
         return "nil"
     if value is True:

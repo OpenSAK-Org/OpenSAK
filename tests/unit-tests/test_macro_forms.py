@@ -686,6 +686,15 @@ def test_an_error_in_a_callback_stops_the_macro_with_its_line():
     assert host.shown[0].closer is None
 
 
+def test_a_binary_error_message_in_a_callback_is_shown():
+    host = UIHost(lambda c: c.change("a", "x"))
+    with pytest.raises(MacroError, match=r"m\.lua:3: a\ufffd"):
+        _run(host, r"""
+            opensak.form{ fields = { { type = "text", id = "a",
+              on_change = function(f) error("a\xff") end } } }
+        """)
+
+
 @pytest.mark.parametrize("call, message", [
     ('f:get("nope")', "no field with id nope"),
     ('f.get("a")', "with a colon"),

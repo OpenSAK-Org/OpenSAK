@@ -224,3 +224,28 @@ def test_xpcall_handler_of_the_macro_shows_its_own_variables():
                     "  opensak.log_vars()\nend, 'oops'))")
     assert out == ["false"]
     assert log == ['-- variables at macro:2\nmessage = "oops"']
+
+
+# ── strings that are not UTF-8 (#1517) ───────────────────────────────────────
+
+
+def test_binary_strings_in_every_kind_of_variable():
+    assert _vars('local up = "u\\xff"\n'
+                 'g, _G["k\\xff"] = { "g\\xff" }, 1\n'
+                 'local function f(...)\n'
+                 '  local data, none = "a\\xff"\n'
+                 '  local copy = up\n'
+                 '  opensak.log_vars({ globals = true })\n'
+                 'end\n'
+                 'f("v\\xff", nil, 2)') == [
+        "-- variables at macro:6",
+        r'data = "a\255"',
+        "none = nil",
+        r'copy = "u\255"',
+        r'... = "v\255", nil, 2',
+        "-- upvalues",
+        r'up = "u\255"',
+        "-- globals",
+        r'g = { "g\255" }',
+        r'["k\255"] = 1',
+    ]

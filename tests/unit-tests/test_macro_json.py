@@ -279,3 +279,8 @@ def test_a_document_that_fits_is_not_refused():
         print(#v, v[50000].code)
     """
     assert _run(source) == ["50000\tGC50000"]
+
+
+def test_decode_of_binary_data_is_a_clear_error():
+    with pytest.raises(MacroError, match="opensak.json.decode: the text is not valid UTF-8"):
+        _run('opensak.json.decode("[\\"\\xff\\"]")')
