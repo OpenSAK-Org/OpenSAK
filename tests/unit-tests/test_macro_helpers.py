@@ -1,6 +1,7 @@
 """tests/unit-tests/test_macro_helpers.py — opensak.coords, .re, .text, .date,
 version() and sleep(): the pure helpers of the Lua macro API."""
 
+import base64
 import threading
 import time
 from datetime import datetime, timezone
@@ -471,6 +472,25 @@ def test_base64_round_trip():
 def test_base64_from_lua():
     out = _run('print(opensak.text.base64_decode(opensak.text.base64_encode("Zürich")))')
     assert out == ["Zürich"]
+
+
+@pytest.mark.parametrize("data", [
+    b"\xff\x00", b"\x00\x80", b"\xc3", b"\xed\xa0\x80", b"ok \xc3\xbc \xfc",
+    b"\xff\xd8\xff\xe0\x00\x10JFIF", bytes(range(256)),
+])
+def test_base64_of_binary_data_from_lua(data):
+    # lupa decodes strings passed to Python as UTF-8, which failed here.
+    literal = "".join(f"\\x{b:02x}" for b in data)
+    encoded = base64.b64encode(data).decode("ascii")
+    out = _run(f'local data = "{literal}"\n'
+               "local text = opensak.text.base64_encode(data)\n"
+               "print(text, opensak.text.base64_decode(text) == data)")
+    assert out == [f"{encoded}\ttrue"]
+
+
+def test_base64_encode_error_names_the_macro_line():
+    with pytest.raises(MacroError, match=r":2: opensak\.text\.base64_encode"):
+        _run("\nopensak.text.base64_encode(12)")
 
 
 def test_re_escape_matches_literally():

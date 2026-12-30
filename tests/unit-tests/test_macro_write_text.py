@@ -177,3 +177,13 @@ def test_write_text_size_limit(monkeypatch):
     monkeypatch.setattr("opensak.macro.runtime.MAX_WRITE_BYTES", 10)
     with pytest.raises(MacroError, match="larger than"):
         _run('opensak.write_text(opensak.temp_dir() .. "/big.txt", string.rep("x", 11))')
+
+
+# ── Binary data ──────────────────────────────────────────────────────────────
+
+def test_write_text_writes_binary_data_byte_for_byte(tmp_path):
+    target = tmp_path / "a.txt"
+    _run(f'opensak.write_text("{_lua_path(target)}", "\\xff\\x00\\n")\n'
+         f'opensak.write_text("{_lua_path(target)}", "Z\\xfcrich", {{ append = true }})',
+         folder_permissions=_rw(tmp_path))
+    assert target.read_bytes() == b"\xff\x00\nZ\xfcrich"
