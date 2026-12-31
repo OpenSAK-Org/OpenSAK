@@ -89,6 +89,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Karte zurückholen",
     "toolbar_popout_map_tooltip":   "Karte in eigenes Fenster (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Karte zurück ins Hauptfenster (Ctrl+Shift+M)",
+    "action_split_format":          "&Splitscreen-Format",
+    "toolbar_split_format_tooltip": "Splitscreen: was unter der Cacheliste angezeigt wird",
+    "split_format_tabs":            "Reiter und Karte",
+    "split_format_full":            "Alle Details",
+    "split_format_map":             "Nur Karte",
+    "split_format_description":     "Nur Beschreibung",
+    "split_format_logs":            "Logs vollständig",
+    "split_format_logs_short":      "Logs kurz",
+    "split_format_list":            "Nur Cacheliste",
     "map_popout_title":             "OpenSAK – Karte",
 
     # Tools menu

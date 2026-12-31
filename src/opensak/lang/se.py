@@ -89,6 +89,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Docka tillbaka karta",
     "toolbar_popout_map_tooltip":   "Koppla loss kartan till eget fönster (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Docka tillbaka kartan (Ctrl+Shift+M)",
+    "action_split_format":          "Format för &delad skärm",
+    "toolbar_split_format_tooltip": "Delad skärm: vad som visas under cachelistan",
+    "split_format_tabs":            "Flikar och karta",
+    "split_format_full":            "Alla detaljer",
+    "split_format_map":             "Endast karta",
+    "split_format_description":     "Endast beskrivning",
+    "split_format_logs":            "Fullständiga loggar",
+    "split_format_logs_short":      "Korta loggar",
+    "split_format_list":            "Endast cachelista",
     "map_popout_title":             "OpenSAK — Karta",
 
     # Tools menu

@@ -89,6 +89,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Dok kort tilbage",
     "toolbar_popout_map_tooltip":   "Pop kort ud i eget vindue (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Dok kort tilbage i hovedvinduet (Ctrl+Shift+M)",
+    "action_split_format":          "&Splitscreen-format",
+    "toolbar_split_format_tooltip": "Splitscreen: hvad der vises under cachelisten",
+    "split_format_tabs":            "Faner og kort",
+    "split_format_full":            "Alle detaljer",
+    "split_format_map":             "Kun kort",
+    "split_format_description":     "Kun beskrivelse",
+    "split_format_logs":            "Fulde logs",
+    "split_format_logs_short":      "Korte logs",
+    "split_format_list":            "Kun cacheliste",
     "map_popout_title":             "OpenSAK — Kort",
 
     # Funktioner-menu

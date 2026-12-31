@@ -91,6 +91,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Zadokuj mapę z powrotem",
     "toolbar_popout_map_tooltip":   "Otwórz mapę w osobnym oknie (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Zadokuj mapę z powrotem do głównego okna (Ctrl+Shift+M)",
+    "action_split_format":          "Format po&dzielonego ekranu",
+    "toolbar_split_format_tooltip": "Podzielony ekran: co jest widoczne pod listą skrzynek",
+    "split_format_tabs":            "Karty i mapa",
+    "split_format_full":            "Wszystkie szczegóły",
+    "split_format_map":             "Tylko mapa",
+    "split_format_description":     "Tylko opis",
+    "split_format_logs":            "Pełne logi",
+    "split_format_logs_short":      "Skrócone logi",
+    "split_format_list":            "Tylko lista skrzynek",
     "map_popout_title":             "OpenSAK — Mapa",
 
     # Tools menu

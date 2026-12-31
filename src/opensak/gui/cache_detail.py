@@ -9,7 +9,7 @@ import html
 import re
 import sqlite3
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 from opensak.utils.constants import ATTRIBUTES, FOUND_LOG_TYPES, LOG_COLOURS
 from opensak.utils.log_dates import is_own_log, shown_log_date
@@ -26,13 +26,13 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 import logging
 
 from opensak.db import custom_fields
-from opensak.db.models import Cache
+from opensak.db.models import Attribute, Cache, Log
 from opensak.gui.custom_field_format import format_value as format_custom_value
 from opensak.gui.custom_field_format import is_true, toggles as toggles_custom
 from opensak.lang import tr
 from opensak.utils import flags
 from opensak.coords import format_coords
-from opensak.gui.settings import get_settings
+from opensak.gui.settings import AppSettings, get_settings
 from opensak.gui.date_format import format_date
 from opensak.gui.theme import hint_style, hint_text_color
 from opensak.gui.icon_provider import (
@@ -90,6 +90,39 @@ def _convert_markdown_links(text: str) -> str:
     genkender (http/https) bliver til <a> tags.
     """
     return _MD_LINK_RE.sub(r'<a href="\2">\1</a>', text)
+
+
+def log_day(log: Log, found_date: Optional[datetime], dnf_date: Optional[datetime],
+            settings: AppSettings) -> Optional[date]:
+    """The day to show for *log*, given the found / DNF date of its cache.
+
+    Issue #875: the date the log was most likely written for, read in local
+    time for the user's own logs — the same date the found/DNF date columns
+    show. The stored timestamp is unchanged.
+    Issue #1416: an own log at midnight UTC follows the found / DNF date the
+    importer derived for it (see shown_log_date())."""
+    if log.log_type in FOUND_LOG_TYPES:
+        stored = found_date
+    elif log.log_type == "Didn't find it":
+        stored = dnf_date
+    else:
+        stored = None
+    return shown_log_date(
+        log.log_date,
+        own=is_own_log(log.finder_id, log.finder,
+                       settings.gc_finder_id, settings.gc_username),
+        stored_day=stored.date() if stored else None,
+    )
+
+
+def attribute_name(attr: Attribute) -> str:
+    """Issue #1445: the attribute's name in the UI language, looked up by
+    its Groundspeak id — the name stored from the GPX file is English.
+    That stored name (or the bare id) only for an id OpenSAK doesn't know."""
+    key = _ATTRIBUTE_KEYS.get(attr.attribute_id)
+    if key:
+        return tr(key)
+    return attr.name or str(attr.attribute_id)
 
 
 def _open_http_link(url: QUrl) -> None:
@@ -180,6 +213,10 @@ class CacheDetailPanel(QWidget):
     custom_values_changed = Signal(str)     # gc_code — a custom check box was saved (#1241)
     waypoints_tab_shown = Signal(str)       # JSON: [{lat, lon, prefix, wp_type, name}, ...]
     waypoints_tab_hidden = Signal()
+    # #674: the split-screen view follows what this panel shows, also while
+    # the panel itself is hidden.
+    cache_shown = Signal(object)            # Cache
+    cleared = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -347,6 +384,8 @@ class CacheDetailPanel(QWidget):
         # så ingen Chromium startes — setHtml()-API'et er identisk.
         from opensak.gui._headless import webengine_disabled
         self._desc_view: QWebEngineView | QTextBrowser
+        self._desc_html = ""
+        self._desc_active = True
         if webengine_disabled():
             self._desc_view = QTextBrowser()
             self._desc_page = None
@@ -661,7 +700,7 @@ class CacheDetailPanel(QWidget):
         self._country_lbl.setText("—")
         self._coords_lbl.setText("—")
         self._placed_lbl.setText("")
-        self._desc_view.setHtml("")
+        self._show_description("")
         self._hint_browser.setPlainText("")
         self._log_browser.setHtml("")
         self._wp_browser.setPlainText("")
@@ -683,6 +722,7 @@ class CacheDetailPanel(QWidget):
         self._clear_custom()
         self._tabs.setTabVisible(self._custom_tab, False)
         self.waypoints_tab_hidden.emit()
+        self.cleared.emit()
 
     def show_cache(self, cache: Cache) -> None:
         """Populate the panel with data from *cache*."""
@@ -758,26 +798,26 @@ class CacheDetailPanel(QWidget):
         # Description — renderes via QWebEngineView så billeder og CJK-fonte virker
         if cache.long_description:
             if cache.long_desc_html:
-                self._desc_view.setHtml(_wrap_html(cache.long_description))
+                self._show_description(_wrap_html(cache.long_description))
             else:
                 # Issue #803: plain-text descriptions must be HTML-escaped
                 # before being embedded in <pre> — an unescaped stray '<',
                 # '>' or '&' (e.g. "N < 5 caches", "R&D") is otherwise
                 # misinterpreted as markup instead of being shown literally.
-                self._desc_view.setHtml(_wrap_html(
+                self._show_description(_wrap_html(
                     f"<pre style='white-space:pre-wrap;font-family:sans-serif'>"
                     f"{html.escape(cache.long_description)}</pre>"
                 ))
         elif cache.short_description:
             if cache.short_desc_html:
-                self._desc_view.setHtml(_wrap_html(cache.short_description))
+                self._show_description(_wrap_html(cache.short_description))
             else:
-                self._desc_view.setHtml(_wrap_html(
+                self._show_description(_wrap_html(
                     f"<pre style='white-space:pre-wrap;font-family:sans-serif'>"
                     f"{html.escape(cache.short_description)}</pre>"
                 ))
         else:
-            self._desc_view.setHtml(_wrap_html(
+            self._show_description(_wrap_html(
                 f"<p style='color:{hint_text_color()}'>{tr('detail_no_description')}</p>"
             ))
 
@@ -825,6 +865,21 @@ class CacheDetailPanel(QWidget):
 
         # Custom fields
         self._render_custom(cache.gc_code)
+
+        self.cache_shown.emit(cache)
+
+    def _show_description(self, page: str) -> None:
+        self._desc_html = page
+        if self._desc_active:
+            self._desc_view.setHtml(page)
+
+    def set_description_active(self, active: bool) -> None:
+        """#674: while another split-screen format hides this panel, don't
+        load the description (and its images from the web) a second time."""
+        if active == self._desc_active:
+            return
+        self._desc_active = active
+        self._desc_view.setHtml(self._desc_html if active else "")
 
     def refresh_custom(self, gc_code: str) -> None:
         """Show the custom values of *gc_code* again if it is the cache shown
@@ -908,24 +963,8 @@ class CacheDetailPanel(QWidget):
         parts = []
         for log in logs:
             colour = colours.get(log.log_type, "#555555")
-            # Issue #875: the date the log was most likely written for, read
-            # in local time for the user's own logs — the same date the
-            # found/DNF date columns show. The stored timestamp is unchanged.
-            # Issue #1416: an own log at midnight UTC follows the found / DNF
-            # date the importer derived for it (see shown_log_date()).
-            if log.log_type in FOUND_LOG_TYPES:
-                stored = found_date
-            elif log.log_type == "Didn't find it":
-                stored = dnf_date
-            else:
-                stored = None
-            log_day = shown_log_date(
-                log.log_date,
-                own=is_own_log(log.finder_id, log.finder,
-                               settings.gc_finder_id, settings.gc_username),
-                stored_day=stored.date() if stored else None,
-            )
-            date_str = format_date(log_day, settings.date_format) if log_day else "?"
+            day = log_day(log, found_date, dnf_date, settings)
+            date_str = format_date(day, settings.date_format) if day else "?"
             # issue #218 — ingen trunkering: hele logteksten vises (QTextBrowser scroller selv)
             # Logtekst er tredjeparts-indhold: escape først, så kun de
             # markdown-links vi selv genkender bliver til <a> tags
@@ -975,13 +1014,7 @@ class CacheDetailPanel(QWidget):
 
     @staticmethod
     def _attribute_name(attr) -> str:
-        """Issue #1445: the attribute's name in the UI language, looked up by
-        its Groundspeak id — the name stored from the GPX file is English.
-        That stored name (or the bare id) only for an id OpenSAK doesn't know."""
-        key = _ATTRIBUTE_KEYS.get(attr.attribute_id)
-        if key:
-            return tr(key)
-        return attr.name or str(attr.attribute_id)
+        return attribute_name(attr)
 
     def _render_attributes(self, cache: Cache) -> None:
         attrs = sorted(

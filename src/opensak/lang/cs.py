@@ -89,6 +89,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Připojit mapu zpět",
     "toolbar_popout_map_tooltip":   "Odpojit mapu do vlastního okna (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Připojit mapu zpět (Ctrl+Shift+M)",
+    "action_split_format":          "Formát &rozdělené obrazovky",
+    "toolbar_split_format_tooltip": "Rozdělená obrazovka: co se zobrazí pod seznamem keší",
+    "split_format_tabs":            "Karty a mapa",
+    "split_format_full":            "Všechny podrobnosti",
+    "split_format_map":             "Pouze mapa",
+    "split_format_description":     "Pouze popis",
+    "split_format_logs":            "Úplné logy",
+    "split_format_logs_short":      "Krátké logy",
+    "split_format_list":            "Pouze seznam keší",
     "map_popout_title":             "OpenSAK — Mapa",
 
     # Tools menu
