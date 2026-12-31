@@ -91,6 +91,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Volver a acoplar mapa",
     "toolbar_popout_map_tooltip":   "Separar el mapa en su propia ventana (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Volver a acoplar el mapa en la ventana principal (Ctrl+Shift+M)",
+    "action_split_format":          "Formato de pantalla &dividida",
+    "toolbar_split_format_tooltip": "Pantalla dividida: qué se muestra debajo de la lista de cachés",
+    "split_format_tabs":            "Pestañas y mapa",
+    "split_format_full":            "Todos los detalles",
+    "split_format_map":             "Solo mapa",
+    "split_format_description":     "Solo descripción",
+    "split_format_logs":            "Registros completos",
+    "split_format_logs_short":      "Registros breves",
+    "split_format_list":            "Solo lista de cachés",
     "map_popout_title":             "OpenSAK — Mapa",
 
     # Tools menu

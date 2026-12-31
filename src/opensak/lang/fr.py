@@ -89,6 +89,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Réintégrer la carte",
     "toolbar_popout_map_tooltip":   "Détacher la carte (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Réintégrer la carte (Ctrl+Shift+M)",
+    "action_split_format":          "Format de l'écran &partagé",
+    "toolbar_split_format_tooltip": "Écran partagé : ce qui s'affiche sous la liste des caches",
+    "split_format_tabs":            "Onglets et carte",
+    "split_format_full":            "Tous les détails",
+    "split_format_map":             "Carte uniquement",
+    "split_format_description":     "Description uniquement",
+    "split_format_logs":            "Logs complets",
+    "split_format_logs_short":      "Logs abrégés",
+    "split_format_list":            "Liste des caches uniquement",
     "map_popout_title":             "OpenSAK — Carte",
 
     # Tools menu

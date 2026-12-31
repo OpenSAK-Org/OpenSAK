@@ -89,6 +89,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Reintegrar mapa",
     "toolbar_popout_map_tooltip":   "Destacar mapa em janela própria (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Reintegrar mapa na janela principal (Ctrl+Shift+M)",
+    "action_split_format":          "Formato do ecrã &dividido",
+    "toolbar_split_format_tooltip": "Ecrã dividido: o que é mostrado abaixo da lista de caches",
+    "split_format_tabs":            "Separadores e mapa",
+    "split_format_full":            "Todos os detalhes",
+    "split_format_map":             "Apenas mapa",
+    "split_format_description":     "Apenas descrição",
+    "split_format_logs":            "Logs completos",
+    "split_format_logs_short":      "Logs resumidos",
+    "split_format_list":            "Apenas lista de caches",
     "map_popout_title":             "OpenSAK — Mapa",
 
     # Tools menu

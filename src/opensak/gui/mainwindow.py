@@ -7,7 +7,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Optional, cast
 from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence, QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QVBoxLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QStatusBar,
@@ -29,7 +29,10 @@ from opensak.filters.engine import (
 from opensak.gui.cache_table import CacheTableView
 from opensak.gui.cache_detail import CacheDetailPanel
 from opensak.coords import format_coords
-from opensak.gui.settings import get_settings, sort_home_points
+from opensak.gui.settings import (
+    SPLIT_DESCRIPTION, SPLIT_FORMATS, SPLIT_FULL, SPLIT_LIST, SPLIT_LOGS, SPLIT_LOGS_SHORT,
+    SPLIT_MAP, SPLIT_TABS, SPLIT_WAYPOINTS, get_settings, sort_home_points,
+)
 from opensak.lang import tr
 from opensak.gui.theme import hint_style
 from opensak.utils.types import GcCode
@@ -41,6 +44,18 @@ if TYPE_CHECKING:
     from opensak.gui.dialogs.trip_dialog import TripPlannerDialog
 
 logger = logging.getLogger(__name__)
+
+# Issue #674: the name of each split-screen format in the toolbar and menu
+_SPLIT_FORMAT_KEYS: dict[str, str] = {
+    SPLIT_TABS: "split_format_tabs",
+    SPLIT_FULL: "split_format_full",
+    SPLIT_MAP: "split_format_map",
+    SPLIT_DESCRIPTION: "split_format_description",
+    SPLIT_LOGS: "split_format_logs",
+    SPLIT_LOGS_SHORT: "split_format_logs_short",
+    SPLIT_WAYPOINTS: "detail_tab_waypoints",
+    SPLIT_LIST: "split_format_list",
+}
 
 
 class ClickableLabel(QLabel):
@@ -342,6 +357,7 @@ class MainWindow(QMainWindow):
 
         # Bottom container: info bar (fixed) + horisontal splitter (resizable)
         bottom_container = QWidget()
+        self._bottom_container = bottom_container
         bottom_layout = QVBoxLayout(bottom_container)
         bottom_layout.setContentsMargins(0, 0, 0, 0)
         bottom_layout.setSpacing(0)
@@ -396,11 +412,22 @@ class MainWindow(QMainWindow):
         self._map_stack = QStackedWidget()
         self._map_stack.addWidget(self._map_widget)             # index 0
         self._map_stack.addWidget(self._map_disabled_placeholder)  # index 1
-        self._update_map_visibility()
         self._bottom_splitter.addWidget(self._map_stack)
 
         self._bottom_splitter.setSizes([560, 540])
-        bottom_layout.addWidget(self._bottom_splitter)
+
+        # Issue #674: the other split-screen formats show the cache as one
+        # page (SplitView) in place of the tabs and the map.
+        from opensak.gui.split_view import SplitView
+        self._split_view = SplitView()
+        self._detail_panel.cache_shown.connect(self._split_view.show_cache)
+        self._detail_panel.cleared.connect(self._split_view.clear)
+        self._bottom_stack = QStackedWidget()
+        self._bottom_stack.addWidget(self._bottom_splitter)
+        self._bottom_stack.addWidget(self._split_view)
+        bottom_layout.addWidget(self._bottom_stack, 1)
+        self._split_format = get_settings().split_screen_format
+        self._update_map_visibility()
 
         self._splitter.addWidget(bottom_container)
         self._splitter.setSizes([380, 400])
@@ -596,6 +623,21 @@ class MainWindow(QMainWindow):
         self._act_popout_map.triggered.connect(self._toggle_popout_map)
         self._act_popout_map.setVisible(flags.map_popout)
         view_menu.addAction(self._act_popout_map)
+
+        view_menu.addSeparator()
+
+        # Issue #674: split-screen format, also in the toolbar
+        split_menu = view_menu.addMenu(tr("action_split_format"))
+        split_group = QActionGroup(self)
+        self._split_format_actions: dict[str, QAction] = {}
+        for fmt in SPLIT_FORMATS:
+            act = QAction(tr(_SPLIT_FORMAT_KEYS[fmt]), self)
+            act.setCheckable(True)
+            act.setChecked(fmt == self._split_format)
+            act.triggered.connect(lambda _checked=False, f=fmt: self._set_split_format(f))
+            split_group.addAction(act)
+            split_menu.addAction(act)
+            self._split_format_actions[fmt] = act
 
         # ── Funktioner ────────────────────────────────────────────────────────
         tools_menu = menubar.addMenu(tr("menu_tools"))
@@ -948,6 +990,22 @@ class MainWindow(QMainWindow):
         tb.addAction(home_act)
 
         tb.addSeparator()
+
+        # Issue #674: split-screen format
+        self._split_format_combo = QComboBox()
+        self._split_format_combo.setToolTip(tr("toolbar_split_format_tooltip"))
+        self._split_format_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        for fmt in SPLIT_FORMATS:
+            self._split_format_combo.addItem(tr(_SPLIT_FORMAT_KEYS[fmt]), fmt)
+        self._split_format_combo.setCurrentIndex(SPLIT_FORMATS.index(self._split_format))
+        self._split_format_combo.activated.connect(
+            lambda idx: self._set_split_format(SPLIT_FORMATS[idx])
+        )
+        split_format_action = QWidgetAction(self)
+        split_format_action.setDefaultWidget(self._split_format_combo)
+        tb.addAction(split_format_action)
 
         # Maksimér kort
         self._act_tb_maximize_map = QAction("⛶", self)
@@ -1480,6 +1538,8 @@ class MainWindow(QMainWindow):
         hvis nogen af siderne ville blive mindre end _MIN_SPLIT_PANE.
         """
         s = get_settings()
+        if self._split_format == SPLIT_LIST:
+            return  # only the info bar is below the list (#674)
         total_v = self._splitter.height()
         ratio_v = s.splitter_ratio_top
         if total_v > 10:
@@ -1493,6 +1553,14 @@ class MainWindow(QMainWindow):
         else:
             self._splitter.setSizes([380, 400])
 
+        self._restore_bottom_ratio()
+
+    def _restore_bottom_ratio(self) -> None:
+        """The horizontal part: detail panel and map. Only the tabs format
+        shows both (#674); the ratio is applied when it is chosen again."""
+        if self._split_format != SPLIT_TABS:
+            return
+        s = get_settings()
         total_h = self._bottom_splitter.width()
         ratio_h = s.bottom_splitter_ratio_left
         if total_h > 10:
@@ -1508,16 +1576,80 @@ class MainWindow(QMainWindow):
 
     def _save_splitter_ratios(self) -> None:
         """Gem splitter-størrelser som procentandele (issue #62)."""
+        if self._split_format == SPLIT_LIST:
+            return  # only the info bar is below the list (#674)
         s = get_settings()
         sizes_v = self._splitter.sizes()
         total_v = sum(sizes_v)
         if total_v > 0:
             s.splitter_ratio_top = sizes_v[0] / total_v
 
+        self._save_bottom_ratio()
+
+    def _save_bottom_ratio(self) -> None:
+        if (self._split_format != SPLIT_TABS or self._map_popped_out
+                or self._map_maximized):
+            return  # the panel or the map is hidden: no ratio to save
+        s = get_settings()
         sizes_h = self._bottom_splitter.sizes()
         total_h = sum(sizes_h)
         if total_h > 0:
             s.bottom_splitter_ratio_left = sizes_h[0] / total_h
+
+    def _set_split_format(self, fmt: str) -> None:
+        """Issue #674: switch what the split screen shows, and remember it."""
+        self._split_format_combo.setCurrentIndex(SPLIT_FORMATS.index(fmt))
+        self._split_format_actions[fmt].setChecked(True)
+        if fmt == self._split_format:
+            return
+        if self._map_maximized:
+            self._toggle_maximize_map()
+        previous = self._split_format
+        self._save_splitter_ratios()
+        self._split_format = fmt
+        get_settings().split_screen_format = fmt
+        # Read again: the note may have been edited in the panel meanwhile.
+        gc_code = self._detail_panel.current_gc_code
+        full = self._load_full_cache(gc_code) if gc_code else None
+        self._update_split_layout()
+        if full is not None:
+            self._detail_panel.show_cache(full)
+        if previous == SPLIT_LIST:
+            self._restore_splitter_ratios()
+        else:
+            self._restore_bottom_ratio()
+
+    def _update_split_layout(self) -> None:
+        """Issue #674: put the detail panel, the map and the page view where
+        the split-screen format wants them, given whether the map is
+        maximized, popped out or switched off."""
+        fmt = self._split_format
+        as_page = fmt not in (SPLIT_TABS, SPLIT_MAP, SPLIT_LIST) and not self._map_maximized
+        map_on_page = (as_page and fmt == SPLIT_FULL and not self._map_popped_out
+                       and get_settings().map_enabled)
+        # "Map only" with the map in its own window: show the tabs, not nothing.
+        show_tabs = not self._map_maximized and (
+            fmt == SPLIT_TABS or (fmt == SPLIT_MAP and self._map_popped_out))
+
+        if map_on_page:
+            self._split_view.attach_map(self._map_stack)
+        elif self._split_view.has_map:
+            self._split_view.detach_map()
+            self._bottom_splitter.insertWidget(1, self._map_stack)
+        if not map_on_page:
+            self._map_stack.setVisible(not self._map_popped_out)
+        self._detail_panel.setVisible(show_tabs)
+        self._detail_panel.set_description_active(show_tabs)
+        self._split_view.set_format(fmt if as_page else None)
+        self._bottom_stack.setCurrentWidget(
+            self._split_view if as_page else self._bottom_splitter)
+
+        # "Cache list only": the info bar stays, at its own height.
+        list_only = fmt == SPLIT_LIST and not self._map_maximized
+        self._bottom_stack.setVisible(not list_only)
+        self._bottom_container.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed if list_only else QSizePolicy.Policy.Preferred)
 
     def _toggle_maximize_map(self) -> None:
         """Toggle map between maximized (full window) and normal panel layout."""
@@ -1527,12 +1659,12 @@ class MainWindow(QMainWindow):
             # Restore previous layout
             self._cache_table.setVisible(True)
             self._info_bar.setVisible(True)
-            self._detail_panel.setVisible(True)
             if self._pre_maximize_splitter_sizes:
                 self._splitter.setSizes(self._pre_maximize_splitter_sizes)
+            self._map_maximized = False
+            self._update_split_layout()
             if self._pre_maximize_bottom_sizes:
                 self._bottom_splitter.setSizes(self._pre_maximize_bottom_sizes)
-            self._map_maximized = False
             self._act_maximize_map.setText(tr("action_maximize_map"))
             self._act_tb_maximize_map.setText("⛶")
             self._act_tb_maximize_map.setToolTip(tr("toolbar_maximize_map_tooltip"))
@@ -1542,12 +1674,12 @@ class MainWindow(QMainWindow):
             self._pre_maximize_bottom_sizes = self._bottom_splitter.sizes()
             self._cache_table.setVisible(False)
             self._info_bar.setVisible(False)
-            self._detail_panel.setVisible(False)
+            self._map_maximized = True
+            self._update_split_layout()
             total_v = sum(self._splitter.sizes())
             self._splitter.setSizes([0, total_v])
             total_h = sum(self._bottom_splitter.sizes())
             self._bottom_splitter.setSizes([0, total_h])
-            self._map_maximized = True
             self._act_maximize_map.setText(tr("action_restore_map"))
             self._act_tb_maximize_map.setText("◻")
             self._act_tb_maximize_map.setToolTip(tr("toolbar_restore_map_tooltip"))
@@ -1578,7 +1710,7 @@ class MainWindow(QMainWindow):
 
         self._map_popped_out = True
         # Hide the map stack so the detail panel expands to fill the bottom
-        self._map_stack.hide()
+        self._update_split_layout()
         self._act_popout_map.setText(tr("action_dock_map"))
         self._act_tb_popout_map.setText("↩")
         self._act_tb_popout_map.setToolTip(tr("toolbar_dock_map_tooltip"))
@@ -1606,7 +1738,6 @@ class MainWindow(QMainWindow):
         self._update_map_visibility()
         self._map_widget.setMinimumWidth(300)
         self._map_widget.show()
-        self._map_stack.show()
 
         if self._map_popout_window:
             self._map_popout_window.close()
@@ -1691,6 +1822,9 @@ class MainWindow(QMainWindow):
         map_widget = getattr(self, "_map_widget", None)
         if map_widget is not None:
             map_widget._cleanup_webengine()
+        split_view = getattr(self, "_split_view", None)
+        if split_view is not None:
+            split_view.cleanup_webengine()
         super().closeEvent(event)
 
     def _on_exit_backup_done(self, close: bool) -> None:
@@ -2523,6 +2657,7 @@ class MainWindow(QMainWindow):
         widget the stack shows, no map reload involved.
         """
         self._map_stack.setCurrentIndex(0 if get_settings().map_enabled else 1)
+        self._update_split_layout()
 
     def _open_settings(self) -> None:
         if self._trip_planner_active():

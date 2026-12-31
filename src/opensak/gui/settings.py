@@ -21,6 +21,21 @@ MAP_CLUSTER_RADII: tuple[int, ...] = (10, 20, 40, 50, 80, 100)
 MAP_CLUSTER_RADIUS_DEFAULT = 40
 MAP_LABEL_MODES: tuple[str, ...] = ("off", "name", "gc_code")
 
+# Issue #674: what the split screen under the cache list shows. "tabs" is the
+# detail panel next to the map; the others follow GSAK's split-screen formats.
+SPLIT_TABS = "tabs"
+SPLIT_FULL = "full"
+SPLIT_MAP = "map"
+SPLIT_DESCRIPTION = "description"
+SPLIT_LOGS = "logs"
+SPLIT_LOGS_SHORT = "logs_short"
+SPLIT_WAYPOINTS = "waypoints"
+SPLIT_LIST = "list"  # nothing: the cache list has the whole window
+SPLIT_FORMATS: tuple[str, ...] = (
+    SPLIT_TABS, SPLIT_FULL, SPLIT_MAP, SPLIT_DESCRIPTION,
+    SPLIT_LOGS, SPLIT_LOGS_SHORT, SPLIT_WAYPOINTS, SPLIT_LIST,
+)
+
 # Issue #1443: icon sets for cache type icons, chosen on Settings → General.
 # "official" uses Geocaching.com's own icons (used with permission, see
 # opensak.legal); "classic" uses OpenSAK's own icons, which the user can
@@ -568,6 +583,18 @@ class AppSettings:
     @map_single_cache.setter
     def map_single_cache(self, value: bool) -> None:
         get_store().set("display.map_single_cache", bool(value))
+
+    @property
+    def split_screen_format(self) -> str:
+        """Issue #674: one of SPLIT_FORMATS. Default "tabs", so the main
+        window looks as before."""
+        val = get_store().get("display.split_screen_format", SPLIT_TABS)
+        return val if val in SPLIT_FORMATS else SPLIT_TABS
+
+    @split_screen_format.setter
+    def split_screen_format(self, value: str) -> None:
+        get_store().set("display.split_screen_format",
+                        value if value in SPLIT_FORMATS else SPLIT_TABS)
 
     @property
     def map_labels(self) -> str:

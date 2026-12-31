@@ -80,6 +80,7 @@ paid features. Ever.
 
 ### Cache Details
 - 📋 **Cache details** — description, hints, logs, attributes, personal notes, and child waypoints, each in their own tab
+- 🪟 **Split screen formats** — show everything about a cache on one scrolling page with the map, or only the map, description, logs or waypoints, or just the cache list
 - 🔓 **ROT13 hint decoding** — one click to decode / re-hide the hint
 - 🔍 **Search in logs** — real-time search with match highlighting; links in log text are clickable
 - 📝 **Personal notes** — your own free-text notes per cache, round-trippable with GSAK (`gsak:UserNote`)

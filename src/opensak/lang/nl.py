@@ -92,6 +92,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Kaart terugplaatsen",
     "toolbar_popout_map_tooltip":   "Kaart in eigen venster (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Kaart terug in hoofdvenster (Ctrl+Shift+M)",
+    "action_split_format":          "Indeling &gesplitst scherm",
+    "toolbar_split_format_tooltip": "Gesplitst scherm: wat er onder de cachelijst wordt getoond",
+    "split_format_tabs":            "Tabbladen en kaart",
+    "split_format_full":            "Alle details",
+    "split_format_map":             "Alleen kaart",
+    "split_format_description":     "Alleen beschrijving",
+    "split_format_logs":            "Volledige logs",
+    "split_format_logs_short":      "Korte logs",
+    "split_format_list":            "Alleen cachelijst",
     "map_popout_title":             "OpenSAK — Kaart",
 
     # Tools menu

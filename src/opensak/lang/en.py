@@ -89,6 +89,15 @@ STRINGS: dict[str, str] = {
     "action_dock_map":              "↩  &Dock map back",
     "toolbar_popout_map_tooltip":   "Pop out map to own window (Ctrl+Shift+M)",
     "toolbar_dock_map_tooltip":     "Dock map back into main window (Ctrl+Shift+M)",
+    "action_split_format":          "&Split screen format",
+    "toolbar_split_format_tooltip": "Split screen: what is shown below the cache list",
+    "split_format_tabs":            "Tabs and map",
+    "split_format_full":            "All details",
+    "split_format_map":             "Map only",
+    "split_format_description":     "Description only",
+    "split_format_logs":            "Full logs",
+    "split_format_logs_short":      "Short logs",
+    "split_format_list":            "Cache list only",
     "map_popout_title":             "OpenSAK — Map",
 
     # Tools menu
