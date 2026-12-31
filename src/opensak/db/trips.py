@@ -2,7 +2,8 @@
 src/opensak/db/trips.py — saved trips: ordered lists of stops (#1525).
 
 A trip is a named list of stops in the order they are visited. A stop is a
-cache or a child waypoint of a cache (a parking area, a trailhead, …).
+cache, a child waypoint of a cache (a parking area, a trailhead, …) or a point
+of its own (a home point, a typed coordinate).
 
 A cache has one stop: itself, or one of its parking areas instead. Either way
 it is "on the trip" (Trip.cache_codes), and is exported.
@@ -40,6 +41,7 @@ from typing import Any, Iterable, Optional
 
 from opensak.db import companion, db_settings
 from opensak.geodesy import distance_km
+from opensak.route_order import Distances, LatLon, StraightLine, short_order
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +51,7 @@ STOPS_TABLE = "trip_stops"
 
 KIND_CACHE = "cache"
 KIND_WAYPOINT = "waypoint"
+KIND_POINT = "point"
 
 # A trip is a day out or a holiday, not a database: the limit keeps the
 # planner's table small.
@@ -58,8 +61,6 @@ _CHUNK = 500
 
 _PARKING_TYPES = ("parking area", "parking")
 
-# 'point' is reserved for stops without a cache (a home point, a typed
-# coordinate): SQLite can't change a CHECK later without rebuilding the table.
 _SCHEMA = (
     f"""CREATE TABLE IF NOT EXISTS {TRIPS_TABLE} (
         id TEXT PRIMARY KEY,
@@ -70,7 +71,7 @@ _SCHEMA = (
     f"""CREATE TABLE IF NOT EXISTS {STOPS_TABLE} (
         trip_id TEXT NOT NULL REFERENCES {TRIPS_TABLE}(id) ON DELETE CASCADE,
         position INTEGER NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('{KIND_CACHE}', '{KIND_WAYPOINT}', 'point')),
+        kind TEXT NOT NULL CHECK (kind IN ('{KIND_CACHE}', '{KIND_WAYPOINT}', '{KIND_POINT}')),
         gc_code TEXT,
         name TEXT,
         prefix TEXT,
@@ -89,12 +90,15 @@ _TABLES = {TRIPS_TABLE: "Trips", STOPS_TABLE: "Stops of the trips"}
 @dataclass(frozen=True)
 class TripStop:
     kind: str
-    gc_code: str            # of the cache, or of the waypoint's parent cache
-    # Of the waypoint; of a cache only what to show once it is missing.
+    # Of the cache, or of the waypoint's parent cache. A point has none, but
+    # for the way back to a cache or waypoint (see Trip.is_round_trip).
+    gc_code: str
+    # Of the waypoint or point; of a cache only what to show once it is missing.
     name: str = ""
     # Waypoint stops only.
     prefix: str = ""
     wp_type: str = ""
+    # Not of a cache.
     lat: Optional[float] = None
     lon: Optional[float] = None
 
@@ -105,6 +109,10 @@ class TripStop:
     @property
     def is_waypoint(self) -> bool:
         return self.kind == KIND_WAYPOINT
+
+    @property
+    def is_point(self) -> bool:
+        return self.kind == KIND_POINT
 
     @property
     def is_parking(self) -> bool:
@@ -128,17 +136,19 @@ class TripStop:
     @property
     def _row(self) -> tuple[Any, ...]:
         """The columns of STOPS_TABLE from ``kind`` on."""
-        return (self.kind, self.gc_code, self.name, self.prefix, self.wp_type, self.lat, self.lon)
+        return (self.kind, self.gc_code or None, self.name, self.prefix, self.wp_type, self.lat, self.lon)
 
     @classmethod
     def _from_row(cls, row: tuple[Any, ...]) -> Optional["TripStop"]:
         """The stop stored as *row*, or None for one this version can't use."""
         kind, gc_code, name, prefix, wp_type, lat, lon = row
-        if not gc_code or kind not in (KIND_CACHE, KIND_WAYPOINT):
+        if kind not in (KIND_CACHE, KIND_WAYPOINT, KIND_POINT):
             return None
-        if kind == KIND_WAYPOINT and (lat is None or lon is None):
+        if not gc_code and kind != KIND_POINT:
             return None
-        return cls(kind, gc_code, name or "", prefix or "", wp_type or "", lat, lon)
+        if kind != KIND_CACHE and (lat is None or lon is None):
+            return None
+        return cls(kind, gc_code or "", name or "", prefix or "", wp_type or "", lat, lon)
 
 
 def is_parking_type(wp_type: Optional[str]) -> bool:
@@ -152,6 +162,11 @@ def waypoint_stop(gc_code: str, wp: Any) -> Optional[TripStop]:
         return None
     return TripStop(KIND_WAYPOINT, gc_code, wp.name or "", wp.prefix or "",
                     wp.wp_type or "", wp.latitude, wp.longitude)
+
+
+def point_stop(name: str, lat: float, lon: float) -> TripStop:
+    """A stop that belongs to no cache."""
+    return TripStop(KIND_POINT, "", name, lat=lat, lon=lon)
 
 
 # ── Trips ─────────────────────────────────────────────────────────────────────
@@ -197,6 +212,20 @@ class Trip:
         return next((i for i, s in enumerate(self.stops)
                      if s.stands_for_cache and s.gc_code == gc_code), None)
 
+    @property
+    def is_round_trip(self) -> bool:
+        """True if the last stop is the way back to the first one."""
+        if len(self.stops) < 2 or not self.stops[-1].is_point:
+            return False
+        first, last = self.stops[0], self.stops[-1]
+        if first.is_cache:
+            return first.gc_code == last.gc_code
+        return (first.lat, first.lon) == (last.lat, last.lon)
+
+    def _new_end(self) -> int:
+        """Where a stop is added: at the end, but before the way back."""
+        return len(self.stops) - self.is_round_trip
+
     def add_caches(self, gc_codes: Iterable[str], with_parking: bool) -> AddResult:
         """Add caches of the active database at the end, in the given order.
 
@@ -219,7 +248,7 @@ class Trip:
                 continue
             own = [i for i, s in enumerate(self.stops)
                    if s.is_waypoint and s.gc_code == code]
-            at = own[-1] + 1 if own else len(self.stops)
+            at = own[-1] + 1 if own else self._new_end()
             parking = place.nearest_parking() if with_parking else None
             self.stops.insert(at, parking or TripStop(KIND_CACHE, code, place.name))
             result.caches += 1
@@ -241,12 +270,20 @@ class Trip:
                 result.over_limit += 1
             else:
                 if row is None:
-                    row = len(self.stops)
+                    row = self._new_end()
                 elif self.stops[row].is_parking:
                     row += 1
                 self.stops.insert(row, stop)
                 result.waypoints += 1
         return result
+
+    def add_point(self, stop: TripStop) -> bool:
+        """Add a point; False if the trip is full. The same one may be on the
+        trip more than once: a hotel is left and returned to."""
+        if len(self.stops) >= MAX_STOPS:
+            return False
+        self.stops.insert(self._new_end(), stop)
+        return True
 
     def use_parking(self) -> int:
         """Put the nearest parking area in place of every cache that has one;
@@ -504,20 +541,103 @@ def route_points(trip: Trip) -> list[dict[str, Any]]:
     The number is the stop's place in the trip, as in the planner's table, so
     a stop that can't be shown (its cache is missing) leaves a gap.
     """
-    places = _load_places(trip.cache_codes())
-    points = []
-    for number, stop in enumerate(trip.stops, start=1):
+    return [
+        {"number": number, "lat": place[0], "lon": place[1], "gc_code": stop.gc_code,
+         "name": place[2], "is_cache": stop.is_cache}
+        for number, (stop, place) in enumerate(zip(trip.stops, located(trip.stops)), start=1)
+        if place is not None
+    ]
+
+
+def located(stops: list[TripStop]) -> list[Optional[tuple[float, float, str]]]:
+    """Latitude, longitude (corrected ones if set) and name of each stop;
+    None for one without coordinates or whose cache is missing."""
+    places = _load_places([s.gc_code for s in stops if s.is_cache])
+    result: list[Optional[tuple[float, float, str]]] = []
+    for stop in stops:
         lat, lon, name = stop.lat, stop.lon, stop.name
         if stop.is_cache:
             place = places.get(stop.gc_code)
-            if place is None:
-                continue
-            lat, lon, name = place.lat, place.lon, place.name
-        if not lat or not lon:
-            continue
-        points.append({"number": number, "lat": lat, "lon": lon, "gc_code": stop.gc_code,
-                       "name": name, "is_cache": stop.is_cache})
-    return points
+            lat, lon, name = (place.lat, place.lon, place.name) if place else (None, None, "")
+        result.append((lat, lon, name) if lat and lon else None)
+    return result
+
+
+# ── Shortest order ────────────────────────────────────────────────────────────
+
+def sort_by_distance(trip: Trip, start: int, end: Optional[int] = None,
+                     round_trip: bool = False,
+                     distances: Optional[Distances] = None) -> tuple[float, float]:
+    """
+    Put the stops in a short order (route_order.py), by straight-line distance
+    or by *distances*, e.g. from routing.fetch().
+
+    The stop at index *start* becomes the first, the one at *end* the last;
+    without *end* the trip may end anywhere. *round_trip* adds the way back
+    to the start as a last stop; one that is there already is replaced.
+    Waypoints next to their cache stay with it, in their order. Stops that
+    can't be located go to the end.
+
+    Returns the length in km with these ends, in the old and the new order.
+    """
+    distances = distances or StraightLine()
+    stops = trip.stops[:-1] if trip.is_round_trip else list(trip.stops)
+    places = located(stops)
+    if places[start] is None or (end is not None and places[end] is None):
+        raise ValueError("the start and the end need coordinates")
+    if end == start:
+        end, round_trip = None, True
+
+    groups = _groups(stops, [i for i, place in enumerate(places) if place], start, end)
+    first = next(g for g in groups if g[0] == start)
+    last = next((g for g in groups if g[-1] == end), None)
+    given = [first, *(g for g in groups if g is not first and g is not last)]
+    if last is not None:
+        given.append(last)
+
+    def coords(i: int) -> LatLon:
+        place = places[i]
+        assert place is not None
+        return place[0], place[1]
+
+    def length(ordered: list[list[int]]) -> float:
+        path = [coords(i) for group in ordered for i in group]
+        if round_trip:
+            path.append(coords(start))
+        return sum(distances.km(a, b) for a, b in zip(path, path[1:]))
+
+    cost = distances.matrix([coords(g[-1]) for g in given], [coords(g[0]) for g in given])
+    order = short_order(cost, fixed_end=last is not None, round_trip=round_trip)
+    best = [given[i] for i in order]
+
+    new = [stops[i] for group in best for i in group]
+    unknown = [s for s, place in zip(stops, places) if place is None]
+    at = len(new) - (end is not None)
+    new[at:at] = unknown
+    if round_trip:
+        lat, lon = coords(start)
+        name = (places[start] or (0, 0, ""))[2]
+        new.append(TripStop(KIND_POINT, stops[start].gc_code, name, lat=lat, lon=lon))
+    trip.stops = new
+    return length(given), length(best)
+
+
+def _groups(stops: list[TripStop], indexes: list[int], start: int,
+            end: Optional[int]) -> list[list[int]]:
+    """*indexes* in groups that stay together: neighbours of the same cache.
+    *start* is the first of its group and *end* the last of its own."""
+    apart = end is not None and stops[start].gc_code == stops[end].gc_code
+    groups: list[list[int]] = []
+    for i in indexes:
+        previous = groups[-1][-1] if groups else None
+        if (previous is None or i == start or previous == end
+                or (apart and previous == start)
+                or stops[i].is_point or stops[previous].is_point
+                or stops[i].gc_code != stops[previous].gc_code):
+            groups.append([i])
+        else:
+            groups[-1].append(i)
+    return groups
 
 
 def user_sort_overwrites(trip: Trip) -> int:

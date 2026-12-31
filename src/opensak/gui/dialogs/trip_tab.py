@@ -11,19 +11,23 @@ from __future__ import annotations
 import logging
 from typing import Any, Iterable, Optional
 
-from PySide6.QtCore import QItemSelectionModel, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, Qt, QThread, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QMenu, QPushButton, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QProgressDialog, QPushButton, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from opensak import routing
 from opensak.db import trips
-from opensak.db.trips import AddResult, Trip, TripBook, TripStop
+from opensak.db.trips import AddResult, Trip, TripBook, TripStop, point_stop
 from opensak.geodesy import distance_km
+from opensak.gui.dialogs.trip_stop_dialogs import (
+    STRAIGHT, PointDialog, SortChoice, SortDialog, mode_text,
+)
 from opensak.gui.icon import OpenSAKMessageBox as QMessageBox
-from opensak.gui.settings import get_settings
+from opensak.gui.settings import get_settings, sort_home_points
 from opensak.gui.theme import hint_style
 from opensak.lang import tr
 from opensak.settings_store import get_store
@@ -31,9 +35,12 @@ from opensak.settings_store import get_store
 logger = logging.getLogger(__name__)
 
 _AUTO_PARKING_KEY = "trip.add_parking"
+_TRAVEL_MODE_KEY = "trip.travel_mode"
 # Ask before adding more caches than this at once: more likely a forgotten
 # filter than a trip.
 CONFIRM_ABOVE = 100
+# What the settings return as the centre point before one is set.
+_UNSET_CENTRE = (55.6761, 12.5683)
 
 
 # ── Shared with the main window ───────────────────────────────────────────────
@@ -45,6 +52,12 @@ def auto_parking() -> bool:
 
 def set_auto_parking(on: bool) -> None:
     get_store().set(_AUTO_PARKING_KEY, on)
+
+
+def travel_mode() -> str:
+    """How the user travels: one of routing.MODES or STRAIGHT."""
+    mode = get_store().get(_TRAVEL_MODE_KEY, routing.CAR)
+    return mode if mode in (*routing.MODES, STRAIGHT) else routing.CAR
 
 
 def result_text(trip: Trip, result: AddResult) -> str:
@@ -92,6 +105,60 @@ def add_waypoints(parent: Optional[QWidget], stops: Iterable[TripStop]) -> Optio
     return result_text(trip, result) if save_book(parent, book) else None
 
 
+# What to do once the distances are there: trip id, its stops now, the stops to
+# sort, and the choice with start and end as indexes into these.
+_Plan = tuple[str, list[TripStop], list[TripStop], SortChoice]
+
+
+class _RoadWorker(QThread):
+    """Fetches the distances between places."""
+
+    fetched = Signal(object)    # routing.RoadDistances
+    failed = Signal(object)     # routing.RoutingError
+
+    # Until they are done: a request can't be interrupted, and the planner
+    # may be closed before the answer comes.
+    _running: set["_RoadWorker"] = set()
+
+    def __init__(self, mode: str, places: list[tuple[float, float]]):
+        super().__init__()
+        self._mode = mode
+        self._places = places
+
+    def launch(self) -> None:
+        self._running.add(self)
+        self.finished.connect(self._done)
+        self.start()
+
+    def _done(self) -> None:
+        self._running.discard(self)
+
+    def run(self) -> None:
+        try:
+            distances = routing.fetch(self._mode, self._places)
+        except routing.RoutingError as exc:
+            self.failed.emit(exc)
+        else:
+            self.fetched.emit(distances)
+
+
+def _centre_stop() -> Optional[TripStop]:
+    """The current centre point, or None if it was never set."""
+    s = get_settings()
+    active = s.get_active_home()
+    lat, lon = s.home_lat, s.home_lon
+    if active is None and not s.active_home_name and (lat, lon) == _UNSET_CENTRE:
+        return None
+    if not lat or not lon:
+        return None
+    return point_stop(s.active_home_name or tr("trip_my_add_home"), lat, lon)
+
+
+def _home_stops() -> list[TripStop]:
+    """The saved home points as stops."""
+    return [point_stop(p.name, p.lat, p.lon) for p in sort_home_points(get_settings().home_points)]
+
+
 # ── Tab ───────────────────────────────────────────────────────────────────────
 
 class TripStopsTab(QWidget):
@@ -106,6 +173,13 @@ class TripStopsTab(QWidget):
         self._book = TripBook()
         self._caches: dict[str, Any] = {}   # by GC code, those in the database
         self._length_km = 0.0
+        self._by_road = False       # the distances shown are not straight lines
+        # While distances are fetched:
+        self._progress: Optional[QProgressDialog] = None
+        self._plan: Optional[_Plan] = None
+        self._worker: Optional[_RoadWorker] = None
+        # (trip id, stops before, stops after) of the last sort, to undo it.
+        self._sorted: Optional[tuple[str, list[TripStop], list[TripStop]]] = None
         self._setup_ui()
         self.reload()
 
@@ -127,6 +201,7 @@ class TripStopsTab(QWidget):
         return trip.cache_positions() if trip else {}
 
     def waypoints(self) -> list[TripStop]:
+        """The stops that aren't caches: waypoints and points."""
         return [s for s in self.stops() if not s.is_cache]
 
     def route(self) -> list[dict]:
@@ -137,10 +212,17 @@ class TripStopsTab(QWidget):
     def summary(self) -> str:
         # Without the parking areas: they count as their cache.
         waypoints = sum(1 for s in self.stops() if not s.stands_for_cache)
-        miles = get_settings().use_miles
-        length = self._length_km * (0.621371 if miles else 1.0)
+        if self._by_road:
+            return tr("trip_my_summary_road", caches=len(self.caches()),
+                      waypoints=waypoints, mode=mode_text(travel_mode()),
+                      distance=self._distance_text(self._length_km))
         return tr("trip_my_summary", caches=len(self.caches()), waypoints=waypoints,
-                  distance=f"{length:.1f} {'mi' if miles else 'km'}")
+                  distance=self._distance_text(self._length_km))
+
+    @staticmethod
+    def _distance_text(km: float) -> str:
+        miles = get_settings().use_miles
+        return f"{km * (0.621371 if miles else 1.0):.1f} {'mi' if miles else 'km'}"
 
     # ── UI ────────────────────────────────────────────────────────────────────
 
@@ -206,6 +288,11 @@ class TripStopsTab(QWidget):
         self._act_add_flagged = menu.addAction(tr("trip_my_add_flagged", count=flagged))
         self._act_add_flagged.triggered.connect(lambda: self._add_from_list(True))
         menu.addSeparator()
+        self._menu_home = menu.addMenu(tr("trip_my_add_home"))
+        self._menu_home.aboutToShow.connect(self._fill_home_menu)
+        self._act_add_point = menu.addAction(tr("trip_my_add_coord"))
+        self._act_add_point.triggered.connect(self._add_coordinate)
+        menu.addSeparator()
         self._act_add_parking = menu.addAction(tr("trip_my_add_parking"))
         self._act_add_parking.triggered.connect(self._use_parking)
         self._act_add_list.setEnabled(bool(self._list_caches))
@@ -218,10 +305,13 @@ class TripStopsTab(QWidget):
         self._btn_down.setMaximumWidth(36)
         self._btn_remove = self._button(row, tr("trip_my_remove"), self._remove_selected)
         self._btn_clear = self._button(row, tr("trip_route_btn_clear"), self._clear)
+        self._btn_sort = self._button(row, tr("trip_sort_btn"), self._sort)
+        self._btn_undo = self._button(row, tr("macro_act_undo"), self._undo_sort)
         self._status = QLabel("")
         self._status.setWordWrap(True)
-        row.addWidget(self._status, 1)
+        row.addStretch()
         layout.addLayout(row)
+        layout.addWidget(self._status)
 
     @staticmethod
     def _button(row: QHBoxLayout, text: str, slot, tooltip: str = "") -> QPushButton:
@@ -260,22 +350,30 @@ class TripStopsTab(QWidget):
             lat, lon = stop.lat, stop.lon   # type: ignore[assignment]
         return None if lat is None or lon is None else (lat, lon)
 
+    def _legs(self, places: list[tuple[float, float]]) -> list[float]:
+        """The distances from place to place: by road if all of them are
+        known for the way to travel, else straight lines."""
+        pairs = list(zip(places, places[1:]))
+        mode = travel_mode()
+        road = [routing.known_km(mode, a, b) for a, b in pairs]
+        known = [km for km in road if km is not None]
+        self._by_road = mode != STRAIGHT and bool(pairs) and len(known) == len(pairs)
+        return known if self._by_road else [distance_km(*a, *b) for a, b in pairs]
+
     def _fill_table(self) -> None:
-        miles = get_settings().use_miles
-        unit, factor = ("mi", 0.621371) if miles else ("km", 1.0)
         stops = self.stops()
-        self._length_km = 0.0
-        previous: Optional[tuple[float, float]] = None
+        coords = [self._coords(s) for s in stops]
+        legs = self._legs([c for c in coords if c is not None])
+        self._length_km = sum(legs)
+        next_leg = iter(legs)
+        started = False
         self._table.setRowCount(len(stops))
         for row, stop in enumerate(stops):
-            here = self._coords(stop)
             leg = ""
-            if here is not None:
-                if previous is not None:
-                    km = distance_km(*previous, *here)
-                    self._length_km += km
-                    leg = f"{km * factor:.1f} {unit}"
-                previous = here
+            if coords[row] is not None:
+                if started:
+                    leg = self._distance_text(next(next_leg))
+                started = True
             cache = self._caches.get(stop.gc_code) if stop.stands_for_cache else None
             missing = stop.stands_for_cache and cache is None
             label = f"[{stop.prefix}] {stop.name}" if stop.prefix else stop.name
@@ -288,9 +386,12 @@ class TripStopsTab(QWidget):
                 kind = (cache.cache_type or "").replace(" Cache", "").replace("Unknown", "Mystery")
             elif missing:
                 name, kind = f"{stop.name} {tr('trip_my_missing')}".strip(), ""
+            elif stop.is_point:
+                name, kind = stop.name, tr("trip_type_point")
             else:
                 name, kind = label, stop.wp_type
-            for col, text in enumerate((str(row + 1), stop.gc_code, name, kind, leg)):
+            code = "" if stop.is_point else stop.gc_code
+            for col, text in enumerate((str(row + 1), code, name, kind, leg)):
                 item = QTableWidgetItem(text)
                 if col in (0, 4):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -324,6 +425,11 @@ class TripStopsTab(QWidget):
         self._btn_remove.setEnabled(bool(rows))
         self._btn_clear.setEnabled(count > 0)
         self._act_add_parking.setEnabled(count > 0)
+        self._btn_sort.setEnabled(count > 1)
+        trip = self._book.current
+        self._btn_undo.setEnabled(
+            trip is not None and self._sorted is not None
+            and self._sorted[0] == trip.id and self._sorted[2] == trip.stops)
 
     def _selected_rows(self) -> list[int]:
         return sorted({i.row() for i in self._table.selectedIndexes()})
@@ -430,6 +536,150 @@ class TripStopsTab(QWidget):
         count = trip.use_parking()
         self._store()
         self._status.setText(tr("trip_my_parking_used", count=count))
+
+    def _fill_home_menu(self) -> None:
+        self._menu_home.clear()
+        for stop in _home_stops():
+            action = self._menu_home.addAction(stop.name.replace("&", "&&"))
+            action.triggered.connect(lambda _=False, s=stop: self._add_point(s))
+        if self._menu_home.isEmpty():
+            self._menu_home.addAction(tr("trip_route_no_home_points")).setEnabled(False)
+
+    def _add_coordinate(self) -> None:
+        dialog = PointDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            stop = dialog.stop()
+            if stop is not None:
+                self._add_point(stop)
+
+    def _add_point(self, stop: TripStop) -> None:
+        trip = self._book.current_or_new(tr("trip_default_name"))
+        added = trip.add_point(stop)
+        result = AddResult(waypoints=int(added), over_limit=int(not added))
+        self._store()
+        self._status.setText(result_text(trip, result))
+
+    def _sort(self) -> None:
+        """Ask how to travel, for start and end, then put the stops in a short
+        order. Distances by road are fetched first, in the background."""
+        trip = self._book.current
+        if trip is None:
+            return
+        stops = trip.stops[:-1] if trip.is_round_trip else trip.stops
+        places = trips.located(stops)
+        choices = [
+            (i, f"{i + 1}. " + (f"{s.gc_code} " if s.is_cache else "") + place[2])
+            for i, (s, place) in enumerate(zip(stops, places)) if place is not None
+        ]
+        if not choices:
+            return
+        points = [p for p in (_centre_stop(), *_home_stops()) if p is not None]
+        on_trip = {(s.lat, s.lon): i for i, s in enumerate(stops) if s.is_point}
+        start: int | TripStop = choices[0][0]
+        if _centre_stop() is not None:
+            centre = points[0]
+            start = on_trip.get((centre.lat, centre.lon), centre)
+        offered = {(p.lat, p.lon): p for p in reversed(points)
+                   if (p.lat, p.lon) not in on_trip}
+        dialog = SortDialog(choices, list(reversed(offered.values())), start, travel_mode(), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        choice = dialog.choice()
+        get_store().set(_TRAVEL_MODE_KEY, choice.mode)
+
+        before = list(trip.stops)
+        new = list(stops)
+        first, last = choice.start, choice.end
+        if isinstance(last, TripStop):
+            new.append(last)
+            last = len(new) - 1
+        if isinstance(first, TripStop):
+            new.insert(0, first)
+            first, last = 0, None if last is None else last + 1
+        too_many = len(new) + choice.round_trip - trips.MAX_STOPS
+        if too_many > 0:
+            self._status.setText(tr("trip_added_limit", count=too_many, max=trips.MAX_STOPS))
+            return
+        plan = (trip.id, before, new, SortChoice(first, last, choice.round_trip, choice.mode))
+        if choice.mode == STRAIGHT:
+            self._apply_order(plan, None)
+            return
+        coords = [(p[0], p[1]) for p in trips.located(new) if p is not None]
+        count = len(routing.distinct(coords))
+        if count > routing.MAX_PLACES:
+            QMessageBox.warning(self, tr("trip_sort_title"), tr(
+                "trip_sort_too_many", count=count, max=routing.MAX_PLACES,
+                straight=mode_text(STRAIGHT)))
+            return
+        self._fetch(plan, coords)
+
+    def _fetch(self, plan: _Plan, coords: list[tuple[float, float]]) -> None:
+        progress = QProgressDialog(
+            tr("trip_sort_fetching", server=routing.server_name()), tr("cancel"), 0, 0, self)
+        progress.setWindowTitle(tr("trip_sort_title"))
+        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress.setMinimumDuration(300)
+        self._progress = progress
+        self._plan = plan
+        progress.canceled.connect(self._stop_waiting)
+        worker = _RoadWorker(plan[3].mode, coords)
+        # Bound methods of this widget: run in its thread, and not at all
+        # once it is gone.
+        worker.fetched.connect(self._on_fetched)
+        worker.failed.connect(self._on_fetch_failed)
+        self._worker = worker
+        worker.launch()
+
+    def _stop_waiting(self) -> Optional[_Plan]:
+        """Close the progress box; the plan it was for, if still wanted."""
+        plan, self._plan = self._plan, None
+        progress, self._progress = self._progress, None
+        if progress is not None:
+            progress.canceled.disconnect(self._stop_waiting)
+            progress.close()
+            progress.deleteLater()
+        return plan
+
+    def _on_fetched(self, distances: routing.RoadDistances) -> None:
+        if self.sender() is self._worker:
+            plan = self._stop_waiting()
+            if plan is not None:
+                self._apply_order(plan, distances)
+
+    def _on_fetch_failed(self, error: routing.RoutingError) -> None:
+        if self.sender() is not self._worker or self._stop_waiting() is None:
+            return
+        text = (tr("trip_sort_no_route", straight=mode_text(STRAIGHT))
+                if isinstance(error, routing.NoRouteError) else
+                tr("trip_sort_failed", server=routing.server_name(), straight=mode_text(STRAIGHT)))
+        QMessageBox.warning(self, tr("trip_sort_title"), text)
+
+    def _apply_order(self, plan: _Plan, distances: Optional[routing.RoadDistances]) -> None:
+        trip_id, before, new, choice = plan
+        trip = self._book.current
+        if trip is None or trip.id != trip_id or trip.stops != before:
+            return      # changed while the distances were fetched
+        assert isinstance(choice.start, int) and not isinstance(choice.end, TripStop)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            trip.stops = new
+            old_km, new_km = trips.sort_by_distance(
+                trip, choice.start, choice.end, choice.round_trip, distances)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._sorted = (trip.id, before, list(trip.stops))
+        self._store()
+        self._status.setText(
+            tr("trip_sort_done", distance=self._distance_text(new_km),
+               saved=self._distance_text(old_km - new_km))
+            if old_km - new_km > 0.05 else tr("trip_sort_same"))
+
+    def _undo_sort(self) -> None:
+        trip = self._book.current
+        if trip is not None and self._sorted is not None:
+            trip.stops = self._sorted[1]
+            self._sorted = None
+            self._store()
 
     def _move(self, step: int) -> None:
         trip = self._book.current

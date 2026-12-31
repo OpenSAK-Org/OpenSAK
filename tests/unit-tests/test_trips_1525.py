@@ -402,15 +402,15 @@ def test_a_macros_table_of_the_same_name_is_left_alone(db):
     assert _companion_sql("SELECT name FROM pragma_table_info('trips')") == [("mine",)]
 
 
-def test_stops_of_a_newer_version_are_left_out_but_kept(db):
+def test_unusable_stops_are_left_out_but_kept(db):
     book = _saved("GCA")
-    _companion_sql("INSERT INTO trip_stops (trip_id, position, kind, name, lat, lon) "
-                   "VALUES (?, 9, 'point', 'Hotel', 47, 8)", book.trips[0].id)
+    _companion_sql("INSERT INTO trip_stops (trip_id, position, kind, name) "
+                   "VALUES (?, 9, 'point', 'Nowhere')", book.trips[0].id)
     book = trips.load()
     assert _names(book.current) == ["Near"]
     book.create("Second")
     assert trips.save(book)
-    assert _companion_sql("SELECT name FROM trip_stops WHERE kind = 'point'") == [("Hotel",)]
+    assert _companion_sql("SELECT name FROM trip_stops WHERE kind = 'point'") == [("Nowhere",)]
 
 
 # ── My trip tab ───────────────────────────────────────────────────────────────

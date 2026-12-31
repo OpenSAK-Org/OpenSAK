@@ -1050,6 +1050,8 @@ class TripMapPreviewDialog(QWidget):
         all stops."""
         self._map.set_trip_route(self._route)
         self._map.set_extra_waypoints([
+            {"lat": s.lat, "lon": s.lon, "prefix": "📍", "wp_type": s.name, "name": ""}
+            if s.is_point else
             {"lat": s.lat, "lon": s.lon, "prefix": s.prefix,
              "wp_type": s.wp_type, "name": s.name}
             for s in self._waypoints
