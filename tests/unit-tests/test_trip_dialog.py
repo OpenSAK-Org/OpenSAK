@@ -101,8 +101,8 @@ def dlg(qtbot, settings):
 
 
 class TestConstruction:
-    def test_two_tabs_and_preview(self, dlg):
-        assert dlg._tabs.count() == 2
+    def test_tabs_and_preview(self, dlg):
+        assert dlg._tabs.count() == 3   # Radius, Route, My trip (#1525)
         # radius tab default radius=0 -> all caches in preview
         assert dlg._table.rowCount() == 2
 
@@ -302,7 +302,7 @@ class TestMapPreview:
         shown = []
 
         class FakeWin:
-            def __init__(self, caches):
+            def __init__(self, caches, waypoints):
                 shown.append(caches)
             def show(self): pass
             def raise_(self): pass
@@ -316,12 +316,23 @@ class TestMapPreview:
         from PySide6.QtWidgets import QApplication
         updated = []
         win = SimpleNamespace(isVisible=lambda: True,
-                              update_caches=lambda c: updated.append(c))
+                              update_caches=lambda c, w: updated.append(c))
         QApplication.instance()._trip_map_win = win
         dlg._tabs.setCurrentIndex(0)
         dlg._update_preview()
         assert updated  # window refreshed with selected caches
         del QApplication.instance()._trip_map_win
+
+    def test_update_after_the_map_window_was_closed(self, dlg, qtbot):
+        # Closing the map deletes it (WA_DeleteOnClose); the next update of the
+        # planner raised "Internal C++ object already deleted".
+        import shiboken6
+        from PySide6.QtWidgets import QApplication
+        dlg._open_map_preview()
+        win = QApplication.instance()._trip_map_win
+        win.close()
+        qtbot.waitUntil(lambda: not shiboken6.isValid(win))
+        dlg._update_preview()
 
     def test_preview_dialog_construct_and_update(self, qtbot, settings):
         win = TripMapPreviewDialog([_c("A")])

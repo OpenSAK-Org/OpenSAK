@@ -27,6 +27,7 @@ import logging
 
 from opensak.db import custom_fields
 from opensak.db.models import Cache
+from opensak.db.trips import TripStop, waypoint_stop
 from opensak.gui.custom_field_format import format_value as format_custom_value
 from opensak.gui.custom_field_format import is_true, toggles as toggles_custom
 from opensak.lang import tr
@@ -90,6 +91,10 @@ def _convert_markdown_links(text: str) -> str:
     genkender (http/https) bliver til <a> tags.
     """
     return _MD_LINK_RE.sub(r'<a href="\2">\1</a>', text)
+
+
+# Links in the Waypoints tab that add a waypoint to the trip: "<scheme>:<index>".
+_TRIP_LINK_SCHEME = "opensak-trip"
 
 
 def _open_http_link(url: QUrl) -> None:
@@ -180,6 +185,7 @@ class CacheDetailPanel(QWidget):
     custom_values_changed = Signal(str)     # gc_code — a custom check box was saved (#1241)
     waypoints_tab_shown = Signal(str)       # JSON: [{lat, lon, prefix, wp_type, name}, ...]
     waypoints_tab_hidden = Signal()
+    waypoint_trip_requested = Signal(object)  # TripStop — "Add to trip" (#1525)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -410,6 +416,10 @@ class CacheDetailPanel(QWidget):
         wp_layout = QVBoxLayout(wp_widget)
         wp_layout.setContentsMargins(0, 4, 0, 0)
         self._wp_browser = QTextBrowser()
+        # Waypoint texts come from third parties: links as in the log panel,
+        # plus our own "Add to trip" links (#1525).
+        self._wp_browser.setOpenLinks(False)
+        self._wp_browser.anchorClicked.connect(self._on_waypoint_link)
         wp_layout.addWidget(self._wp_browser)
         self._tabs.addTab(wp_widget, tr("detail_tab_waypoints"))
 
@@ -676,6 +686,7 @@ class CacheDetailPanel(QWidget):
         self._corrected_frame.setVisible(False)
         self._add_corrected_btn.setVisible(False)
         self._current_waypoints: list = []
+        self._trip_stops: list[TripStop] = []   # targets of the "Add to trip" links
         self._attr_browser.setPlainText("")
         self._tb_browser.setPlainText("")
         self._tabs.setTabText(5, tr("col_trackables"))
@@ -944,6 +955,7 @@ class CacheDetailPanel(QWidget):
     def _render_waypoints(self, cache: Cache) -> None:
         wps = cache.waypoints
         self._current_waypoints = list(wps)
+        self._trip_stops = []
         count = len(wps)
         tab_idx = 3
         self._tabs.setTabText(
@@ -960,9 +972,15 @@ class CacheDetailPanel(QWidget):
             else:
                 coords = tr("detail_wp_no_coords")
             name_part = f" — {wp.name}" if wp.name else ""
+            trip_link = ""
+            stop = waypoint_stop(cache.gc_code, wp)
+            if stop is not None:
+                trip_link = (f' &nbsp; <a href="{_TRIP_LINK_SCHEME}:{len(self._trip_stops)}">'
+                             f'{tr("detail_wp_add_to_trip")}</a>')
+                self._trip_stops.append(stop)
             html.append(
                 f'<p><b>[{wp.prefix}]</b> <b>{wp.wp_type or "?"}</b>{name_part}'
-                f'<br><span style="color:{hint_text_color()}">{coords}</span></p>'
+                f'<br><span style="color:{hint_text_color()}">{coords}</span>{trip_link}</p>'
             )
             if wp.description:
                 html.append(f'<p style="margin-top:2px">{wp.description}</p>')
@@ -972,6 +990,14 @@ class CacheDetailPanel(QWidget):
         self._wp_browser.setHtml("".join(html))
         if self._tabs.currentIndex() == 3:
             self._emit_waypoint_markers()
+
+    def _on_waypoint_link(self, url: QUrl) -> None:
+        if url.scheme() != _TRIP_LINK_SCHEME:
+            _open_http_link(url)
+            return
+        index = url.path()
+        if index.isdecimal() and int(index) < len(self._trip_stops):
+            self.waypoint_trip_requested.emit(self._trip_stops[int(index)])
 
     @staticmethod
     def _attribute_name(attr) -> str:
