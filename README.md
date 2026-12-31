@@ -51,9 +51,11 @@ paid features. Ever.
 - ✅ **Update finds** from a reference database (e.g. your "My Finds" PQ)
 
 ### Trip Planning
-- 🗺️ **Trip Planner** (`Ctrl+T`) — plan a geocaching trip in two modes:
+- 🗺️ **Trip Planner** (`Ctrl+T`) — plan a geocaching trip in three modes:
   - **Radius** — find caches within a set distance from your active home point; sort by distance, difficulty, terrain, date or name
   - **Route A→B→…** — find caches along a multi-point route (up to 10 waypoints); caches sorted in driving order along the route
+  - **My trip** — build your own trips stop by stop: add caches from the list's right-click menu, the current filter or the other two modes, and parking areas and other waypoints from the cache details; the nearest parking area can be added automatically
+- **Trips belong to a database** — each database has its own trips, saved in its companion file (`<name>.companion.db3`), so they are copied, moved, backed up and deleted with it. Switching the database shows that database's trips; copying or moving *caches* to another database does not take trips along
 - Route points can be typed in any coordinate format or picked from your saved home points
 - **Preview on map** — open selected trip caches on an interactive map with one click
 - Export trip caches directly to GPS or as a GPX file

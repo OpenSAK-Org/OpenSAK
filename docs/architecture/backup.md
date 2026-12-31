@@ -112,7 +112,7 @@ OpenSAK Backups/
 | --- | --- |
 | Every database in the database list whose file exists, also those outside the database folder | Log files |
 | opensak.json, filters/, column_views/, icons/ from the install folder | The Geocaching.com token file and keyring passwords (credentials never go into a backup) |
-| The companion database (`<name>.companion.db3`, #1034) of every database included that has one | |
+| The companion database (`<name>.companion.db3`, #1034) of every database included that has one, with its custom fields, trips (#1525) and macro tables | |
 | Every macro database (`opensak.macro_db()`, #1034) OpenSAK has opened whose file still exists, and every SQLite file in the macros folder — not in safety sets | |
 | The macros folder (#1137): the user's macros, their data files and `settings/`, without unchanged examples and SQLite files — not in safety sets | Example macros as shipped with OpenSAK |
 | | bootstrap.json (it only points to the install folder on this machine) |

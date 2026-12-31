@@ -4,9 +4,17 @@ src/opensak/db/trips.py — saved trips: ordered lists of stops (#1525).
 A trip is a named list of stops in the order they are visited. A stop is a
 cache or a child waypoint of a cache (a parking area, a trailhead, …).
 
-Trips belong to the database their caches are in and are stored as one JSON
-value in its settings table (db_settings.py), so they travel with the file
-and need no schema migration.
+Trips belong to the database their caches are in. They are stored in its
+companion database (companion.py), which is copied, moved, renamed, backed up
+and deleted with it:
+
+    trips        one row per trip
+    trip_stops   its stops, by position
+
+Both are registered as free, not cache-linked: stops must not vanish with
+their cache. The tables, and the companion itself, are made when the first
+trip is saved. Which trip is the current one is a setting of the database
+(db_settings.py), as it changes without the trips changing.
 
 A cache stop only names its cache by GC code: name, coordinates and status
 are always read from the database, so a corrected coordinate applies at once.
@@ -21,22 +29,26 @@ Qt-free, so a macro binding can reuse it later.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from opensak.db import db_settings
+from opensak.db import companion, db_settings
 from opensak.geodesy import distance_km
 
 logger = logging.getLogger(__name__)
 
-SETTINGS_KEY = "trips"
+CURRENT_KEY = "trips.current"   # in db_settings: id of the current trip
+TRIPS_TABLE = "trips"
+STOPS_TABLE = "trip_stops"
 
 KIND_CACHE = "cache"
 KIND_WAYPOINT = "waypoint"
 
-# A trip is a day out or a holiday, not a database: the limit keeps the JSON
-# value and the planner's table small.
+# A trip is a day out or a holiday, not a database: the limit keeps the
+# planner's table small.
 MAX_STOPS = 1000
 # Parking areas closer together than this are the same one: neighbouring
 # caches often list the same car park with slightly different coordinates.
@@ -45,6 +57,31 @@ SAME_PARKING_KM = 0.03
 _CHUNK = 500
 
 _PARKING_TYPES = ("parking area", "parking")
+
+# 'point' is reserved for stops without a cache (a home point, a typed
+# coordinate): SQLite can't change a CHECK later without rebuilding the table.
+_SCHEMA = (
+    f"""CREATE TABLE IF NOT EXISTS {TRIPS_TABLE} (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    f"""CREATE TABLE IF NOT EXISTS {STOPS_TABLE} (
+        trip_id TEXT NOT NULL REFERENCES {TRIPS_TABLE}(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('{KIND_CACHE}', '{KIND_WAYPOINT}', 'point')),
+        gc_code TEXT,
+        name TEXT,
+        prefix TEXT,
+        wp_type TEXT,
+        lat REAL,
+        lon REAL,
+        PRIMARY KEY (trip_id, position)
+    )""",
+    f"CREATE INDEX IF NOT EXISTS ix_trip_stops_gc ON {STOPS_TABLE} (gc_code)",
+)
+_TABLES = {TRIPS_TABLE: "Trips", STOPS_TABLE: "Stops of the trips"}
 
 
 # ── Stops ─────────────────────────────────────────────────────────────────────
@@ -78,28 +115,20 @@ class TripStop:
         return (self.prefix, self.name, self.lat, self.lon) == (
             other.prefix, other.name, other.lat, other.lon)
 
-    def to_json(self) -> dict[str, Any]:
-        data: dict[str, Any] = {"kind": self.kind, "gc": self.gc_code, "name": self.name}
-        if not self.is_cache:
-            data.update(prefix=self.prefix, type=self.wp_type, lat=self.lat, lon=self.lon)
-        return data
+    @property
+    def _row(self) -> tuple[Any, ...]:
+        """The columns of STOPS_TABLE from ``kind`` on."""
+        return (self.kind, self.gc_code, self.name, self.prefix, self.wp_type, self.lat, self.lon)
 
     @classmethod
-    def from_json(cls, data: Any) -> Optional["TripStop"]:
-        """The stop stored as *data*, or None if it can't be read."""
-        if not isinstance(data, dict) or not data.get("gc"):
+    def _from_row(cls, row: tuple[Any, ...]) -> Optional["TripStop"]:
+        """The stop stored as *row*, or None for one this version can't use."""
+        kind, gc_code, name, prefix, wp_type, lat, lon = row
+        if not gc_code or kind not in (KIND_CACHE, KIND_WAYPOINT):
             return None
-        gc_code, name = str(data["gc"]), str(data.get("name") or "")
-        if data.get("kind") == KIND_CACHE:
-            return cls(KIND_CACHE, gc_code, name)
-        if data.get("kind") != KIND_WAYPOINT:
+        if kind == KIND_WAYPOINT and (lat is None or lon is None):
             return None
-        try:
-            lat, lon = float(data["lat"]), float(data["lon"])
-        except (KeyError, TypeError, ValueError):
-            return None
-        return cls(KIND_WAYPOINT, gc_code, name, str(data.get("prefix") or ""),
-                   str(data.get("type") or ""), lat, lon)
+        return cls(kind, gc_code, name or "", prefix or "", wp_type or "", lat, lon)
 
 
 def is_parking_type(wp_type: Optional[str]) -> bool:
@@ -254,6 +283,9 @@ class TripBook:
 
     trips: list[Trip] = field(default_factory=list)
     current_id: str = ""
+    # Deleted since the last save(). Only these are deleted from the file, so
+    # a book that couldn't be read doesn't wipe the trips when it is saved.
+    _deleted: set[str] = field(default_factory=set, repr=False, compare=False)
 
     @property
     def current(self) -> Optional[Trip]:
@@ -276,42 +308,147 @@ class TripBook:
         trip = self.current
         if trip is not None:
             self.trips.remove(trip)
+            self._deleted.add(trip.id)
             self.current_id = self.trips[0].id if self.trips else ""
 
 
 def load() -> TripBook:
-    """The trips of the active database. Unreadable entries are left out."""
-    data = db_settings.get_value(SETTINGS_KEY, None)
+    """The trips of the active database. Stops this version can't use are
+    left out; so are all trips, with a log entry, if they can't be read."""
     book = TripBook()
-    if not isinstance(data, dict):
+    db_path = _active_path()
+    if db_path is None or not _usable(db_path):
         return book
-    book.current_id = str(data.get("current") or "")
-    trips = data.get("trips")
-    for raw in trips if isinstance(trips, list) else []:
-        if not isinstance(raw, dict) or not raw.get("id"):
-            logger.warning("trips: ignoring an unreadable trip")
-            continue
-        raw_stops = raw.get("stops")
-        stops = [TripStop.from_json(s) for s in (raw_stops if isinstance(raw_stops, list) else [])]
-        book.trips.append(Trip(str(raw.get("name") or ""), str(raw["id"]),
-                               [s for s in stops if s is not None]))
+    try:
+        conn = _connect(db_path)
+        try:
+            if _owned(conn):
+                book.trips = _read_trips(conn)
+        finally:
+            conn.close()
+    except (companion.CompanionError, sqlite3.Error) as exc:
+        logger.warning("trips: cannot read the trips of %s: %s", db_path, exc)
+    book.current_id = str(db_settings.get_value(CURRENT_KEY, None) or "")
     return book
 
 
 def save(book: TripBook) -> bool:
     """Store *book* in the active database; False if that failed (no
-    database open, or a read-only file)."""
+    database open, a read-only file, an unusable companion)."""
+    db_path = _active_path()
+    if db_path is None:
+        return False
+    # Without a trip there is no reason to create a companion.
+    if book.trips or companion.exists(db_path):
+        try:
+            _write(db_path, book)
+        except (companion.CompanionError, sqlite3.Error) as exc:
+            logger.warning("trips: cannot save the trips of %s: %s", db_path, exc)
+            return False
+    book._deleted.clear()
     current = book.current
-    data = {
-        "current": current.id if current else "",
-        "trips": [
-            {"id": t.id, "name": t.name, "stops": [s.to_json() for s in t.stops]}
-            for t in book.trips
-        ],
-    }
+    current_id = current.id if current else ""
     # set_value() only logs a failed write; its cache then keeps the old value.
-    db_settings.set_value(SETTINGS_KEY, None, data)
-    return db_settings.get_value(SETTINGS_KEY, None) == data
+    db_settings.set_value(CURRENT_KEY, None, current_id)
+    return db_settings.get_value(CURRENT_KEY, None) == current_id
+
+
+def _active_path() -> Optional[Path]:
+    from opensak.db.database import get_engine
+    try:
+        database = get_engine().url.database
+    except RuntimeError:    # no database open
+        return None
+    return Path(database) if database else None
+
+
+def _usable(db_path: Path) -> bool:
+    if not companion.exists(db_path):
+        return False
+    found = companion.status(db_path)
+    if found is companion.Status.MISSING:   # not looked at yet
+        found = companion.prepare(db_path)
+    return found is companion.Status.OK
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(companion.companion_path(db_path)), timeout=30,
+                           isolation_level=None)
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def _owned(conn: sqlite3.Connection) -> bool:
+    """True if the trip tables are there. Raises CompanionError if a macro
+    already made a table or view with one of their names."""
+    present = companion.objects(conn, "main")
+    registry = companion.registry(conn, "main")
+    found = [name for name in _TABLES if name in present]
+    for name in found:
+        if registry.get(name, {}).get("owner") != companion.OWNER_OPENSAK:
+            raise companion.CompanionError(f"the table {name} belongs to a macro")
+    return len(found) == len(_TABLES)
+
+
+def _read_trips(conn: sqlite3.Connection) -> list[Trip]:
+    by_id = {
+        trip_id: Trip(name, trip_id) for trip_id, name in conn.execute(
+            f"SELECT id, name FROM {TRIPS_TABLE} ORDER BY created_at, rowid")
+    }
+    for trip_id, *row in conn.execute(
+        f"SELECT trip_id, kind, gc_code, name, prefix, wp_type, lat, lon FROM {STOPS_TABLE} "
+        "ORDER BY trip_id, position"
+    ):
+        stop = TripStop._from_row(tuple(row))
+        if stop is not None and trip_id in by_id:
+            by_id[trip_id].stops.append(stop)
+    return list(by_id.values())
+
+
+def _write(db_path: Path, book: TripBook) -> None:
+    """Store the new and changed trips of *book* and delete its deleted ones,
+    in one transaction."""
+    companion.create(db_path)
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not _owned(conn):
+                for ddl in _SCHEMA:
+                    conn.execute(ddl)
+                for name, description in _TABLES.items():
+                    companion.register(conn, name, companion.OWNER_OPENSAK, "OpenSAK",
+                                       companion.KIND_FREE, description=description,
+                                       schema="main")
+            conn.executemany(f"DELETE FROM {TRIPS_TABLE} WHERE id = ?",
+                             [(trip_id,) for trip_id in book._deleted])
+            stored = {trip.id: trip for trip in _read_trips(conn)}
+            for trip in book.trips:
+                # An unchanged trip is left alone, with any stops of a newer
+                # version that _read_trips() skipped.
+                if stored.get(trip.id) != trip:
+                    _write_trip(conn, trip)
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _write_trip(conn: sqlite3.Connection, trip: Trip) -> None:
+    now = companion._now()
+    conn.execute(
+        f"INSERT INTO {TRIPS_TABLE} (id, name, created_at, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at",
+        (trip.id, trip.name, now, now),
+    )
+    conn.execute(f"DELETE FROM {STOPS_TABLE} WHERE trip_id = ?", (trip.id,))
+    conn.executemany(
+        f"INSERT INTO {STOPS_TABLE} (trip_id, position, kind, gc_code, name, prefix, wp_type, "
+        "lat, lon) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(trip.id, position, *stop._row) for position, stop in enumerate(trip.stops)],
+    )
 
 
 def load_caches(gc_codes: Iterable[str]) -> dict[str, Any]:

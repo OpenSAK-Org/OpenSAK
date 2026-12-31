@@ -1,6 +1,8 @@
 # tests/unit-tests/test_trips_1525.py — saved trips: storage, adding from the
 # cache list, the details, the filter and the planner, and parking areas (#1525).
 
+import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,8 +12,9 @@ pytest.importorskip("pytestqt")
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import QInputDialog
 
-from opensak.db import db_settings, trips
-from opensak.db.database import dispose_engine, get_session
+from opensak.db import companion, db_settings, trips
+from opensak.db.cache_delete import delete_caches
+from opensak.db.database import dispose_engine, get_engine, get_session
 from opensak.db.models import Cache, UserNote, Waypoint
 from opensak.db.trips import KIND_WAYPOINT, Trip, TripBook, TripStop, waypoint_stop
 from opensak.gui.dialogs import trip_tab
@@ -151,18 +154,100 @@ def test_remove_cache_takes_its_waypoints_along(db):
 
 # ── Storage ───────────────────────────────────────────────────────────────────
 
-def test_trips_survive_reopening_the_database(db):
-    from opensak.db.manager import get_db_manager
-    book = TripBook()
-    book.create("First").add_caches(["GCA"], with_parking=True)
-    book.create("Second")
-    assert trips.save(book)
+def _db_path():
+    return Path(get_engine().url.database)
 
+
+def _reopen():
+    """Close and open the active database as a new start of OpenSAK would,
+    with the companion's check and orphan cleanup."""
+    from opensak.db.manager import get_db_manager
     dispose_engine()
     db_settings._reset_cache()
+    companion.reset()
     get_db_manager().ensure_active_initialised()
+
+
+def _companion_sql(sql, *args):
+    conn = sqlite3.connect(companion.companion_path(_db_path()))
+    try:
+        with conn:
+            return conn.execute(sql, args).fetchall()
+    finally:
+        conn.close()
+
+
+def _saved(*codes, name="T"):
+    book = TripBook()
+    book.create(name).add_caches(codes, with_parking=True)
+    assert trips.save(book)
+    return book
+
+
+def test_trips_survive_reopening_the_database(db):
+    book = _saved("GCA", name="First")
+    book.create("Second")
+    assert trips.save(book)
+    _reopen()
     assert trips.load() == book
     assert trips.load().current.name == "Second"
+
+
+def test_no_companion_before_the_first_trip(db):
+    assert trips.load().trips == []
+    assert trips.save(TripBook())
+    assert not companion.exists(_db_path())
+
+
+def test_stops_stay_when_their_cache_is_deleted(db):
+    _saved("GCA", "GCB")
+    with get_session() as s:
+        delete_caches(s, ["GCA"])
+    assert _names(trips.load().current) == ["Near", "GCA", "GCB"]
+    _reopen()   # removes orphans of cache-linked tables
+    assert _names(trips.load().current) == ["Near", "GCA", "GCB"]
+
+
+def test_trips_go_with_a_copy_of_the_database(db, tmp_path):
+    from opensak.db.manager import get_db_manager
+    book = _saved("GCA")
+    manager = get_db_manager()
+    copy = manager.copy_database(manager.active, "Copy", tmp_path / "Copy.db")
+    manager.switch_to(copy)
+    db_settings._reset_cache()
+    assert _db_path() == copy.path
+    assert trips.load() == book
+
+
+def test_deleting_a_trip_deletes_its_stops(db):
+    book = _saved("GCA")
+    book.create("Second").add_caches(["GCB"], with_parking=False)
+    book.delete_current()
+    assert trips.save(book)
+    assert [t.name for t in trips.load().trips] == ["T"]
+    book.delete_current()
+    assert trips.save(book)
+    assert trips.load().trips == []
+    assert _companion_sql("SELECT count(*) FROM trip_stops") == [(0,)]
+
+
+def test_saving_a_book_that_was_not_read_keeps_the_trips(db):
+    _saved("GCA", name="Old")
+    _saved("GCB", name="New")
+    assert [t.name for t in trips.load().trips] == ["Old", "New"]
+
+
+def test_only_changed_trips_are_written(db):
+    book = _saved("GCA")
+    _companion_sql("UPDATE trips SET created_at = 'c', updated_at = 'u'")
+    book.create("Second")
+    assert trips.save(book)
+    times = "SELECT created_at, updated_at FROM trips WHERE name = 'T'"
+    assert _companion_sql(times) == [("c", "u")]
+    book.trips[0].remove_cache("GCA")
+    assert trips.save(book)
+    (created, updated), = _companion_sql(times)
+    assert created == "c" and updated != "u"
 
 
 def test_save_reports_failure_without_a_database(qapp):
@@ -171,15 +256,37 @@ def test_save_reports_failure_without_a_database(qapp):
     assert trips.save(book) is False
 
 
-def test_unreadable_entries_are_left_out(db):
-    db_settings.set_value(trips.SETTINGS_KEY, None, {"current": "x", "trips": [
-        "junk", {"name": "no id"},
-        {"id": "x", "name": "T", "stops": [
-            {"kind": "cache", "gc": "GCA"}, {"kind": "waypoint", "gc": "GCA"},
-            {"kind": "future", "gc": "GCA"}, None]},
-    ]})
+def test_save_reports_failure_when_the_companion_is_unusable(db):
+    book = _saved("GCA")
+    companion.set_main_uuid(_db_path(), "another database")
+    companion.reset()
+    assert trips.load().trips == []
+    assert trips.save(book) is False
+
+
+def test_a_macros_table_of_the_same_name_is_left_alone(db):
+    path = companion.create(_db_path())
+    conn = sqlite3.connect(path)
+    with conn:
+        conn.execute("CREATE TABLE trips (mine TEXT)")
+        companion.register(conn, "trips", "my.lua", "my.lua", companion.KIND_FREE, schema="main")
+    conn.close()
     book = trips.load()
-    assert [_names(t) for t in book.trips] == [["GCA"]]
+    assert book.trips == []
+    book.create("T")
+    assert trips.save(book) is False
+    assert _companion_sql("SELECT name FROM pragma_table_info('trips')") == [("mine",)]
+
+
+def test_stops_of_a_newer_version_are_left_out_but_kept(db):
+    book = _saved("GCA")
+    _companion_sql("INSERT INTO trip_stops (trip_id, position, kind, name, lat, lon) "
+                   "VALUES (?, 9, 'point', 'Hotel', 47, 8)", book.trips[0].id)
+    book = trips.load()
+    assert _names(book.current) == ["Near", "GCA"]
+    book.create("Second")
+    assert trips.save(book)
+    assert _companion_sql("SELECT name FROM trip_stops WHERE kind = 'point'") == [("Hotel",)]
 
 
 # ── My trip tab ───────────────────────────────────────────────────────────────
