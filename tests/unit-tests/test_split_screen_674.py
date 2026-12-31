@@ -185,6 +185,9 @@ def make_window(qtbot, tmp_path, monkeypatch):
     def make() -> MainWindow:
         win = MainWindow()
         qtbot.addWidget(win)
+        # The offscreen platform's screen is 800 px wide: too narrow for the
+        # splitter ratios used here, the panels stop at their minimum width.
+        win.resize(1400, 900)
         win.show()
         qtbot.waitExposed(win)
         windows.append(win)
@@ -320,11 +323,11 @@ def test_choosing_a_format_restores_a_maximized_map(make_window):
 
 def test_other_formats_leave_the_saved_ratio_alone(make_window):
     win = make_window()
-    get_settings().bottom_splitter_ratio_left = 0.4
+    get_settings().bottom_splitter_ratio_left = 0.6
     win._restore_splitter_ratios()
     win._set_split_format("map")
     win._save_splitter_ratios()
-    assert get_settings().bottom_splitter_ratio_left == pytest.approx(0.4, abs=0.01)
+    assert get_settings().bottom_splitter_ratio_left == pytest.approx(0.6, abs=0.01)
 
 
 def test_full_view_has_no_map_while_the_map_is_disabled(make_window):
