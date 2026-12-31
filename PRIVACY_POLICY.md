@@ -90,7 +90,7 @@ OpenSAK does not collect, transmit, or process any of the following:
 
 - Usage statistics or analytics
 - Crash reports or error telemetry (a crash report is only shared when you send it yourself, see 2.5)
-- Your location or GPS data
+- Your location or GPS data (your position is only read when you click **Use current location**, see 5.7)
 - Your name, email address, or Geocaching.com username (except as stored in locally imported cache logs)
 - Any data about how you use the application
 
@@ -151,6 +151,10 @@ A Lua macro can download web pages or files (`opensak.get_url()`). A macro only 
 
 OpenSAK checks the shared macro repository, OpenSAK-Macros on GitHub, for new versions of the macros you installed from it. It downloads the repository's macro list, `index.json` (from `raw.githubusercontent.com/OpenSAK-Org/OpenSAK-Macros`), at most once a day at startup, and whenever you click **Check for updates** or open **Browse** in the Macro manager. This is a plain download: nothing about your local macros is sent; OpenSAK compares the list with your macros on your own device. The request includes what any web request does, such as your IP address. Nothing is installed without asking: only when you click **Install** or **Update** does OpenSAK download that macro's files from the same repository, and checks each against the size and checksum in the list before saving it. To turn the startup check off, clear **Settings → Advanced → Check for macro updates at startup (once a day)**; the Macro manager then only checks when you click **Check for updates**. GitHub's privacy statement applies:
 https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+
+### 5.7 Current location (optional)
+
+When you click **Use current location** in the setup wizard or in Settings, OpenSAK asks your operating system's location service for your computer's position and fills in your home coordinates. This happens only when you click the button, and the position is saved only if you save the setting. OpenSAK stores it on your device like any other home coordinates and sends it nowhere. To find the position, the operating system may contact its own location provider (for example Microsoft or Apple), under that provider's privacy policy. You can turn access off in your system's privacy settings and enter the coordinates yourself.
 
 ---
 

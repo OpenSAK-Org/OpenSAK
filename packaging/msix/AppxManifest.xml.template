@@ -55,10 +55,11 @@
   quirks"). Windows shows the alias in Settings → Apps → App execution
   aliases, under the package's display name.
 
-  Capabilities: only `runFullTrust` (required for any Desktop Bridge app)
-  and `internetClient` (OpenSAK's update checker, Leaflet/OSM tile
+  Capabilities: only `runFullTrust` (required for any Desktop Bridge app),
+  `internetClient` (OpenSAK's update checker, Leaflet/OSM tile
   fetches, and reverse-geocoding boundary downloads all need outbound
-  HTTPS). No filesystem/broadFileSystemAccess capability is requested —
+  HTTPS) and `location` ("Use current location" for the home coordinates;
+  Windows asks the user first). No filesystem/broadFileSystemAccess capability is requested —
   OpenSAK's database files live under the user's normal per-app data
   folder, not restricted locations, and Desktop Bridge apps get standard
   Win32 file I/O without needing that capability.
@@ -111,6 +112,7 @@
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
     <Capability Name="internetClient" />
+    <DeviceCapability Name="location" />
   </Capabilities>
 
   <Applications>
