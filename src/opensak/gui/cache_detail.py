@@ -905,6 +905,9 @@ class CacheDetailPanel(QWidget):
 
         colours = LOG_COLOURS
         settings = get_settings()
+        # #1522: looked up once, not per log — with the "auto" theme every
+        # lookup starts a subprocess on macOS and Linux.
+        hint_colour = hint_text_color()
         parts = []
         for log in logs:
             colour = colours.get(log.log_type, "#555555")
@@ -935,7 +938,7 @@ class CacheDetailPanel(QWidget):
             parts.append(
                 f'<p><b style="color:{colour}">{html.escape(log.log_type or "")}</b> '
                 f'— {html.escape(log.finder or "?")} '
-                f'<span style="color:{hint_text_color()}">({date_str})</span><br>'
+                f'<span style="color:{hint_colour}">({date_str})</span><br>'
                 f'{text}</p><hr>'
             )
 
@@ -953,6 +956,7 @@ class CacheDetailPanel(QWidget):
         if not wps:
             self._wp_browser.setPlainText(tr("detail_no_waypoints"))
             return
+        hint_colour = hint_text_color()  # once, see _render_log_html()
         html = []
         for wp in sorted(wps, key=lambda w: w.prefix or ""):
             if wp.latitude is not None and wp.longitude is not None:
@@ -962,7 +966,7 @@ class CacheDetailPanel(QWidget):
             name_part = f" — {wp.name}" if wp.name else ""
             html.append(
                 f'<p><b>[{wp.prefix}]</b> <b>{wp.wp_type or "?"}</b>{name_part}'
-                f'<br><span style="color:{hint_text_color()}">{coords}</span></p>'
+                f'<br><span style="color:{hint_colour}">{coords}</span></p>'
             )
             if wp.description:
                 html.append(f'<p style="margin-top:2px">{wp.description}</p>')
