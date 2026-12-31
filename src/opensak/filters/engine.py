@@ -881,19 +881,21 @@ class DistanceFilter(BaseFilter):
         dlon = max_dist / (111.0 * coslat)
         if dlon >= 180.0 or self.lon - dlon < -180.0 or self.lon + dlon > 180.0:
             return None  # box would wrap the antimeridian — let Python handle it
-        from sqlalchemy import and_, exists, or_
+        from sqlalchemy import and_, or_, select
         lat_lo, lat_hi = self.lat - dlat, self.lat + dlat
         lon_lo, lon_hi = self.lon - dlon, self.lon + dlon
-        # .correlate(Cache) — see HasCorrectedFilter.apply_to_query().
-        corrected_in_box = (
-            exists()
+        # #1522: an uncorrelated IN, not a correlated EXISTS — with EXISTS on
+        # one side of the OR, SQLite can't use ix_caches_lat_lon and scans
+        # the whole table. correlate(None): the lightweight query already
+        # joins UserNote, see HasCorrectedFilter.apply_to_query().
+        corrected_in_box = Cache.id.in_(
+            select(UserNote.cache_id)
             .where(
-                UserNote.cache_id == Cache.id,
                 UserNote.is_corrected == True,  # noqa: E712
                 UserNote.corrected_lat.between(lat_lo, lat_hi),
                 UserNote.corrected_lon.between(lon_lo, lon_hi),
             )
-            .correlate(Cache)
+            .correlate(None)
         )
         return query.filter(or_(
             and_(
@@ -4681,14 +4683,16 @@ def apply_filters_auto(
     return apply_filters_lightweight(session, filterset, sort, limit, distance_from, push_limit, columns)
 
 
-# Issue #748: how far, in km, a cache's corrected coordinates are assumed
-# to be able to diverge from its raw ones — used only to widen
-# get_nearby_caches()'s SQL pre-filter net so a real-world puzzle/multi's
-# corrected final still gets a chance to be picked up even when its posted
-# coordinates fall outside radius_km. A fixed constant (not proportional to
-# database size or radius_km), chosen generously above any realistic
-# correction distance while staying cheap for the bounding-box query.
-_CORRECTION_MARGIN_KM = 50.0
+def _nearby_prefilter_km(radius_km: float) -> float:
+    """The DistanceFilter radius get_nearby_caches() fetches candidates with.
+
+    Slightly wider than *radius_km*, because the filter measures with
+    haversine on a flat-earth box while the exact test may use Vincenty
+    (up to ~0.6 % apart). It needs no allowance for corrected coordinates:
+    DistanceFilter itself matches on those (#1307). The fixed 50 km used
+    before loaded thousands of caches on every selection (#1522).
+    """
+    return radius_km * 1.05 + 0.1
 
 
 def effective_coords(cache) -> tuple[Optional[float], Optional[float]]:
@@ -4831,21 +4835,15 @@ def get_nearby_caches(
 
     Issue #748: radius membership and sort order are computed from each
     candidate's effective_coords() (corrected coordinates when set),
-    matching what map_widget.py actually plots — not DistanceFilter's own
-    raw-coordinate match, which is only used here as a first-pass SQL
-    net widened by _CORRECTION_MARGIN_KM (below) specifically to still
-    catch caches whose corrected coordinates pull them into radius_km
-    despite raw coordinates sitting further out — corrected coordinates
-    for real-world puzzle/multi caches are essentially never further from
-    their posted coordinates than that margin, so this keeps the net
-    cheap (a fixed extra width, not proportional to database size) while
-    covering the practical range of corrections.
+    matching what map_widget.py actually plots. DistanceFilter matches on
+    the same coordinates and is only a first pass here, slightly wider than
+    radius_km — see _nearby_prefilter_km().
     """
     if lat is None or lon is None:
         return [], 0
 
     fs = FilterSet()
-    fs.add(DistanceFilter(lat=lat, lon=lon, max_km=radius_km + _CORRECTION_MARGIN_KM))
+    fs.add(DistanceFilter(lat=lat, lon=lon, max_km=_nearby_prefilter_km(radius_km)))
     if filterset is not None and len(filterset) > 0:
         fs.add(filterset)
 
