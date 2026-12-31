@@ -7,7 +7,8 @@ ways to travel; openstreetmap.org uses it too. Its terms
 (https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/) allow
 requests a person starts, about 10 a minute for all users of an application
 together. So: never call fetch() automatically, one request per trip at most,
-and distances that are known already are not asked for again. Another server
+distances that are known already are not asked for again, and requests go out
+one at a time, MIN_INTERVAL apart. Another server
 with the same profiles can be set under SERVER_KEY in opensak.json.
 
 Coordinates leave the computer here: the user has to be told before.
@@ -19,8 +20,9 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import urllib.request
-from typing import Iterable, Optional, Sequence
+from typing import Callable, Iterable, Optional, Sequence
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -46,15 +48,23 @@ MODES = (CAR, BIKE, FOOT)
 MAX_PLACES = 100
 # A table of 100 places took the server about 9 seconds.
 TIMEOUT = 60
+# Seconds between two requests: 10 a minute at most, even from one busy user.
+MIN_INTERVAL = 6.0
 # Distances kept for this session, before starting over.
 _MAX_KNOWN = 200_000
 
 _lock = threading.Lock()
+_request_lock = threading.Lock()    # held while waiting for and making a request
+_last_request: Optional[float] = None
 _known: dict[tuple[str, LatLon, LatLon], float] = {}
 
 
 class RoutingError(Exception):
     """The distances could not be fetched."""
+
+
+class CancelledError(RoutingError):
+    """The user gave up before the request was made."""
 
 
 class NoRouteError(RoutingError):
@@ -101,24 +111,53 @@ class RoadDistances:
         return np.array([[self.km(a, b) for b in targets] for a in origins])
 
 
-def fetch(mode: str, places: Iterable[LatLon]) -> RoadDistances:
+def fetch(mode: str, places: Iterable[LatLon],
+          cancelled: Callable[[], bool] = lambda: False) -> RoadDistances:
     """The distances by *mode* between all *places*, at most MAX_PLACES
-    different ones. Raises RoutingError."""
+    different ones. Waits for its turn (MIN_INTERVAL); *cancelled* is asked
+    meanwhile whether to give up. Raises RoutingError."""
     if mode not in MODES:
         raise ValueError(mode)
     todo = distinct(places)
-    if all(known_km(mode, a, b) is not None for a in todo for b in todo):
+    if _all_known(mode, todo):
         return RoadDistances(mode)
     if len(todo) > MAX_PLACES:
         raise RoutingError(f"{len(todo)} places, at most {MAX_PLACES} are possible")
-    table = _request_table(mode, todo)
+    while not _request_lock.acquire(timeout=0.1):
+        if cancelled():
+            raise CancelledError("cancelled")
+    try:
+        # A request that was cancelled while it ran may have brought them.
+        if not _all_known(mode, todo):
+            _wait_for_turn(cancelled)
+            _store(mode, todo, _request_table(mode, todo))
+    finally:
+        _request_lock.release()
+    return RoadDistances(mode)
+
+
+def _all_known(mode: str, places: list[LatLon]) -> bool:
+    return all(known_km(mode, a, b) is not None for a in places for b in places)
+
+
+def _wait_for_turn(cancelled: Callable[[], bool]) -> None:
+    global _last_request
+    while not cancelled():
+        now = time.monotonic()
+        if _last_request is None or now - _last_request >= MIN_INTERVAL:
+            _last_request = now
+            return
+        time.sleep(0.1)
+    raise CancelledError("cancelled")
+
+
+def _store(mode: str, todo: list[LatLon], table: list[list[float]]) -> None:
     with _lock:
         if len(_known) > _MAX_KNOWN:
             _known.clear()
         for a, row in zip(todo, table):
             for b, metres in zip(todo, row):
                 _known[(mode, a, b)] = metres / 1000
-    return RoadDistances(mode)
 
 
 def _request_table(mode: str, places: list[LatLon]) -> list[list[float]]:

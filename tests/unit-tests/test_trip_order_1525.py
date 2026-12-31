@@ -5,6 +5,8 @@ import io
 import itertools
 import json
 import random
+import threading
+import time
 from email.message import Message
 from urllib.error import HTTPError, URLError
 
@@ -271,6 +273,8 @@ def server(monkeypatch):
     fake = _Server()
     monkeypatch.setattr(routing.urllib.request, "urlopen", fake)
     monkeypatch.setattr(routing, "_known", {})
+    monkeypatch.setattr(routing, "_last_request", None)
+    monkeypatch.setattr(routing, "MIN_INTERVAL", 0.0)
     return fake
 
 
@@ -318,6 +322,51 @@ def test_fetch_refuses_too_many_places(server):
     with pytest.raises(routing.RoutingError):
         routing.fetch(routing.CAR, [(47 + i / 1000, 8.0) for i in range(101)])
     assert server.urls == []
+
+
+def test_requests_keep_their_distance(server, monkeypatch):
+    monkeypatch.setattr(routing, "MIN_INTERVAL", 0.4)
+    started = time.monotonic()
+    routing.fetch(routing.CAR, [A, B])
+    server.answer = URLError("no network")
+    with pytest.raises(routing.RoutingError):
+        routing.fetch(routing.BIKE, [A, B])
+    assert time.monotonic() - started >= 0.4
+    server.answer = None
+    routing.fetch(routing.BIKE, [A, B])         # a failed one counts too
+    assert time.monotonic() - started >= 0.8
+    routing.fetch(routing.CAR, [A, B])          # known: no request, no wait
+    assert len(server.urls) == 3
+
+
+def test_a_request_cancelled_while_waiting_is_never_sent(server, monkeypatch):
+    routing.fetch(routing.CAR, [A, B])
+    monkeypatch.setattr(routing, "MIN_INTERVAL", 60.0)
+    with pytest.raises(routing.CancelledError):
+        routing.fetch(routing.BIKE, [A, B], cancelled=lambda: True)
+    assert len(server.urls) == 1
+
+
+def test_only_one_request_at_a_time(server, monkeypatch):
+    running, most = [], []
+    real = routing._request_table
+
+    def _slow(mode, places):
+        running.append(mode)
+        most.append(len(running))
+        time.sleep(0.1)
+        running.pop()
+        return real(mode, places)
+
+    monkeypatch.setattr(routing, "_request_table", _slow)
+    # The same trip twice: the second one uses what the first one got.
+    threads = [threading.Thread(target=routing.fetch, args=(mode, [A, B]))
+               for mode in (routing.CAR, routing.CAR, routing.FOOT)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert max(most) == 1 and len(server.urls) == 2
 
 
 def test_sort_uses_the_road_distances(db):

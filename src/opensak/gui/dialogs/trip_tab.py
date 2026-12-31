@@ -135,7 +135,7 @@ class _RoadWorker(QThread):
 
     def run(self) -> None:
         try:
-            distances = routing.fetch(self._mode, self._places)
+            distances = routing.fetch(self._mode, self._places, self.isInterruptionRequested)
         except routing.RoutingError as exc:
             self.failed.emit(exc)
         else:
@@ -621,7 +621,7 @@ class TripStopsTab(QWidget):
         progress.setMinimumDuration(300)
         self._progress = progress
         self._plan = plan
-        progress.canceled.connect(self._stop_waiting)
+        progress.canceled.connect(self._cancel_fetch)
         worker = _RoadWorker(plan[3].mode, coords)
         # Bound methods of this widget: run in its thread, and not at all
         # once it is gone.
@@ -630,12 +630,17 @@ class TripStopsTab(QWidget):
         self._worker = worker
         worker.launch()
 
+    def _cancel_fetch(self) -> None:
+        if self._worker is not None:
+            self._worker.requestInterruption()  # not sent yet: never send it
+        self._stop_waiting()
+
     def _stop_waiting(self) -> Optional[_Plan]:
         """Close the progress box; the plan it was for, if still wanted."""
         plan, self._plan = self._plan, None
         progress, self._progress = self._progress, None
         if progress is not None:
-            progress.canceled.disconnect(self._stop_waiting)
+            progress.canceled.disconnect(self._cancel_fetch)
             progress.close()
             progress.deleteLater()
         return plan
