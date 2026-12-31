@@ -39,5 +39,10 @@
          downloads. -->
     <key>com.apple.security.network.client</key>
     <true/>
+
+    <!-- "Use current location" for the home coordinates (setup wizard and
+         Settings). macOS still asks the user first. -->
+    <key>com.apple.security.personal-information.location</key>
+    <true/>
 </dict>
 </plist>

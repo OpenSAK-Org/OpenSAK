@@ -137,6 +137,8 @@ This is the point of the whole prototype — don't just confirm it installs:
       I/O
 - [ ] Update checker doesn't error out (outbound HTTPS — confirms the
       `internetClient` capability is sufficient)
+- [ ] Settings → General → **Use current location** asks for
+      permission and fills in the coordinates (`location` capability)
 - [ ] Uninstall cleanly via Settings → Apps
 
 If any of those fail in ways that look sandbox-related (not ordinary

@@ -25,6 +25,7 @@ from opensak.gui.dialogs.widgets import (
 )
 from opensak.lang import tr, AVAILABLE_LANGUAGES, current_language
 from opensak.gui.theme import hint_style
+from opensak.gui.widgets.current_location import CurrentLocationButton
 from opensak.coords import FORMATS, format_coords
 from opensak.utils.types import CoordFormat, DateFormat, TextSize
 
@@ -409,6 +410,8 @@ class SettingsDialog(QDialog):
         self._home_loc_hint.setStyleSheet(hint_style(extra="padding-left: 2px;"))
         user_layout.addWidget(self._home_loc_hint)
         self._gc_home_location.textChanged.connect(self._on_home_loc_changed)
+
+        user_layout.addWidget(CurrentLocationButton(self._gc_home_location))
 
         home_loc_btn_row = QHBoxLayout()
         self._btn_save_home_loc = QPushButton(tr("settings_gc_home_location_save"))

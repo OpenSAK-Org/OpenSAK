@@ -187,5 +187,11 @@ if sys.platform == "darwin":
             "CFBundleVersion":            "1.0.0",
             "NSHighResolutionCapable":    True,
             "NSRequiresAquaSystemAppearance": False,
+            # Shown in the system's permission prompt for "Use current
+            # location". Without it macOS refuses the request.
+            "NSLocationUsageDescription":
+                "OpenSAK uses your location only when you click “Use current location” to set your home coordinates.",
+            "NSLocationWhenInUseUsageDescription":
+                "OpenSAK uses your location only when you click “Use current location” to set your home coordinates.",
         },
     )

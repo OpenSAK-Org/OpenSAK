@@ -99,7 +99,7 @@
   <ul>
     <li>Usage statistics or analytics</li>
     <li>Crash reports or error telemetry (a crash report is only shared when you send it yourself, see 2.5)</li>
-    <li>Your location or GPS data</li>
+    <li>Your location or GPS data (your position is only read when you click <strong>Use current location</strong>, see 5.7)</li>
     <li>Your name or email address</li>
     <li>Any data about how you use the application</li>
   </ul>
@@ -126,6 +126,9 @@
   <p>A Lua macro can download web pages or files. It only contacts a web site after you allowed that site for that macro, when OpenSAK asks. The request goes directly to that site and includes what any web request does, such as your IP address, plus whatever the macro puts in the address — which could include data from your databases. OpenSAK sends no cookies and no login data of its own. Only allow sites you trust; the site's own privacy policy applies. Sites you allowed always are listed in <strong>Settings → Folder permissions</strong>, where you can remove them. Macros can never contact geocaching.com or Groundspeak's other sites (coord.info, waymarking.com, wherigo.com).</p>
   <h3>5.6 Macros from OpenSAK-Macros</h3>
   <p>OpenSAK checks the shared macro repository, OpenSAK-Macros on GitHub, for new versions of the macros you installed from it. It downloads the repository's macro list, <code>index.json</code> (from <code>raw.githubusercontent.com/OpenSAK-Org/OpenSAK-Macros</code>), at most once a day at startup, and whenever you click <strong>Check for updates</strong> or open <strong>Browse</strong> in the Macro manager. This is a plain download: nothing about your local macros is sent; OpenSAK compares the list with your macros on your own device. The request includes what any web request does, such as your IP address. Nothing is installed without asking: only when you click <strong>Install</strong> or <strong>Update</strong> does OpenSAK download that macro's files from the same repository, and checks each against the size and checksum in the list before saving it. To turn the startup check off, clear <strong>Settings → Advanced → Check for macro updates at startup (once a day)</strong>; the Macro manager then only checks when you click <strong>Check for updates</strong>. See <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
+
+  <h3>5.7 Current location (optional)</h3>
+  <p>When you click <strong>Use current location</strong> in the setup wizard or in Settings, OpenSAK asks your operating system's location service for your computer's position and fills in your home coordinates. This happens only when you click the button, and the position is saved only if you save the setting. OpenSAK stores it on your device like any other home coordinates and sends it nowhere. To find the position, the operating system may contact its own location provider (for example Microsoft or Apple), under that provider's privacy policy. You can turn access off in your system's privacy settings and enter the coordinates yourself.</p>
 
   <hr class="rule">
 

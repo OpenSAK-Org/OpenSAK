@@ -34,6 +34,7 @@ from opensak.gui.icon import OpenSAKMessageBox as QMessageBox
 from opensak.lang import tr, AVAILABLE_LANGUAGES, current_language
 from opensak.gui.dialogs.widgets import DirRow as _DirRow
 from opensak.gui.dialogs.widgets import clamp_dialog_height_to_screen
+from opensak.gui.widgets.current_location import CurrentLocationButton
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ def _page_gc_profile() -> tuple[QWidget, QLineEdit, QLineEdit]:
     home_edit = QLineEdit()
     home_edit.setPlaceholderText("N55 47.123 E012 25.456")  # i18n: ignore — coordinate example
     lay.addWidget(home_edit)
+    lay.addWidget(CurrentLocationButton(home_edit))
 
     hint = QLabel(tr("wizard_gc_skip_hint"))
     hint.setWordWrap(True)
@@ -206,7 +208,7 @@ class WelcomeWizard(QDialog):
         super().__init__(parent)
         self._first_run = first_run
         self.setWindowTitle(tr("wizard_window_title"))
-        self.setMinimumSize(520, 380)
+        self.setMinimumSize(520, 430)
         # Issue #811: defensive cap, consistent with the other dialogs
         # audited for the same certification finding. Each page here is
         # short (1-2 fields), so this is low-risk in practice — no
