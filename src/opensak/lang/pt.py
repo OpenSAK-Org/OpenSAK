@@ -1588,6 +1588,8 @@ STRINGS: dict[str, str] = {
     "col_row_number_short":     "#",
 
     # ── Right-click context menu ──────────────────────────────────────────────
+    "ctx_quick_filter":     "🔍  Filtro rápido: {cell}",
+    "ctx_quick_filter_add": "Adicionar ao existente",
     "ctx_open_geocaching":  "🌐  Abrir em geocaching.com",
     "ctx_open_maps":        "🗺️  Abrir em {map_name}",
     "ctx_open_maps_original": "🗺️  Abrir coordenadas originais em {map_name}",

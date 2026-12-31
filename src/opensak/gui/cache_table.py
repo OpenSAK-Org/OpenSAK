@@ -21,7 +21,10 @@ from PySide6.QtWidgets import (
 
 from opensak.db.models import Cache
 from opensak.filters.engine import (
-    _haversine_km, _parse_last_four_logs, sort_by_last_four_logs,
+    BaseFilter, _haversine_km, _parse_last_four_logs, sort_by_last_four_logs,
+)
+from opensak.filters.quick import (
+    filter_for_column, filter_for_custom_field, flag_value,
 )
 from opensak.gui.settings import get_settings
 from opensak.gui.date_format import format_date
@@ -198,6 +201,9 @@ _SORT_INDICATOR_ROOM = 16
 # Upper bound for an auto-fitted column, so one long cache name or note
 # doesn't push every other column off-screen.
 _AUTOFIT_MAX_WIDTH = 400
+
+# Longest cell value shown in the Quick Filter menu (#195), in characters.
+_QUICK_FILTER_MAX_TEXT = 40
 
 
 def _get_active_columns() -> list[str]:
@@ -874,6 +880,39 @@ class CacheTableModel(QAbstractTableModel):
             return ""
         return format_custom_value(f, self._custom.display(cache.gc_code, name),
                                    self._custom.by_expression(name))
+
+    # ── #195: Quick Filter ──────────────────────────────────────────────────
+
+    def quick_filter(self, cache: Cache, col: str) -> Optional[BaseFilter]:
+        """The filter on *cache*'s value in column *col*, or None if that
+        can't be filtered on."""
+        name = custom_column_name(col)
+        if name is None:
+            return filter_for_column(cache, col)
+        f = self._custom.field(name)
+        # A filter tests the stored value, not an expression's result.
+        if f is None or self._custom.by_expression(name):
+            return None
+        return filter_for_custom_field(f.name, f.type, self._custom.raw(cache.gc_code, name))
+
+    def quick_filter_text(self, cache: Cache, col: str) -> str:
+        """*cache*'s value in column *col* for the Quick Filter menu — also
+        for the columns that show an icon or a tick."""
+        on = flag_value(cache, col)
+        name = custom_column_name(col)
+        if name is not None:
+            f = self._custom.field(name)
+            if f is not None and f.type == custom_fields.TYPE_BOOLEAN:
+                on = is_custom_true(self._custom.raw(cache.gc_code, name))
+        if on is not None:
+            return tr("yes") if on else tr("no")
+        if col == "cache_type":
+            return _type_text(cache.cache_type)
+        if col == "container":
+            return cache.container or ""
+        if col == "favorite_points":
+            return str(cache.favorite_points or 0)
+        return self._display_value(cache, col) or tr("filter_op_empty")
 
     def _update_distances(self) -> None:
         self._distances = {}
@@ -1629,6 +1668,7 @@ class CacheTableView(QTableView):
     location_updated = Signal()       # emitted after right-click location update
     edit_requested = Signal(object)   # emitted when user requests edit of a cache
     delete_requested = Signal(object)  # Cache — "Delete cache…" in the context menu (#693)
+    quick_filter_requested = Signal(object, bool)  # (filter, add to the active filter?) (#195)
     center_point_requested = Signal(object)  # emitted with a Cache — "Sæt som centerpunkt" (#511)
     corrected_coords_changed = Signal(str)  # gc_code — emitted after Add/Edit/Clear
     found_status_changed = Signal(str)  # gc_code — emitted after Mark as Found (#649)
@@ -1994,11 +2034,14 @@ class CacheTableView(QTableView):
 
     def _show_context_menu(self, pos: QPoint) -> None:
         """Vis højreklik kontekstmenu for den valgte cache."""
-        cache = self._model.cache_at(self.indexAt(pos).row())
+        index = self.indexAt(pos)
+        cache = self._model.cache_at(index.row())
         if not cache:
             return
 
         menu = QMenu(self)
+        self._add_quick_filter_menu(menu, cache, self._model._columns[index.column()])
+        menu.addSeparator()
 
         # Åbn på geocaching.com
         act_open = menu.addAction(tr("ctx_open_geocaching"))
@@ -2131,6 +2174,26 @@ class CacheTableView(QTableView):
             )
 
         menu.exec(self.viewport().mapToGlobal(pos))
+
+    def _add_quick_filter_menu(self, menu: QMenu, cache: Cache, col: str) -> None:
+        """#195: GSAK's Quick Filter — filter on the value of the clicked cell."""
+        # The header of this column is short for its narrow cells.
+        cell = (tr("detail_corrected_coords") if col == "corrected"
+                else get_column_defs().get(col, (col, 0))[0])
+        quick_filter = self._model.quick_filter(cache, col)
+        if quick_filter is not None:
+            value = " ".join(self._model.quick_filter_text(cache, col).split())
+            if len(value) > _QUICK_FILTER_MAX_TEXT:
+                value = value[:_QUICK_FILTER_MAX_TEXT - 1] + "…"
+            cell = f"{cell} = {value}"
+        # "&" would underline the next letter
+        submenu = menu.addMenu(tr("ctx_quick_filter", cell=cell.replace("&", "&&")))
+        submenu.setEnabled(quick_filter is not None)
+        for text, add in ((tr("filter_lp_replace"), False),
+                          (tr("ctx_quick_filter_add"), True)):
+            submenu.addAction(text).triggered.connect(
+                lambda checked=False, a=add: self.quick_filter_requested.emit(quick_filter, a)
+            )
 
     @staticmethod
     def _open_in_maps(lat: float, lon: float) -> None:

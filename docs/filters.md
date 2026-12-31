@@ -10,6 +10,32 @@ Click **View → Set filter…** or press `Ctrl+F`.
 
 ---
 
+## Quick filter
+
+The fastest way to filter is from the cache list itself: right-click a cell
+and choose **Quick filter**. The menu shows the column and value it will
+filter on, e.g. *Country = United States*.
+
+- **Replace** removes every filter in effect — including the toolbar's search
+  boxes and preset dropdown — and shows only the caches with that value.
+- **Add to existing** keeps the filters in effect and narrows the list further.
+
+For example, to see the caches in Canyon County, Idaho: right-click *United
+States* in the Country column → **Replace**, then *Canyon* in the County
+column → **Add to existing**, then *Idaho* in the State column → **Add to
+existing**.
+
+An empty text cell filters on caches where that field is empty. A date filters
+on that day. If you add a second value for the same field, it takes the place
+of the first condition on it.
+
+A quick filter is an ordinary filter: open **Set filter…** to change it or save
+it as a profile. Quick filter is greyed out for columns the filter dialog has
+no matching condition for (such as distance, coordinates or log count), and for
+dates and numbers that are missing.
+
+---
+
 ## AND vs OR logic
 
 By default all active filters are combined with **AND** — a cache must pass every filter to appear in the list.

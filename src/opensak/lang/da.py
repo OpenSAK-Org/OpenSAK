@@ -1587,6 +1587,8 @@ STRINGS: dict[str, str] = {
     "col_row_number_short":     "#",
 
     # ── Højreklik kontekstmenu ────────────────────────────────────────────────
+    "ctx_quick_filter":     "🔍  Hurtigfilter: {cell}",
+    "ctx_quick_filter_add": "Føj til eksisterende",
     "ctx_open_geocaching":  "🌐  Åbn på geocaching.com",
     "ctx_open_maps":        "🗺️  Åbn i {map_name}",
     "ctx_open_maps_original": "🗺️  Åbn originale koordinater i {map_name}",
