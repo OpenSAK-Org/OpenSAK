@@ -101,6 +101,7 @@ OpenSAK uses a three-panel layout:
 ### Cache List
 - Click any column header to sort
 - Right-click a cache for quick actions: **Open on geocaching.com**, **Copy coordinates**, **Mark as found**
+- Right-click a cell → **Quick filter** to show only the caches with the same value ([more](filters.md#quick-filter))
 - Choose which columns to show via **View → Choose columns…**
   — save a set of columns as a named column view there, or bring your GSAK views over with **File → Import from GSAK Database…** (tick **Also import the saved GSAK views**). A GSAK column OpenSAK has no column for is left out and listed after the import; a custom-field column is kept and shows in every database that has that field.
 

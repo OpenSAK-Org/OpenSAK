@@ -804,3 +804,68 @@ def test_macro_filter_combines_with_search_box(seeded_window, qtbot):
     assert window.apply_filter(_traditional_only(), "From macro") == 1
     assert window._cache_table.row_count() == 1
     assert window.cache_count() == 1
+
+
+# ── Quick filter on a cell (#195) ─────────────────────────────────────────────
+
+
+def _cell_filter(window, gc_code, column):
+    model = window._cache_table._model
+    cache = next(c for c in window._cache_table.get_all_caches() if c.gc_code == gc_code)
+    f = model.quick_filter(cache, column)
+    assert f is not None
+    return f
+
+
+def test_cell_filter_replace_drops_every_other_filter(seeded_window, qtbot):
+    from opensak.lang import tr
+
+    window = seeded_window
+    window._quick_filter.setCurrentIndex(3)  # Available not found
+    window._search_box.setText("Test Traditional")
+    qtbot.waitUntil(lambda: window._cache_table.row_count() == 2, timeout=2_000)
+
+    window._cache_table.quick_filter_requested.emit(
+        _cell_filter(window, "GC12345", "found"), False)
+    wait_for_refresh(window)
+
+    assert window._cache_table.row_count() == TOTAL  # all are not found
+    assert window._search_box.text() == ""
+    assert window._quick_filter.currentIndex() == 0
+    assert len(window._current_filterset) == 1
+    assert window._filter_profile_combo.currentText() == tr("toolbar_filter_combo_active")
+    assert window._btn_clear_filter.isEnabled()
+
+
+def test_cell_filter_add_narrows_the_list_as_it_is(seeded_window, qtbot):
+    window = seeded_window
+    window._quick_filter.setCurrentIndex(1)  # Not found
+    wait_for_refresh(window)
+
+    for column, rows in (("cache_type", 2), ("gc_code", 1)):
+        window._cache_table.quick_filter_requested.emit(
+            _cell_filter(window, "GC12345", column), True)
+        wait_for_refresh(window)
+        assert window._cache_table.row_count() == rows
+
+    assert window._quick_filter.currentIndex() == 1  # the preset is kept
+    window._clear_filter()
+    wait_for_refresh(window)
+    assert window._cache_table.row_count() == TOTAL
+
+
+def test_cell_filter_opens_unchanged_in_the_filter_dialog(seeded_window, qtbot):
+    from opensak.gui.dialogs.filter_dialog import FilterDialog
+
+    window = seeded_window
+    for column in ("name", "cache_type", "difficulty", "found", "archived", "county"):
+        window._cache_table.quick_filter_requested.emit(
+            _cell_filter(window, "GC12345", column), True)
+    wait_for_refresh(window)
+
+    dlg = FilterDialog(window, window._current_filterset, "")
+    qtbot.addWidget(dlg)
+
+    def conditions(fs):
+        return sorted(map(str, fs.to_dict()["filters"]))
+    assert conditions(dlg._build_filterset()) == conditions(window._current_filterset)

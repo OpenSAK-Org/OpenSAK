@@ -22,7 +22,7 @@ from opensak.db import custom_fields
 from opensak.db.database import get_session, db_health_check
 from opensak.db.models import Cache
 from opensak.filters.engine import (
-    FilterSet, SortSpec, apply_filters_auto, get_nearby_caches, effective_coords,
+    BaseFilter, FilterSet, SortSpec, apply_filters_auto, get_nearby_caches, effective_coords,
     AvailableFilter, NotFoundFilter, IsOwnerFilter, CacheTypeFilter,
     DifficultyFilter, TerrainFilter
 )
@@ -335,6 +335,7 @@ class MainWindow(QMainWindow):
         self._cache_table.location_updated.connect(self._refresh_cache_list)
         self._cache_table.edit_requested.connect(self._edit_waypoint_from_cache)
         self._cache_table.delete_requested.connect(self._delete_cache)
+        self._cache_table.quick_filter_requested.connect(self._apply_cell_filter)
         self._cache_table.center_point_requested.connect(self._set_cache_as_center)
         self._cache_table.corrected_coords_changed.connect(self._on_corrected_coords_changed)
         self._cache_table.found_status_changed.connect(self._on_found_status_changed)
@@ -3494,10 +3495,9 @@ class MainWindow(QMainWindow):
                 "QPushButton { color: #9e9e9e; font-size: 14px; font-weight: bold; border: none; }"
             )
 
-    def _clear_filter(self) -> None:
-        self._current_filterset = FilterSet()
-        self._active_filter_name = ""
-        self._filter_label = ""
+    def _reset_toolbar_filters(self) -> None:
+        """Empty the search boxes and the preset, without refreshing the list."""
+        self._search_timer.stop()
         for field in (self._search_gc, self._search_box):
             field.blockSignals(True)
             field.clear()
@@ -3511,6 +3511,12 @@ class MainWindow(QMainWindow):
         self._quick_filter.blockSignals(True)
         self._quick_filter.setCurrentIndex(0)
         self._quick_filter.blockSignals(False)
+
+    def _clear_filter(self) -> None:
+        self._current_filterset = FilterSet()
+        self._active_filter_name = ""
+        self._filter_label = ""
+        self._reset_toolbar_filters()
         self._set_clear_filter_active(False)
         self._filter_lbl.setText("")
         self._populate_filter_profile_combo(select_name=None)
@@ -3524,6 +3530,26 @@ class MainWindow(QMainWindow):
         self._save_sort_for_active_db()
         self._refresh_cache_list()
         self._statusbar.showMessage(tr("status_filter_reset"), 3000)
+
+    def _apply_cell_filter(self, cell_filter: BaseFilter, add: bool) -> None:
+        """#195: "Quick filter" in the cache list's right-click menu.
+
+        Replace drops every filter in effect, the search boxes and the preset
+        included. Add narrows the list as it is, so those stay in place.
+        """
+        from opensak.filters.quick import add_to_filterset
+        if not add:
+            self._reset_toolbar_filters()
+        self._current_filterset = add_to_filterset(
+            self._current_filterset if add else FilterSet(), cell_filter)
+        # No longer the saved profile it may have been (#1308).
+        self._active_filter_name = ""
+        self._filter_label = ""
+        self._save_sort_for_active_db()
+        self._set_clear_filter_active(True)
+        self._filter_lbl.setText(tr("filter_active_label"))
+        self._populate_filter_profile_combo(select_name=None)
+        self._refresh_cache_list()
 
     def _filter_display_name(self) -> str:
         """#1308: the active filter's name for display — the saved profile,
