@@ -236,7 +236,7 @@ class TestExport:
         opened = []
 
         class FakeGps:
-            def __init__(self, parent, caches=None):
+            def __init__(self, parent, caches=None, user_sort=None):
                 opened.append(caches)
             def exec(self):
                 return 0
@@ -248,7 +248,7 @@ class TestExport:
     def test_export_file_success(self, dlg, monkeypatch, tmp_path):
         monkeypatch.setattr(QFileDialog, "getSaveFileName",
                             lambda *a, **k: (str(tmp_path / "t.gpx"), "f"))
-        monkeypatch.setattr("opensak.gps.garmin.export_to_file", lambda c, p: "ok")
+        monkeypatch.setattr("opensak.gps.garmin.export_to_file", lambda c, p, content: "ok")
         info = MagicMock()
         monkeypatch.setattr(td.QMessageBox, "information", info)
         dlg._selected_caches = [_c("X")]
@@ -264,7 +264,7 @@ class TestExport:
         monkeypatch.setattr(QFileDialog, "getSaveFileName",
                             lambda *a, **k: (str(tmp_path / "t.gpx"), "f"))
         monkeypatch.setattr("opensak.gps.garmin.export_to_file",
-                            lambda c, p: (_ for _ in ()).throw(RuntimeError("io")))
+                            lambda c, p, content: (_ for _ in ()).throw(RuntimeError("io")))
         crit = MagicMock()
         monkeypatch.setattr(td.QMessageBox, "critical", crit)
         dlg._selected_caches = [_c("X")]

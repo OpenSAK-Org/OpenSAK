@@ -2,6 +2,8 @@
 # cache list, the details, the filter and the planner, and parking areas (#1525).
 
 import sqlite3
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,14 +12,17 @@ import pytest
 pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QPoint, QUrl
-from PySide6.QtWidgets import QHeaderView, QInputDialog, QScrollArea
+from PySide6.QtWidgets import QFileDialog, QHeaderView, QInputDialog, QScrollArea
 
 from opensak.db import companion, db_settings, trips
 from opensak.db.cache_delete import delete_caches
-from opensak.db.database import dispose_engine, get_engine, get_session
+from opensak.db.database import dispose_engine, get_engine, get_session, init_db, session_for
 from opensak.db.models import Cache, UserNote, Waypoint
+from opensak.db.transfer import transfer_caches
 from opensak.db.trips import KIND_CACHE, KIND_WAYPOINT, Trip, TripBook, TripStop, waypoint_stop
-from opensak.gui.dialogs import trip_tab
+from opensak.export.file_export_settings import FileExportSettings
+from opensak.gui.dialogs import trip_dialog, trip_tab
+from opensak.gui.dialogs.gps_dialog import ExportWorker
 from opensak.gui.dialogs.trip_dialog import TripPlannerDialog
 from opensak.gui.dialogs.trip_tab import TripStopsTab
 from opensak.lang import load_language
@@ -258,6 +263,75 @@ def test_stops_stay_when_their_cache_is_deleted(db):
     assert _names(trips.load().current) == ["Near", "GCB"]
 
 
+def test_the_other_stops_keep_their_order_when_a_middle_cache_is_deleted(db):
+    _saved("GCD", "GCB", "GCA", "GCC")
+    with get_session() as s:
+        delete_caches(s, ["GCB"])
+    _reopen()
+    trip = trips.load().current
+    assert _names(trip) == ["GCD", "GCB", "Near", "Same place"]
+    trip.remove_rows([1])
+    assert _names(trip) == ["GCD", "Near", "Same place"]
+
+
+def test_trips_survive_a_replace_import(db, tmp_path, monkeypatch):
+    """A GSAK import that replaces all caches: those that come back are on
+    the trip again, the others are missing."""
+    from opensak.importer import gsak_replace
+
+    book = _saved("GCD", "GCB", "GCA", name="First")
+    book.create("Second").add_caches(["GCB"], with_parking=False)
+    book.current_id = book.trips[0].id
+    assert trips.save(book)
+
+    def fake_import(_gsak, session, **_kwargs):
+        session.add(_cache("GCB", 47.1, 8.0))
+        result = gsak_replace.GsakImportResult()
+        result.created = 1
+        return result
+
+    monkeypatch.setattr(gsak_replace, "import_gsak_db", fake_import)
+    monkeypatch.setattr(gsak_replace, "_custom_fields_after_swap", lambda *a: None)
+    result = gsak_replace.import_gsak_db_replacing(tmp_path / "gsak.db3", _db_path())
+    assert result.cleared == 4
+    _reopen()
+    assert trips.load() == book
+    assert trips.load().current.name == "First"
+    assert list(trips.load_caches(["GCD", "GCB", "GCA"])) == ["GCB"]
+
+
+@pytest.mark.parametrize("copy_only", [True, False])
+@pytest.mark.parametrize("target_has_trip", [True, False])
+def test_copying_or_moving_caches_leaves_trips_alone(db, tmp_path, copy_only, target_has_trip):
+    book = _saved("GCD", "GCB", "GCA")
+    # Cache-linked companion rows do go along, so the target gets a companion.
+    _companion_sql("CREATE TABLE linked (gc_code TEXT)")
+    _companion_sql("INSERT INTO linked VALUES ('GCB')")
+    source, target = _db_path(), tmp_path / "Target.db"
+    init_db(db_path=target)
+    other = TripBook()
+    if target_has_trip:
+        other.create("Other").stops = [TripStop(KIND_CACHE, "GCB", "Name GCB")]
+        trips._write(target, other)
+    init_db(db_path=source)
+
+    assert transfer_caches(["GCB", "GCA"], source, target, copy_only=copy_only) == 2
+
+    assert trips.load() == book
+    assert set(trips.load_caches(["GCB", "GCA"])) == ({"GCB", "GCA"} if copy_only else set())
+    conn = sqlite3.connect(companion.companion_path(target))
+    try:
+        assert conn.execute("SELECT gc_code FROM linked").fetchall() == [("GCB",)]
+        if target_has_trip:
+            assert trips._read_trips(conn) == other.trips
+        else:
+            assert not {"trips", "trip_stops"} & set(companion.objects(conn, "main"))
+    finally:
+        conn.close()
+    with session_for(target) as s:
+        assert s.query(Cache).count() == 2
+
+
 def test_trips_go_with_a_copy_of_the_database(db, tmp_path):
     from opensak.db.manager import get_db_manager
     book = _saved("GCA")
@@ -467,6 +541,98 @@ def test_planner_adds_results_and_exports_the_trip_in_order(qtbot, list_caches):
     assert again._tabs.currentIndex() == again.TAB_TRIP
     again._tabs.setCurrentIndex(0)
     assert again._selected_waypoints == []
+
+
+# ── Export: the stop numbers as UserSort ──────────────────────────────────────
+
+_GSAK = "{http://www.gsak.net/xmlv1/6}"
+
+
+def _sort_numbers(gpx):
+    """(GC code, UserSort) of the caches in a GPX text, in file order."""
+    return [(ext.findtext(f"{_GSAK}Code"), ext.findtext(f"{_GSAK}UserSort"))
+            for ext in ET.fromstring(gpx).iter(f"{_GSAK}wptExtension")
+            if ext.find(f"{_GSAK}UserSort") is not None]
+
+
+@pytest.fixture
+def planner(qtbot, list_caches):
+    """The planner on a trip of GCD's trailhead, GCD, GCA (as its parking
+    area) and GCB, where GCB has a UserSort of its own."""
+    with get_session() as s:
+        s.query(Cache).filter_by(gc_code="GCB").one().user_sort = 77
+    book = TripBook()
+    trip = book.create("T")
+    trip.add_waypoints([TripStop(KIND_WAYPOINT, "GCD", "Path", "TH", "Trailhead", 47.21, 8.0)])
+    trip.add_caches(["GCD", "GCA", "GCB"], with_parking=True)
+    assert trips.save(book)
+    dlg = TripPlannerDialog(caches=list_caches)
+    qtbot.addWidget(dlg)
+    assert dlg._tabs.currentIndex() == dlg.TAB_TRIP
+    return dlg
+
+
+def _save_gpx(dlg, path, monkeypatch):
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(path), ""))
+    monkeypatch.setattr(trip_dialog.QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(trip_dialog.QMessageBox, "critical",
+                        lambda *a: pytest.fail(a[-1]))  # not a blocking dialog
+    dlg._export_to_file()
+    return path.read_text(encoding="utf-8")
+
+
+def _stored_sort():
+    with get_session() as s:
+        return dict(s.query(Cache.gc_code, Cache.user_sort).all())
+
+
+def test_file_export_numbers_the_stops_only_in_the_file(planner, tmp_path, monkeypatch):
+    before = _stored_sort()
+    gpx = _save_gpx(planner, tmp_path / "trip.gpx", monkeypatch)
+    # 1 is the trailhead: the numbers are those of the table and the map.
+    assert _sort_numbers(gpx) == [("GCD", "2"), ("GCA", "3"), ("GCB", "4")]
+    assert _stored_sort() == before
+    assert before["GCB"] == 77
+
+
+def test_radius_results_export_their_own_user_sort(planner, tmp_path, monkeypatch):
+    planner._tabs.setCurrentIndex(0)
+    planner._selected_caches = list(trips.load_caches(["GCB", "GCD"]).values())
+    gpx = _save_gpx(planner, tmp_path / "radius.gpx", monkeypatch)
+    assert dict(_sort_numbers(gpx)) == {"GCB": "77", "GCD": "0"}
+
+
+def test_send_to_gps_gets_the_stop_numbers(planner, monkeypatch):
+    from opensak.gui.dialogs import gps_dialog
+    seen = []
+    monkeypatch.setattr(gps_dialog.GpsExportDialog, "exec",
+                        lambda self: seen.append(self._user_sort))
+    planner._export_to_gps()
+    planner._tabs.setCurrentIndex(0)
+    planner._selected_caches = planner._all_caches
+    planner._export_to_gps()
+    assert seen == [{"GCD": 2, "GCA": 3, "GCB": 4}, None]
+
+
+@pytest.mark.parametrize("fmt", ["gpx", "ggz"])
+def test_gps_worker_writes_the_numbers_as_field_and_tag(planner, tmp_path, fmt):
+    settings = FileExportSettings(
+        gsak_fields=True, desc_template="%UserSort/%caches_UserSort")
+    worker = ExportWorker(planner._selected_caches, tmp_path, "trip", 0, fmt,
+                          settings=settings, user_sort=planner._stop_numbers)
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors == []
+    if fmt == "ggz":
+        with zipfile.ZipFile(tmp_path / "trip.ggz") as z:
+            name = next(n for n in z.namelist() if n.endswith(".gpx"))
+            gpx = z.read(name).decode("utf-8")
+    else:
+        gpx = (tmp_path / "trip.gpx").read_text(encoding="utf-8")
+    assert _sort_numbers(gpx) == [("GCD", "2"), ("GCA", "3"), ("GCB", "4")]
+    for number in (2, 3, 4):
+        assert f"<desc>{number}/{number}</desc>" in gpx
 
 
 # ── Details view ──────────────────────────────────────────────────────────────

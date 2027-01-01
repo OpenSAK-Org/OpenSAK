@@ -116,6 +116,11 @@ class TripStopsTab(QWidget):
         codes = trip.cache_codes() if trip else []
         return [self._caches[code] for code in codes if code in self._caches]
 
+    def positions(self) -> dict[str, int]:
+        """The caches' stop numbers, for the export (Trip.cache_positions)."""
+        trip = self._book.current
+        return trip.cache_positions() if trip else {}
+
     def waypoints(self) -> list[TripStop]:
         return [s for s in self.stops() if not s.is_cache]
 

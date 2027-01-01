@@ -926,11 +926,11 @@ def custom_data_text(gc_code: str, values: CustomData) -> str:
 
 def _gsak_cache_extension(
     wpt, cache, found_date, note_text: Optional[str], use_corrected: bool,
-    gsak_fields: bool, custom: CustomData,
+    content: GpxContent, custom: CustomData,
 ) -> None:
     """Add a cache's gsak:wptExtension to *wpt*.
 
-    #1169: with *gsak_fields*, GSAK's full field set in GSAK's order (as in
+    #1169: with *content*'s gsak_fields, GSAK's full field set in GSAK's order (as in
     GSAK's own exports): UserFlag, Lock, DNF, Watch, UserData, UserFound,
     DNFDate, LatBeforeCorrect/LonBeforeCorrect, FirstToFind, User2-4,
     County, UserSort, SmartName, LastGpxDate, Code, Resolution, IsPremium,
@@ -938,12 +938,12 @@ def _gsak_cache_extension(
     stores no SmartName, Resolution or images: written empty. GSAK's
     StateBeforeCorrect/CountyBeforeCorrect are left out (not stored).
     gsak:UserNote, which GSAK doesn't write but other tools read (#537),
-    comes last. Without *gsak_fields*, only UserFound and UserNote, and
+    comes last. Without gsak_fields, only UserFound and UserNote, and
     no extension at all when the cache has neither.
     """
     from xml.etree.ElementTree import SubElement
 
-    if not gsak_fields:
+    if not content.gsak_fields:
         if note_text or found_date:
             ext = SubElement(wpt, "gsak:wptExtension")
             if found_date:
@@ -981,7 +981,7 @@ def _gsak_cache_extension(
     _add("User3", getattr(cache, "user_data_3", None) or "")
     _add("User4", getattr(cache, "user_data_4", None) or "")
     _add("County", getattr(cache, "county", None) or "")
-    _add("UserSort", str(getattr(cache, "user_sort", None) or 0))
+    _add("UserSort", str(content.user_sort_for(cache) or 0))
     _add("SmartName", "")
     last_gpx = getattr(cache, "last_gpx_update", None)
     if last_gpx:
@@ -1219,7 +1219,7 @@ def _gpx_chunks(
         # clears found_date, but a stale one must never mark a cache found.
         found_date = getattr(cache, "found_date", None) if getattr(cache, "found", False) else None
         _gsak_cache_extension(wpt, cache, found_date, note_text, use_corrected,
-                              content.gsak_fields, custom)
+                              content, custom)
 
         if not is_custom_wp:
             # groundspeak:cache — direct child of <wpt>, no <extensions>

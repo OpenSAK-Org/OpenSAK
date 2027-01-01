@@ -8,6 +8,7 @@ Three tabs:
 """
 
 from __future__ import annotations
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 import math
@@ -148,6 +149,8 @@ class _PreviewMixin(_PreviewMixinBase):
 
     _selected_caches: list
     _selected_waypoints: list   # TripStop — only the My trip tab has any
+    # Stop numbers by GC code, exported as UserSort; None for other results.
+    _stop_numbers: Optional[dict[str, int]]
 
     def _build_preview_widget(self) -> QWidget:
         w = QWidget()
@@ -280,13 +283,15 @@ class _PreviewMixin(_PreviewMixinBase):
         if not self._selected_caches:
             return
         from opensak.gui.dialogs.gps_dialog import GpsExportDialog
-        dlg = GpsExportDialog(self, caches=self._selected_caches)
+        dlg = GpsExportDialog(self, caches=self._selected_caches,
+                              user_sort=self._stop_numbers)
         dlg.exec()
 
     def _export_to_file(self) -> None:
         if not self._selected_caches:
             return
         from PySide6.QtWidgets import QFileDialog
+        from opensak.export.gpx_content import DEFAULT_CONTENT
         from opensak.gps.garmin import export_to_file
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -299,7 +304,8 @@ class _PreviewMixin(_PreviewMixinBase):
         try:
             from opensak.db.database import reload_caches_full
             caches = reload_caches_full(self._selected_caches)
-            result = export_to_file(caches, Path(path))
+            content = replace(DEFAULT_CONTENT, user_sort=self._stop_numbers)
+            result = export_to_file(caches, Path(path), content=content)
             QMessageBox.information(
                 self, tr("trip_export_done_title"), str(result)
             )
@@ -439,6 +445,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         self._all_caches = caches or []
         self._selected_caches: list = []
         self._selected_waypoints: list = []
+        self._stop_numbers: Optional[dict[str, int]] = None
         self._route_points: list[tuple[str, float, float]] = []  # (label, lat, lon)
         self._setup_ui()
         # A trip in progress is what the user most likely comes back for.
@@ -939,6 +946,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
                 caches, dist_map, warning = self._compute_radius()
             self._selected_caches = caches if not warning else []
             self._selected_waypoints = []
+            self._stop_numbers = None
             self._populate_table(caches, dist_map, warning)
 
         # Opdater kortvinduet automatisk hvis det er åbent
@@ -958,6 +966,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         """Make the saved trip what the export and map buttons work on."""
         self._selected_caches = self._trip_tab.caches()
         self._selected_waypoints = self._trip_tab.waypoints()
+        self._stop_numbers = self._trip_tab.positions()
         self._result_lbl.setText(self._trip_tab.summary())
         self._result_lbl.setStyleSheet("font-weight: bold; color: inherit;")
         self._enable_buttons(bool(self._selected_caches))

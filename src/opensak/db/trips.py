@@ -181,6 +181,15 @@ class Trip:
         area, in trip order."""
         return list(dict.fromkeys(s.gc_code for s in self.stops if s.stands_for_cache))
 
+    def cache_positions(self) -> dict[str, int]:
+        """The place of each cache on the trip (or of its parking area),
+        counted from 1 over all stops, as the planner and the map number them."""
+        positions: dict[str, int] = {}
+        for number, stop in enumerate(self.stops, start=1):
+            if stop.stands_for_cache:
+                positions.setdefault(stop.gc_code, number)
+        return positions
+
     def has_cache(self, gc_code: str) -> bool:
         return self._cache_row(gc_code) is not None
 
