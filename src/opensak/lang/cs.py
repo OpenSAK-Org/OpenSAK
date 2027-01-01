@@ -1971,7 +1971,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "Skončit v:",
     "trip_sort_end_anywhere":                "Kdekoli",
     "trip_sort_end_start":                   "Zpět na začátek",
-    "trip_sort_info":                        "Hledá krátké pořadí vzdušnou čarou; silnice, řeky a cesty se neberou v úvahu. Parkoviště zůstane u své keše, pokud je ve výletu hned vedle ní. Pořadí pak můžete změnit ručně.",
+    "trip_sort_info":                        "Hledá krátké pořadí vzdušnou čarou; silnice, řeky a cesty se neberou v úvahu. Pořadí pak můžete změnit ručně.",
     "trip_sort_done":                        "Nové pořadí: {distance}, o {saved} kratší než předtím s tímto začátkem a koncem.",
     "trip_sort_same":                        "Pro tento začátek a konec nebylo nalezeno kratší pořadí.",
     "trip_mode_car":                         "🚗 Autem",

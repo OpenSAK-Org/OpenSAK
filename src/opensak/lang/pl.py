@@ -1976,7 +1976,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "Koniec:",
     "trip_sort_end_anywhere":                "Gdziekolwiek",
     "trip_sort_end_start":                   "Powrót na początek",
-    "trip_sort_info":                        "Szuka krótkiej kolejności w linii prostej; drogi, rzeki i ścieżki nie są uwzględniane. Parking zostaje przy swojej skrytce, jeśli na wycieczce jest tuż obok niej. Potem można zmienić kolejność ręcznie.",
+    "trip_sort_info":                        "Szuka krótkiej kolejności w linii prostej; drogi, rzeki i ścieżki nie są uwzględniane. Potem można zmienić kolejność ręcznie.",
     "trip_sort_done":                        "Nowa kolejność: {distance}, o {saved} krócej niż przedtem przy tym początku i końcu.",
     "trip_sort_same":                        "Nie znaleziono krótszej kolejności dla tego początku i końca.",
     "trip_mode_car":                         "🚗 Samochód",

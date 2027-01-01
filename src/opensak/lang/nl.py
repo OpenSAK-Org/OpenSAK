@@ -1972,7 +1972,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "Eindig bij:",
     "trip_sort_end_anywhere":                "Maakt niet uit",
     "trip_sort_end_start":                   "Terug naar het begin",
-    "trip_sort_info":                        "Zoekt een korte volgorde hemelsbreed; wegen, rivieren en paden tellen niet mee. Een parkeerplaats blijft bij zijn cache als die er op de reis naast staat. Daarna kun je de volgorde met de hand wijzigen.",
+    "trip_sort_info":                        "Zoekt een korte volgorde hemelsbreed; wegen, rivieren en paden tellen niet mee. Daarna kun je de volgorde met de hand wijzigen.",
     "trip_sort_done":                        "Nieuwe volgorde: {distance}, {saved} korter dan eerst met dit begin en einde.",
     "trip_sort_same":                        "Geen kortere volgorde gevonden voor dit begin en einde.",
     "trip_mode_car":                         "🚗 Auto",

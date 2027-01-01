@@ -218,7 +218,7 @@ class Trip:
         if len(self.stops) < 2 or not self.stops[-1].is_point:
             return False
         first, last = self.stops[0], self.stops[-1]
-        if first.is_cache:
+        if not first.is_point:      # a cache may have been replaced by its parking
             return first.gc_code == last.gc_code
         return (first.lat, first.lon) == (last.lat, last.lon)
 
@@ -307,7 +307,7 @@ class Trip:
                 replaced += 1
             else:
                 stops.append(stop)
-        self.stops = stops
+        self._replace_stops(stops)
         return replaced
 
     def use_caches(self) -> int:
@@ -333,8 +333,18 @@ class Trip:
                 replaced += 1
         if waiting is not None:
             stops.append(waiting)
-        self.stops = stops
+        self._replace_stops(stops)
         return replaced
+
+    def _replace_stops(self, stops: list[TripStop]) -> None:
+        """Take over *stops*; the way back leads to the first of them."""
+        round_trip = self.is_round_trip
+        self.stops = stops
+        if round_trip and not stops[0].is_point:
+            place = located(stops[:1])[0]
+            if place is not None:
+                lat, lon, name = place
+                stops[-1] = TripStop(KIND_POINT, stops[0].gc_code, name, lat=lat, lon=lon)
 
     def remove_cache(self, gc_code: str) -> int:
         """Remove a cache together with its waypoints; the number of stops

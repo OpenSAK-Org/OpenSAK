@@ -103,10 +103,6 @@ def _cache(code):
     return TripStop(KIND_CACHE, code)
 
 
-def _lot(code, lat):
-    return TripStop(KIND_WAYPOINT, code, f"P{code}", "PK", "Parking Area", lat, 8.0)
-
-
 def _trip(*codes):
     return Trip("T", stops=[_cache(c) for c in codes])
 
@@ -155,25 +151,50 @@ def test_the_way_back_to_a_cache_is_not_the_cache_again(db):
     assert not trip.is_round_trip and len(trip.stops) == 2
 
 
+def test_a_round_trip_survives_a_parking_area_as_its_start(db):
+    trip = _trip("GC0", "GC2", "GC1")
+    trips.sort_by_distance(trip, 0, round_trip=True)
+    trip.add_waypoints([TripStop(KIND_WAYPOINT, "GC0", "Lot", "PK", "Parking Area", 47.01, 8.0)])
+    assert _names(trip)[0] == "Lot" and trip.is_round_trip
+    trips.sort_by_distance(trip, 0, round_trip=True)
+    assert len(trip.stops) == 4
+
+
+def test_the_way_back_follows_when_parking_areas_are_switched(db):
+    lot = TripStop(KIND_WAYPOINT, "GC0", "Lot", "PK", "Parking Area", 47.01, 8.0)
+    trip = _trip("GC1", "GC2")
+    trip.stops.insert(0, lot)
+    trips.sort_by_distance(trip, 0, round_trip=True)
+    assert trip.stops[-1].lat == 47.01
+    trip.use_caches()
+    assert trip.is_round_trip
+    places = trips.located(trip.stops)
+    assert places[0] == places[-1]
+
+
 def test_the_same_start_and_end_is_a_round_trip(db):
     trip = _trip("GC0", "GC2", "GC1")
     trips.sort_by_distance(trip, 0, end=0)
     assert trip.is_round_trip
 
 
-def test_parking_stays_before_its_cache(db):
+def _path(code, lat):
+    return TripStop(KIND_WAYPOINT, code, f"P{code}", "TH", "Trailhead", lat, 8.0)
+
+
+def test_a_trailhead_stays_before_its_cache(db):
     trip = _trip("GC0", "GC4", "GC2")
     # Beyond the cache: on its own it would be visited after it.
-    trip.stops.insert(2, _lot("GC2", 47.25))
+    trip.stops.insert(2, _path("GC2", 47.25))
     trips.sort_by_distance(trip, 0)
     assert _names(trip) == ["GC0", "PGC2", "GC2", "GC4"]
 
 
 def test_a_start_or_end_inside_a_group_splits_it(db):
-    trip = Trip("T", stops=[_lot("GC2", 47.25), _cache("GC2"), _cache("GC0"), _cache("GC4")])
+    trip = Trip("T", stops=[_path("GC2", 47.25), _cache("GC2"), _cache("GC0"), _cache("GC4")])
     trips.sort_by_distance(trip, 1, end=0)
     assert _names(trip)[0] == "GC2" and _names(trip)[-1] == "PGC2" and len(trip.stops) == 4
-    trip = Trip("T", stops=[_lot("GC2", 47.25), _cache("GC2"), _cache("GC0"), _cache("GC4")])
+    trip = Trip("T", stops=[_path("GC2", 47.25), _cache("GC2"), _cache("GC0"), _cache("GC4")])
     trips.sort_by_distance(trip, 0, end=1)
     assert _names(trip)[0] == "PGC2" and _names(trip)[-1] == "GC2" and len(trip.stops) == 4
 
@@ -508,6 +529,34 @@ def test_tab_sort_by_road_too_many_places(tab, monkeypatch, server):
     _choose(monkeypatch, SortChoice(0, None, True, routing.CAR))
     tab._btn_sort.click()
     assert len(shown) == 1 and server.urls == []
+
+
+def test_the_planner_keeps_its_buttons_in_view(qtbot, tab):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QScrollArea
+
+    from opensak.gui.dialogs.trip_dialog import TripPlannerDialog
+    dlg = TripPlannerDialog(caches=[])      # opens on the trip
+    qtbot.addWidget(dlg)
+    dlg.show()
+    view = dlg.findChild(QScrollArea).viewport()
+
+    def _bottom():
+        button = dlg._btn_export_gps
+        return button.mapTo(dlg, QPoint(0, button.height())).y()
+
+    def _view_bottom():
+        return view.mapTo(dlg, QPoint(0, view.height())).y()
+
+    qtbot.wait(100)
+    assert _bottom() <= _view_bottom()
+    before = _bottom()
+    dlg._trip_tab._status.setText("No shorter order found for this start and end.")
+    qtbot.wait(50)
+    assert _bottom() == before
+    dlg._trip_tab._status.setText("A long message. " * 15)
+    qtbot.wait(50)
+    assert _bottom() <= _view_bottom()
 
 
 def _offered(tab, monkeypatch):

@@ -1975,7 +1975,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "Sluta vid:",
     "trip_sort_end_anywhere":                "Var som helst",
     "trip_sort_end_start":                   "Tillbaka till början",
-    "trip_sort_info":                        "Hittar en kort ordning fågelvägen; vägar, åar och stigar räknas inte med. En parkering stannar hos sin cache om den ligger intill den på resan. Du kan ändra ordningen för hand efteråt.",
+    "trip_sort_info":                        "Hittar en kort ordning fågelvägen; vägar, åar och stigar räknas inte med. Du kan ändra ordningen för hand efteråt.",
     "trip_sort_done":                        "Ny ordning: {distance}, {saved} kortare än förut med denna början och detta slut.",
     "trip_sort_same":                        "Ingen kortare ordning hittades för denna början och detta slut.",
     "trip_mode_car":                         "🚗 Bil",

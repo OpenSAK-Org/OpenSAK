@@ -1974,7 +1974,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "End at:",
     "trip_sort_end_anywhere":                "Anywhere",
     "trip_sort_end_start":                   "Back to the start",
-    "trip_sort_info":                        "Finds a short order by straight-line distance; roads, rivers and paths are not considered. A parking area stays with its cache when it is next to it in the trip. You can change the order by hand afterwards.",
+    "trip_sort_info":                        "Finds a short order by straight-line distance; roads, rivers and paths are not considered. You can change the order by hand afterwards.",
     "trip_sort_done":                        "New order: {distance}, {saved} shorter than before with this start and end.",
     "trip_sort_same":                        "No shorter order found for this start and end.",
     "trip_mode_car":                         "🚗 Driving",

@@ -1975,7 +1975,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "Slut ved:",
     "trip_sort_end_anywhere":                "Hvor som helst",
     "trip_sort_end_start":                   "Tilbage til start",
-    "trip_sort_info":                        "Finder en kort rækkefølge i fugleflugt; veje, åer og stier tages ikke med. En parkeringsplads bliver ved sin cache, når den står ved siden af den på turen. Du kan ændre rækkefølgen i hånden bagefter.",
+    "trip_sort_info":                        "Finder en kort rækkefølge i fugleflugt; veje, åer og stier tages ikke med. Du kan ændre rækkefølgen i hånden bagefter.",
     "trip_sort_done":                        "Ny rækkefølge: {distance}, {saved} kortere end før med denne start og slutning.",
     "trip_sort_same":                        "Ingen kortere rækkefølge fundet for denne start og slutning.",
     "trip_mode_car":                         "🚗 Bil",

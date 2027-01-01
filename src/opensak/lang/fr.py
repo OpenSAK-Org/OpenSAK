@@ -1976,7 +1976,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "Finir à :",
     "trip_sort_end_anywhere":                "N’importe où",
     "trip_sort_end_start":                   "Retour au départ",
-    "trip_sort_info":                        "Cherche un ordre court à vol d’oiseau ; les routes, rivières et chemins ne sont pas pris en compte. Un parking reste avec sa cache s’il est à côté d’elle dans la sortie. L’ordre peut ensuite être modifié à la main.",
+    "trip_sort_info":                        "Cherche un ordre court à vol d’oiseau ; les routes, rivières et chemins ne sont pas pris en compte. L’ordre peut ensuite être modifié à la main.",
     "trip_sort_done":                        "Nouvel ordre : {distance}, {saved} de moins qu’avant avec ce départ et cette arrivée.",
     "trip_sort_same":                        "Aucun ordre plus court trouvé pour ce départ et cette arrivée.",
     "trip_mode_car":                         "🚗 En voiture",

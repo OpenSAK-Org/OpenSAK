@@ -309,6 +309,7 @@ class TripStopsTab(QWidget):
         self._btn_undo = self._button(row, tr("macro_act_undo"), self._undo_sort)
         self._status = QLabel("")
         self._status.setWordWrap(True)
+        self._status.setMinimumHeight(self._status.fontMetrics().height())
         row.addStretch()
         layout.addLayout(row)
         layout.addWidget(self._status)
@@ -568,7 +569,7 @@ class TripStopsTab(QWidget):
         stops = trip.stops[:-1] if trip.is_round_trip else trip.stops
         places = trips.located(stops)
         choices = [
-            (i, f"{i + 1}. " + (f"{s.gc_code} " if s.is_cache else "") + place[2])
+            (i, f"{i + 1}. " + ("" if s.is_point else f"{s.gc_code} ") + place[2])
             for i, (s, place) in enumerate(zip(stops, places)) if place is not None
         ]
         if not choices:

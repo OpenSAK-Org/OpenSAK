@@ -1977,7 +1977,7 @@ STRINGS: dict[str, str] = {
     "trip_sort_end":                         "Ende bei:",
     "trip_sort_end_anywhere":                "Beliebig",
     "trip_sort_end_start":                   "Zurück zum Start",
-    "trip_sort_info":                        "Sucht eine kurze Reihenfolge nach Luftlinie; Strassen, Flüsse und Wege werden nicht berücksichtigt. Ein Parkplatz bleibt bei seinem Cache, wenn er im Ausflug direkt daneben steht. Die Reihenfolge lässt sich danach von Hand ändern.",
+    "trip_sort_info":                        "Sucht eine kurze Reihenfolge nach Luftlinie; Strassen, Flüsse und Wege werden nicht berücksichtigt. Die Reihenfolge lässt sich danach von Hand ändern.",
     "trip_sort_done":                        "Neue Reihenfolge: {distance}, {saved} kürzer als vorher mit diesem Start und Ende.",
     "trip_sort_same":                        "Keine kürzere Reihenfolge für diesen Start und dieses Ende gefunden.",
     "trip_mode_car":                         "🚗 Auto",
