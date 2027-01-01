@@ -4,6 +4,9 @@ src/opensak/db/trips.py — saved trips: ordered lists of stops (#1525).
 A trip is a named list of stops in the order they are visited. A stop is a
 cache or a child waypoint of a cache (a parking area, a trailhead, …).
 
+A cache has one stop: itself, or one of its parking areas instead. Either way
+it is "on the trip" (Trip.cache_codes), and is exported.
+
 Trips belong to the database their caches are in. They are stored in its
 companion database (companion.py), which is copied, moved, renamed, backed up
 and deleted with it:
@@ -50,9 +53,6 @@ KIND_WAYPOINT = "waypoint"
 # A trip is a day out or a holiday, not a database: the limit keeps the
 # planner's table small.
 MAX_STOPS = 1000
-# Parking areas closer together than this are the same one: neighbouring
-# caches often list the same car park with slightly different coordinates.
-SAME_PARKING_KM = 0.03
 # GC codes per SELECT, well below SQLite's bound-parameter limit.
 _CHUNK = 500
 
@@ -103,8 +103,18 @@ class TripStop:
         return self.kind == KIND_CACHE
 
     @property
+    def is_waypoint(self) -> bool:
+        return self.kind == KIND_WAYPOINT
+
+    @property
     def is_parking(self) -> bool:
-        return not self.is_cache and is_parking_type(self.wp_type)
+        return self.is_waypoint and is_parking_type(self.wp_type)
+
+    @property
+    def stands_for_cache(self) -> bool:
+        """True for a cache and for a parking area, which is on a trip
+        instead of its cache."""
+        return self.is_cache or self.is_parking
 
     def same_place(self, other: "TripStop") -> bool:
         """True if *other* is the same cache or the same waypoint."""
@@ -167,19 +177,23 @@ class Trip:
     stops: list[TripStop] = field(default_factory=list)
 
     def cache_codes(self) -> list[str]:
-        """GC codes of the caches on the trip, in trip order."""
-        return [s.gc_code for s in self.stops if s.is_cache]
+        """GC codes of the caches on the trip, themselves or as their parking
+        area, in trip order."""
+        return list(dict.fromkeys(s.gc_code for s in self.stops if s.stands_for_cache))
 
     def has_cache(self, gc_code: str) -> bool:
-        return any(s.is_cache and s.gc_code == gc_code for s in self.stops)
+        return self._cache_row(gc_code) is not None
+
+    def _cache_row(self, gc_code: str) -> Optional[int]:
+        return next((i for i, s in enumerate(self.stops)
+                     if s.stands_for_cache and s.gc_code == gc_code), None)
 
     def add_caches(self, gc_codes: Iterable[str], with_parking: bool) -> AddResult:
-        """Append caches of the active database, in the given order.
+        """Add caches of the active database at the end, in the given order.
 
-        *with_parking* puts each cache's nearest parking area before it,
-        unless a parking of that cache, or one at the same place, is on the
-        trip already. A cache with a waypoint on the trip goes right after
-        that waypoint instead of to the end.
+        *with_parking* takes a cache's nearest parking area instead of the
+        cache, if it has one. A cache with another waypoint on the trip goes
+        right after that waypoint instead of to the end.
         """
         result = AddResult()
         codes = list(dict.fromkeys(c for c in gc_codes if c))
@@ -191,53 +205,90 @@ class Trip:
             place = found.get(code)
             if place is None:
                 continue
-            own = [i for i, s in enumerate(self.stops) if s.gc_code == code]
-            at = own[-1] + 1 if own else len(self.stops)
-            stops = [TripStop(KIND_CACHE, code, place.name)]
-            if with_parking:
-                parking = self._parking_to_add(place)
-                if parking is not None:
-                    stops.insert(0, parking)
-            if len(self.stops) + len(stops) > MAX_STOPS:
-                result.over_limit += 1
-                continue
-            self.stops[at:at] = stops
-            result.caches += 1
-            result.waypoints += len(stops) - 1
-        return result
-
-    def add_waypoints(self, stops: Iterable[TripStop]) -> AddResult:
-        """Add waypoint stops: before their cache if that is on the trip
-        (a parking or trailhead is where the way to it starts), else at the
-        end."""
-        result = AddResult()
-        for stop in stops:
-            if any(stop.same_place(s) for s in self.stops):
-                result.already += 1
-            elif len(self.stops) >= MAX_STOPS:
-                result.over_limit += 1
-            else:
-                self._insert_before_cache(stop)
-                result.waypoints += 1
-        return result
-
-    def add_missing_parking(self) -> AddResult:
-        """Add the nearest parking area for every cache on the trip that has
-        one and doesn't have a parking on the trip yet."""
-        result = AddResult()
-        codes = self.cache_codes()
-        found = _load_places(codes)
-        for code in codes:
-            place = found.get(code)
-            parking = self._parking_to_add(place) if place is not None else None
-            if parking is None:
-                continue
             if len(self.stops) >= MAX_STOPS:
                 result.over_limit += 1
                 continue
-            self._insert_before_cache(parking)
-            result.waypoints += 1
+            own = [i for i, s in enumerate(self.stops)
+                   if s.is_waypoint and s.gc_code == code]
+            at = own[-1] + 1 if own else len(self.stops)
+            parking = place.nearest_parking() if with_parking else None
+            self.stops.insert(at, parking or TripStop(KIND_CACHE, code, place.name))
+            result.caches += 1
         return result
+
+    def add_waypoints(self, stops: Iterable[TripStop]) -> AddResult:
+        """Add waypoint stops. A parking area replaces its cache, or another
+        parking area of it. Others go before their cache (a trailhead is where
+        the way to it starts), but after its parking area; or to the end."""
+        result = AddResult()
+        for stop in stops:
+            row = self._cache_row(stop.gc_code)
+            if any(stop.same_place(s) for s in self.stops):
+                result.already += 1
+            elif stop.is_parking and row is not None:
+                self.stops[row] = stop
+                result.waypoints += 1
+            elif len(self.stops) >= MAX_STOPS:
+                result.over_limit += 1
+            else:
+                if row is None:
+                    row = len(self.stops)
+                elif self.stops[row].is_parking:
+                    row += 1
+                self.stops.insert(row, stop)
+                result.waypoints += 1
+        return result
+
+    def use_parking(self) -> int:
+        """Put the nearest parking area in place of every cache that has one;
+        the number of caches replaced."""
+        codes = [s.gc_code for s in self.stops if s.is_cache]
+        parked = {s.gc_code for s in self.stops if s.is_parking}
+        found = _load_places(codes)
+        stops: list[TripStop] = []
+        replaced = 0
+        for stop in self.stops:
+            place = found.get(stop.gc_code) if stop.is_cache else None
+            parking = place.nearest_parking() if place is not None else None
+            if stop.is_cache and stop.gc_code in parked:
+                replaced += 1       # its parking area is a stop already
+            elif parking is not None:
+                # Before the waypoints that led to the cache: parking is first.
+                at = len(stops)
+                while at and stops[at - 1].is_waypoint and stops[at - 1].gc_code == stop.gc_code:
+                    at -= 1
+                stops.insert(at, parking)
+                replaced += 1
+            else:
+                stops.append(stop)
+        self.stops = stops
+        return replaced
+
+    def use_caches(self) -> int:
+        """The reverse of use_parking(): put the cache in place of its parking
+        areas; the number of caches that are a stop again. A parking area whose
+        cache is missing from the database stays."""
+        found = _load_places([s.gc_code for s in self.stops if s.is_parking])
+        done = {s.gc_code for s in self.stops if s.is_cache}
+        stops: list[TripStop] = []
+        replaced = 0
+        waiting: Optional[TripStop] = None
+        for stop in self.stops:
+            # After the waypoints that lead from the parking area to the cache.
+            if waiting is not None and not (
+                    stop.is_waypoint and stop.gc_code == waiting.gc_code):
+                stops.append(waiting)
+                waiting = None
+            if not stop.is_parking or stop.gc_code not in found:
+                stops.append(stop)
+            elif stop.gc_code not in done:
+                done.add(stop.gc_code)
+                waiting = TripStop(KIND_CACHE, stop.gc_code, found[stop.gc_code].name)
+                replaced += 1
+        if waiting is not None:
+            stops.append(waiting)
+        self.stops = stops
+        return replaced
 
     def remove_cache(self, gc_code: str) -> int:
         """Remove a cache together with its waypoints; the number of stops
@@ -260,20 +311,6 @@ class Trip:
         for r in picked:
             self.stops[r], self.stops[r + step] = self.stops[r + step], self.stops[r]
         return sorted(r + step for r in picked)
-
-    def _insert_before_cache(self, stop: TripStop) -> None:
-        at = next((i for i, s in enumerate(self.stops)
-                   if s.is_cache and s.gc_code == stop.gc_code), len(self.stops))
-        self.stops.insert(at, stop)
-
-    def _parking_to_add(self, place: "_Place") -> Optional[TripStop]:
-        parking = place.nearest_parking()
-        if parking is None:
-            return None
-        for s in self.stops:
-            if s.is_parking and (s.gc_code == parking.gc_code or _near(s, parking)):
-                return None
-        return parking
 
 
 @dataclass
@@ -499,12 +536,6 @@ class _Place:
             return self.parkings[0]
         return min(self.parkings,
                    key=lambda p: distance_km(lat, lon, p.lat or 0.0, p.lon or 0.0))
-
-
-def _near(a: TripStop, b: TripStop) -> bool:
-    if a.lat is None or a.lon is None or b.lat is None or b.lon is None:
-        return False
-    return distance_km(a.lat, a.lon, b.lat, b.lon) <= SAME_PARKING_KM
 
 
 def _load_places(gc_codes: list[str]) -> dict[str, _Place]:

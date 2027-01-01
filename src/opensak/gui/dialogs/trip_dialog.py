@@ -446,10 +446,25 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
             self._tabs.setCurrentIndex(self.TAB_TRIP)
         self._trip_tab.changed.connect(self._on_trip_changed)
         self._update_preview()
+        self._tabs.currentChanged.connect(self._fit_trip_tab)
+        self._fit_trip_tab()
 
     def reload_trip(self) -> None:
         """Show what the main window added to or removed from the trip."""
         self._trip_tab.reload()
+
+    def _fit_trip_tab(self) -> None:
+        """Make the dialog tall enough for the My trip tab, as far as the
+        screen allows: its buttons are at the very bottom."""
+        if self._tabs.currentIndex() != self.TAB_TRIP:
+            return
+        layout = self.layout()
+        assert layout is not None
+        margins = layout.contentsMargins()
+        needed = (self._content.sizeHint().height() + self._close_btn.sizeHint().height()
+                  + layout.spacing() + margins.top() + margins.bottom())
+        if needed > self.height():
+            self.resize(self.width(), needed)   # not above maximumHeight()
 
     # ── UI ────────────────────────────────────────────────────────────────────
 
@@ -464,6 +479,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         # the scroll area, in the dialog's own layout, so it's always
         # visible regardless of scroll position.
         content = QWidget()
+        self._content = content
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(8)
@@ -517,6 +533,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         close_row.addStretch()
         close_btn = QPushButton(tr("close"))
         close_btn.clicked.connect(self.close)
+        self._close_btn = close_btn
         close_row.addWidget(close_btn)
         layout.addLayout(close_row)
 

@@ -9,17 +9,18 @@ import pytest
 
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import QInputDialog
+from PySide6.QtCore import QPoint, QUrl
+from PySide6.QtWidgets import QHeaderView, QInputDialog, QScrollArea
 
 from opensak.db import companion, db_settings, trips
 from opensak.db.cache_delete import delete_caches
 from opensak.db.database import dispose_engine, get_engine, get_session
 from opensak.db.models import Cache, UserNote, Waypoint
-from opensak.db.trips import KIND_WAYPOINT, Trip, TripBook, TripStop, waypoint_stop
+from opensak.db.trips import KIND_CACHE, KIND_WAYPOINT, Trip, TripBook, TripStop, waypoint_stop
 from opensak.gui.dialogs import trip_tab
 from opensak.gui.dialogs.trip_dialog import TripPlannerDialog
 from opensak.gui.dialogs.trip_tab import TripStopsTab
+from opensak.lang import load_language
 
 
 def _parking(lat, lon, name="Parking", wp_type="Parking Area", prefix="PK"):
@@ -60,11 +61,14 @@ def _names(trip):
 
 # ── Adding ────────────────────────────────────────────────────────────────────
 
-def test_nearest_parking_goes_before_its_cache(db):
+def test_a_cache_is_its_nearest_parking_or_itself(db):
     trip = Trip("T")
     result = trip.add_caches(["GCB", "GCA"], with_parking=True)
-    assert _names(trip) == ["GCB", "Near", "GCA"]
-    assert (result.caches, result.waypoints) == (2, 1)
+    assert _names(trip) == ["GCB", "Near"]
+    assert (result.caches, result.waypoints) == (2, 0)
+    # The cache is on the trip, though it has no stop of its own.
+    assert trip.cache_codes() == ["GCB", "GCA"] and trip.has_cache("GCA")
+    assert trip.add_caches(["GCA"], with_parking=False).already == 1
 
 
 def test_nearest_parking_uses_the_corrected_coordinates(db):
@@ -73,13 +77,14 @@ def test_nearest_parking_uses_the_corrected_coordinates(db):
         cache.user_note = UserNote(corrected_lat=47.06, corrected_lon=8.0, is_corrected=True)
     trip = Trip("T")
     trip.add_caches(["GCA"], with_parking=True)
-    assert _names(trip) == ["Far", "GCA"]
+    assert _names(trip) == ["Far"]
 
 
-def test_shared_car_park_is_added_once(db):
+def test_caches_sharing_a_car_park_keep_a_stop_each(db):
     trip = Trip("T")
     trip.add_caches(["GCA", "GCC"], with_parking=True)
-    assert _names(trip) == ["Near", "GCA", "GCC"]
+    assert _names(trip) == ["Near", "Same place"]
+    assert trip.cache_codes() == ["GCA", "GCC"]
 
 
 def test_only_parkings_with_coordinates_are_added(db):
@@ -88,13 +93,58 @@ def test_only_parkings_with_coordinates_are_added(db):
     assert _names(trip) == ["GCD"]
 
 
-def test_without_parking_then_add_the_missing_ones(db):
+def test_parking_areas_replace_the_caches(db):
     trip = Trip("T")
     trip.add_caches(["GCB", "GCA"], with_parking=False)
     assert _names(trip) == ["GCB", "GCA"]
-    assert trip.add_missing_parking().waypoints == 1
-    assert _names(trip) == ["GCB", "Near", "GCA"]
-    assert trip.add_missing_parking().added == 0
+    assert trip.use_parking() == 1
+    assert _names(trip) == ["GCB", "Near"]
+    assert trip.use_parking() == 0
+
+
+def test_caches_replace_their_parking_areas(db):
+    far = TripStop(KIND_WAYPOINT, "GCA", "Far", "PK", "Parking Area", 47.05, 8.0)
+    gone = TripStop(KIND_WAYPOINT, "GCX", "Gone", "PK", "Parking Area", 47.3, 8.0)
+    trip = Trip("T")
+    trip.add_caches(["GCA", "GCB", "GCC"], with_parking=True)
+    trip.stops += [far, gone]       # a second one of GCA, and one of a missing cache
+    assert trip.use_caches() == 2
+    assert _names(trip) == ["GCA", "GCB", "GCC", "Gone"]
+    assert trip.stops[0].name == "Name GCA"
+    assert trip.use_caches() == 0
+
+
+def test_switching_keeps_parking_then_trailhead_then_cache(db):
+    path = TripStop(KIND_WAYPOINT, "GCA", "Path", "TH", "Trailhead", 47.02, 8.0)
+    trip = Trip("T")
+    trip.add_caches(["GCB", "GCA", "GCD"], with_parking=True)
+    trip.add_waypoints([path])
+    assert _names(trip) == ["GCB", "Near", "Path", "GCD"]
+    trip.use_caches()
+    assert _names(trip) == ["GCB", "Path", "GCA", "GCD"]
+    trip.use_parking()
+    assert _names(trip) == ["GCB", "Near", "Path", "GCD"]
+
+
+def test_a_trip_with_cache_and_parking_keeps_only_the_parking(db):
+    far = TripStop(KIND_WAYPOINT, "GCA", "Far", "PK", "Parking Area", 47.05, 8.0)
+    trip = Trip("T", stops=[TripStop(KIND_CACHE, "GCA"), far])
+    assert trip.use_parking() == 1
+    assert _names(trip) == ["Far"]
+
+
+def test_adding_a_parking_area_replaces_its_cache(db):
+    near = TripStop(KIND_WAYPOINT, "GCA", "Near", "PK", "Parking Area", 47.01, 8.0)
+    far = TripStop(KIND_WAYPOINT, "GCA", "Far", "PK", "Parking Area", 47.05, 8.0)
+    trip = Trip("T")
+    trip.add_caches(["GCA", "GCB"], with_parking=False)
+    assert trip.add_waypoints([near]).waypoints == 1
+    assert _names(trip) == ["Near", "GCB"]
+    trip.add_waypoints([far])
+    assert _names(trip) == ["Far", "GCB"]
+    path = TripStop(KIND_WAYPOINT, "GCA", "Path", "TH", "Trailhead", 47.02, 8.0)
+    trip.add_waypoints([path])
+    assert _names(trip) == ["Far", "Path", "GCB"]
 
 
 def test_a_cache_is_added_once(db):
@@ -123,8 +173,7 @@ def test_limit(db, monkeypatch):
     monkeypatch.setattr(trips, "MAX_STOPS", 2)
     trip = Trip("T")
     result = trip.add_caches(["GCB", "GCA", "GCD"], with_parking=True)
-    # GCA needs two places (with its parking); GCD still fits.
-    assert _names(trip) == ["GCB", "GCD"]
+    assert _names(trip) == ["GCB", "Near"]
     assert result.over_limit == 1
 
 
@@ -148,6 +197,7 @@ def test_move_rows(db):
 def test_remove_cache_takes_its_waypoints_along(db):
     trip = Trip("T")
     trip.add_caches(["GCA", "GCB"], with_parking=True)
+    trip.add_waypoints([TripStop(KIND_WAYPOINT, "GCA", "Path", "TH", "Trailhead", 47.02, 8.0)])
     assert trip.remove_cache("GCA") == 2
     assert _names(trip) == ["GCB"]
 
@@ -203,9 +253,9 @@ def test_stops_stay_when_their_cache_is_deleted(db):
     _saved("GCA", "GCB")
     with get_session() as s:
         delete_caches(s, ["GCA"])
-    assert _names(trips.load().current) == ["Near", "GCA", "GCB"]
+    assert _names(trips.load().current) == ["Near", "GCB"]
     _reopen()   # removes orphans of cache-linked tables
-    assert _names(trips.load().current) == ["Near", "GCA", "GCB"]
+    assert _names(trips.load().current) == ["Near", "GCB"]
 
 
 def test_trips_go_with_a_copy_of_the_database(db, tmp_path):
@@ -283,7 +333,7 @@ def test_stops_of_a_newer_version_are_left_out_but_kept(db):
     _companion_sql("INSERT INTO trip_stops (trip_id, position, kind, name, lat, lon) "
                    "VALUES (?, 9, 'point', 'Hotel', 47, 8)", book.trips[0].id)
     book = trips.load()
-    assert _names(book.current) == ["Near", "GCA"]
+    assert _names(book.current) == ["Near"]
     book.create("Second")
     assert trips.save(book)
     assert _companion_sql("SELECT name FROM trip_stops WHERE kind = 'point'") == [("Hotel",)]
@@ -311,10 +361,12 @@ def tab(qtbot, list_caches):
 
 def test_tab_add_from_the_list_and_flagged(tab):
     tab._act_add_flagged.trigger()
-    assert _names(trips.load().current) == ["Near", "GCA"]
+    assert _names(trips.load().current) == ["Near"]
+    assert tab._table.item(0, 2).text() == "Name GCA — [PK] Near"
+    assert [c.gc_code for c in tab.caches()] == ["GCA"]     # exported
     tab._act_add_list.trigger()
     assert set(trips.load().current.cache_codes()) == {"GCA", "GCB", "GCC", "GCD"}
-    assert tab._table.rowCount() == 5
+    assert tab._table.rowCount() == 4
 
 
 def test_tab_parking_option_is_remembered(tab, qtbot, list_caches):
@@ -325,6 +377,30 @@ def test_tab_parking_option_is_remembered(tab, qtbot, list_caches):
     other = TripStopsTab(list_caches)
     qtbot.addWidget(other)
     assert not other._chk_parking.isChecked()
+
+
+def test_tab_parking_option_changes_the_trip_and_its_distance(tab):
+    load_language("en")
+    tab.add_caches(["GCB", "GCA"])
+    assert _names(trips.load().current) == ["GCB", "Near"]
+    with_parking = tab._length_km
+    tab._chk_parking.setChecked(False)
+    assert _names(trips.load().current) == ["GCB", "GCA"]
+    assert tab._length_km == pytest.approx(with_parking + 1.11, abs=0.01)
+    assert tab._status.text() == "Parking areas replaced by their cache: 1."
+    tab._chk_parking.setChecked(True)
+    assert _names(trips.load().current) == ["GCB", "Near"]
+    assert tab._length_km == pytest.approx(with_parking)
+
+
+def test_tab_columns_fit_without_measuring_for_each_cell(tab):
+    """ResizeToContents froze the planner for a minute when a trip of 868
+    stops was shown again: each new cell measured all rows."""
+    tab.add_caches(["GCA", "GCB"])
+    header = tab._table.horizontalHeader()
+    for col in (0, 1, 3, 4):
+        assert header.sectionResizeMode(col) != QHeaderView.ResizeMode.ResizeToContents
+        assert tab._table.columnWidth(col) >= tab._table.sizeHintForColumn(col)
 
 
 def test_tab_manage_trips(tab, monkeypatch, yes):
@@ -394,6 +470,18 @@ def test_planner_adds_results_and_exports_the_trip_in_order(qtbot, list_caches):
 
 
 # ── Details view ──────────────────────────────────────────────────────────────
+
+def test_planner_opens_with_the_buttons_of_the_trip_in_view(qtbot, tab):
+    tab.add_caches(["GCA", "GCB"])
+    dlg = TripPlannerDialog(caches=[])      # opens on the trip
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.wait(100)
+    view = dlg.findChild(QScrollArea).viewport()
+    button = dlg._btn_export_gps
+    assert (button.mapTo(dlg, QPoint(0, button.height())).y()
+            <= view.mapTo(dlg, QPoint(0, view.height())).y())
+
 
 def test_details_waypoint_links(qtbot, monkeypatch):
     from opensak.gui import cache_detail

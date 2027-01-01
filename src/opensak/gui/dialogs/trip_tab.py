@@ -35,7 +35,7 @@ CONFIRM_ABOVE = 100
 # ── Shared with the main window ───────────────────────────────────────────────
 
 def auto_parking() -> bool:
-    """Whether a cache's parking area is added together with the cache."""
+    """Whether a cache's parking area is added instead of the cache."""
     return bool(get_store().get(_AUTO_PARKING_KEY, True))
 
 
@@ -112,16 +112,19 @@ class TripStopsTab(QWidget):
 
     def caches(self) -> list:
         """The trip's caches in trip order, without missing ones."""
-        return [self._caches[s.gc_code] for s in self.stops()
-                if s.is_cache and s.gc_code in self._caches]
+        trip = self._book.current
+        codes = trip.cache_codes() if trip else []
+        return [self._caches[code] for code in codes if code in self._caches]
 
     def waypoints(self) -> list[TripStop]:
         return [s for s in self.stops() if not s.is_cache]
 
     def summary(self) -> str:
+        # Without the parking areas: they count as their cache.
+        waypoints = sum(1 for s in self.stops() if not s.stands_for_cache)
         miles = get_settings().use_miles
         length = self._length_km * (0.621371 if miles else 1.0)
-        return tr("trip_my_summary", caches=len(self.caches()), waypoints=len(self.waypoints()),
+        return tr("trip_my_summary", caches=len(self.caches()), waypoints=waypoints,
                   distance=f"{length:.1f} {'mi' if miles else 'km'}")
 
     # ── UI ────────────────────────────────────────────────────────────────────
@@ -145,7 +148,7 @@ class TripStopsTab(QWidget):
         self._chk_parking = QCheckBox(tr("trip_auto_parking"))
         self._chk_parking.setToolTip(tr("trip_auto_parking_tooltip"))
         self._chk_parking.setChecked(auto_parking())
-        self._chk_parking.toggled.connect(set_auto_parking)
+        self._chk_parking.toggled.connect(self._on_parking_toggled)
         layout.addWidget(self._chk_parking)
 
         self._table = QTableWidget(0, 5)
@@ -153,7 +156,8 @@ class TripStopsTab(QWidget):
             "#", tr("search_gc_label"), tr("col_name"), tr("col_type"), tr("trip_col_leg"),
         ])
         header = self._table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # Not ResizeToContents: it measures every row again for each cell that
+        # is replaced, which takes a minute for a long trip. See _fill_table().
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -161,9 +165,10 @@ class TripStopsTab(QWidget):
         self._table.setShowGrid(False)
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(22)
-        self._table.setMinimumHeight(260)
+        # Gives way to the texts below it, so the buttons stay in view.
+        self._table.setMinimumHeight(150)
         self._table.itemSelectionChanged.connect(self._update_buttons)
-        layout.addWidget(self._table)
+        layout.addWidget(self._table, 1)
 
         self._note = QLabel("")
         self._note.setWordWrap(True)
@@ -181,7 +186,7 @@ class TripStopsTab(QWidget):
         self._act_add_flagged.triggered.connect(lambda: self._add_from_list(True))
         menu.addSeparator()
         self._act_add_parking = menu.addAction(tr("trip_my_add_parking"))
-        self._act_add_parking.triggered.connect(self._add_missing_parking)
+        self._act_add_parking.triggered.connect(self._use_parking)
         self._act_add_list.setEnabled(bool(self._list_caches))
         self._act_add_flagged.setEnabled(flagged > 0)
         self._btn_add.setMenu(menu)
@@ -250,16 +255,20 @@ class TripStopsTab(QWidget):
                     self._length_km += km
                     leg = f"{km * factor:.1f} {unit}"
                 previous = here
-            cache = self._caches.get(stop.gc_code) if stop.is_cache else None
-            missing = stop.is_cache and cache is None
-            if cache is not None:
+            cache = self._caches.get(stop.gc_code) if stop.stands_for_cache else None
+            missing = stop.stands_for_cache and cache is None
+            label = f"[{stop.prefix}] {stop.name}" if stop.prefix else stop.name
+            if stop.is_parking:
+                name = f"{cache.name or ''} — {label}" if cache is not None else (
+                    f"{label} {tr('trip_my_missing')}")
+                kind = f"🅿️ {stop.wp_type}"
+            elif cache is not None:
                 name = cache.name or ""
                 kind = (cache.cache_type or "").replace(" Cache", "").replace("Unknown", "Mystery")
             elif missing:
                 name, kind = f"{stop.name} {tr('trip_my_missing')}".strip(), ""
             else:
-                name = f"[{stop.prefix}] {stop.name}" if stop.prefix else stop.name
-                kind = ("🅿️ " if stop.is_parking else "") + stop.wp_type
+                name, kind = label, stop.wp_type
             for col, text in enumerate((str(row + 1), stop.gc_code, name, kind, leg)):
                 item = QTableWidgetItem(text)
                 if col in (0, 4):
@@ -267,16 +276,20 @@ class TripStopsTab(QWidget):
                 if missing:
                     item.setForeground(Qt.GlobalColor.gray)
                 self._table.setItem(row, col, item)
+        for col in (0, 1, 3, 4):
+            self._table.resizeColumnToContents(col)
 
     def _update_note(self) -> None:
         stops = self.stops()
         if not stops:
             self._note.setText(tr("trip_my_empty"))
+            self._note.show()
             return
         # The exports write caches, each with its child waypoints.
-        on_trip = {s.gc_code for s in stops if s.is_cache}
-        alone = sum(1 for s in stops if not s.is_cache and s.gc_code not in on_trip)
+        on_trip = {s.gc_code for s in stops if s.stands_for_cache}
+        alone = sum(1 for s in stops if s.is_waypoint and s.gc_code not in on_trip)
         self._note.setText(tr("trip_my_alone", count=alone) if alone else "")
+        self._note.setVisible(alone > 0)
 
     def _update_buttons(self) -> None:
         rows = self._selected_rows()
@@ -356,13 +369,26 @@ class TripStopsTab(QWidget):
         self.add_caches(c.gc_code for c in self._list_caches
                         if not flagged_only or getattr(c, "user_flag", False))
 
-    def _add_missing_parking(self) -> None:
+    def _on_parking_toggled(self, on: bool) -> None:
+        """Remember the choice, and apply it to the trip that is shown."""
+        set_auto_parking(on)
         trip = self._book.current
         if trip is None:
             return
-        result = trip.add_missing_parking()
+        if on:
+            self._use_parking()
+            return
+        count = trip.use_caches()
         self._store()
-        self._status.setText(result_text(trip, result))
+        self._status.setText(tr("trip_my_caches_used", count=count))
+
+    def _use_parking(self) -> None:
+        trip = self._book.current
+        if trip is None:
+            return
+        count = trip.use_parking()
+        self._store()
+        self._status.setText(tr("trip_my_parking_used", count=count))
 
     def _move(self, step: int) -> None:
         trip = self._book.current
