@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 import math
 
+import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
@@ -887,7 +888,10 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance()
         win = getattr(app, "_trip_map_win", None)
-        if win is not None and win.isVisible() and self._selected_caches:
+        # The window deletes itself when it is closed, which leaves a dead
+        # reference on the app: isVisible() would raise a RuntimeError.
+        if (win is not None and shiboken6.isValid(win) and win.isVisible()
+                and self._selected_caches):
             win.update_caches(self._selected_caches)
 
 

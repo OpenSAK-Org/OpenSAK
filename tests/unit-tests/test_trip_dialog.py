@@ -323,6 +323,17 @@ class TestMapPreview:
         assert updated  # window refreshed with selected caches
         del QApplication.instance()._trip_map_win
 
+    def test_update_after_the_map_window_was_closed(self, dlg, qtbot):
+        # Closing the map deletes it (WA_DeleteOnClose); the next update of the
+        # planner raised "Internal C++ object already deleted".
+        import shiboken6
+        from PySide6.QtWidgets import QApplication
+        dlg._open_map_preview()
+        win = QApplication.instance()._trip_map_win
+        win.close()
+        qtbot.waitUntil(lambda: not shiboken6.isValid(win))
+        dlg._update_preview()
+
     def test_preview_dialog_construct_and_update(self, qtbot, settings):
         win = TripMapPreviewDialog([_c("A")])
         qtbot.addWidget(win)
