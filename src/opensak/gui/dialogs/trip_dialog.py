@@ -430,6 +430,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
     """Dialog til at planlægge en geocaching-tur."""
 
     trip_changed = Signal()     # the saved trip, or which one is current (#1525)
+    user_sort_written = Signal()    # the trip's order is in UserSort now (#1525)
 
     MAX_ROUTE_POINTS = 10
     TAB_ROUTE = 1
@@ -457,6 +458,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         if self._trip_tab.stops():
             self._tabs.setCurrentIndex(self.TAB_TRIP)
         self._trip_tab.changed.connect(self._on_trip_changed)
+        self._trip_tab.user_sort_written.connect(self.user_sort_written)
         self._update_preview()
         self._tabs.currentChanged.connect(self._fit_trip_tab)
         self._fit_trip_tab()

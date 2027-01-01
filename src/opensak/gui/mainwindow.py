@@ -3890,6 +3890,7 @@ class MainWindow(QMainWindow):
         # væk, så det er det rigtige sted at nulstille referencen.
         self._trip_planner_win.destroyed.connect(self._on_trip_planner_destroyed)
         self._trip_planner_win.trip_changed.connect(self._update_trip_on_map)
+        self._trip_planner_win.user_sort_written.connect(lambda: self._refresh_cache_list())
         self._trip_planner_win.show()
         self._trip_planner_win.raise_()
         self._trip_planner_win.activateWindow()

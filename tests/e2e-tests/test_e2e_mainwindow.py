@@ -1688,6 +1688,7 @@ class TestTripPlanner:
                 self._visible = False
                 self.destroyed = _Sig()
                 self.trip_changed = _Sig()
+                self.user_sort_written = _Sig()
 
             def show(self):
                 self._visible = True

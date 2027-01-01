@@ -137,3 +137,20 @@ def test_trip_mode_on_the_map(seeded_window, qtbot):
     window._add_to_trip([codes[0]])
     bridge.on_trip_mode_toggled(False)
     assert numbered() == []
+
+
+def test_write_order_to_user_sort_refreshes_the_list(seeded_window, qtbot):
+    window = seeded_window
+    codes = [c.gc_code for c in window._cache_table.get_all_caches()][:2]
+    window._add_to_trip(codes)
+    window._open_trip_planner()
+    qtbot.wait(100)
+    dlg = window._trip_planner_win
+
+    dlg._trip_tab._btn_user_sort.click()    # no values yet: no question
+
+    def shown():
+        return {c.gc_code: c.user_sort for c in window._cache_table.get_all_caches()}
+    qtbot.waitUntil(lambda: [shown().get(code) for code in codes] == [1, 2], timeout=5000)
+    assert [v for code, v in shown().items() if code not in codes] == [None] * (len(shown()) - 2)
+    dlg.close()

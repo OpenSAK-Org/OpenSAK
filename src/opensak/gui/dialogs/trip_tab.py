@@ -8,6 +8,7 @@ window, which adds to the trip from the cache list, the details and the menu.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Iterable, Optional
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Signal
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QInputDialog, QLabel, QMenu, QPushButton, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from opensak.db import trips
 from opensak.db.trips import AddResult, Trip, TripBook, TripStop
@@ -25,6 +27,8 @@ from opensak.gui.settings import get_settings
 from opensak.gui.theme import hint_style
 from opensak.lang import tr
 from opensak.settings_store import get_store
+
+logger = logging.getLogger(__name__)
 
 _AUTO_PARKING_KEY = "trip.add_parking"
 # Ask before adding more caches than this at once: more likely a forgotten
@@ -94,6 +98,7 @@ class TripStopsTab(QWidget):
     """The current trip's stops, with buttons to add, order and remove them."""
 
     changed = Signal()      # the trip, or which one is shown, changed
+    user_sort_written = Signal()    # the caches' UserSort changed
 
     def __init__(self, list_caches: list, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -155,11 +160,17 @@ class TripStopsTab(QWidget):
         trip_row.addStretch()
         layout.addLayout(trip_row)
 
+        parking_row = QHBoxLayout()
         self._chk_parking = QCheckBox(tr("trip_auto_parking"))
         self._chk_parking.setToolTip(tr("trip_auto_parking_tooltip"))
         self._chk_parking.setChecked(auto_parking())
         self._chk_parking.toggled.connect(self._on_parking_toggled)
-        layout.addWidget(self._chk_parking)
+        parking_row.addWidget(self._chk_parking)
+        parking_row.addStretch()
+        self._btn_user_sort = self._button(
+            parking_row, tr("trip_user_sort_btn"), self._write_user_sort,
+            tr("trip_user_sort_tooltip", column=tr("col_user_sort")))
+        layout.addLayout(parking_row)
 
         self._table = QTableWidget(0, 5)
         self._table.setHorizontalHeaderLabels([
@@ -307,6 +318,7 @@ class TripStopsTab(QWidget):
         has_trip = self._book.current is not None
         self._btn_rename.setEnabled(has_trip)
         self._btn_delete.setEnabled(has_trip)
+        self._btn_user_sort.setEnabled(bool(self.caches()))
         self._btn_up.setEnabled(bool(rows) and rows[0] > 0)
         self._btn_down.setEnabled(bool(rows) and rows[-1] < count - 1)
         self._btn_remove.setEnabled(bool(rows))
@@ -365,6 +377,25 @@ class TripStopsTab(QWidget):
         if trip is not None and self._confirmed(tr("trip_my_delete_msg", trip=trip.name)):
             self._book.delete_current()
             self._store()
+
+    def _write_user_sort(self) -> None:
+        """Store the stop numbers in the caches' UserSort. Users keep other
+        data in it (#1394), so ask before replacing any."""
+        trip = self._book.current
+        if trip is None:
+            return
+        try:
+            replaced = trips.user_sort_overwrites(trip)
+            if replaced and not self._confirmed(
+                    tr("trip_user_sort_msg", count=replaced, trip=trip.name)):
+                return
+            count = trips.write_user_sort(trip)
+        except SQLAlchemyError:
+            logger.exception("trips: cannot write UserSort")
+            QMessageBox.critical(self, tr("error"), tr("trip_user_sort_failed"))
+            return
+        self._status.setText(tr("trip_user_sort_done", count=count))
+        self.user_sort_written.emit()
 
     # ── Stops ─────────────────────────────────────────────────────────────────
 

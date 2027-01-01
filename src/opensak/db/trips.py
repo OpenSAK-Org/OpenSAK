@@ -520,6 +520,50 @@ def route_points(trip: Trip) -> list[dict[str, Any]]:
     return points
 
 
+def user_sort_overwrites(trip: Trip) -> int:
+    """How many caches of the trip have a UserSort that write_user_sort()
+    would replace with another number."""
+    numbers = trip.cache_positions()
+    return sum(1 for code, value in _user_sort_values(list(numbers)).items()
+               if value is not None and value != numbers[code])
+
+
+def write_user_sort(trip: Trip) -> int:
+    """Store the trip's stop numbers (Trip.cache_positions) in the UserSort of
+    its caches, all or none; the number of caches that have theirs now. Other
+    caches, and those missing from the database, are left alone."""
+    from sqlalchemy import bindparam, update
+
+    from opensak.db.database import get_session
+    from opensak.db.models import Cache
+
+    numbers = trip.cache_positions()
+    stored = _user_sort_values(list(numbers))
+    rows = [{"code": code, "number": numbers[code]}
+            for code, value in stored.items() if value != numbers[code]]
+    if rows:
+        with get_session() as session:
+            session.connection().execute(
+                update(Cache).where(Cache.gc_code == bindparam("code"))
+                .values(user_sort=bindparam("number")), rows)
+    return len(stored)
+
+
+def _user_sort_values(gc_codes: list[str]) -> dict[str, Optional[int]]:
+    """UserSort by GC code, of the caches that are in the database."""
+    from opensak.db.database import get_session
+    from opensak.db.models import Cache
+
+    values: dict[str, Optional[int]] = {}
+    with get_session() as session:
+        for start in range(0, len(gc_codes), _CHUNK):
+            values.update(
+                (code, value) for code, value in
+                session.query(Cache.gc_code, Cache.user_sort)
+                .filter(Cache.gc_code.in_(gc_codes[start:start + _CHUNK])))
+    return values
+
+
 def load_caches(gc_codes: Iterable[str]) -> dict[str, Any]:
     """The Cache objects of *gc_codes* by GC code, usable after the session
     is closed: with the user note (corrected coordinates) and the texts, but
