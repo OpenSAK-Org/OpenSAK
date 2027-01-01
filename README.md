@@ -55,7 +55,7 @@ paid features. Ever.
   - **Radius** — find caches within a set distance from your active home point; sort by distance, difficulty, terrain, date or name
   - **Route A→B→…** — find caches along a multi-point route (up to 10 waypoints); caches sorted in driving order along the route
   - **My trip** — build your own trips stop by stop: add caches from the list's right-click menu, the current filter or the other two modes, and parking areas and other waypoints from the cache details; if a cache has a parking area, that is taken as its stop (can be switched off and on for the whole trip). Home points and typed coordinates can be stops too
-  - **Shortest order** — sorts the stops of *My trip* by driving, cycling or walking distance (up to 100 places) or by straight line; it starts and ends at your centre point unless you choose otherwise; the old order is one click away
+  - **Shortest order** — sorts the stops of *My trip* by straight line (the default, works offline) or by driving, cycling or walking distance (up to 100 places); it starts and ends at your centre point unless you choose otherwise; the old order is one click away
   - **Write order to UserSort** — store the stop numbers in the caches' `UserSort` field, as GSAK does, to sort the cache list by them; asks before replacing existing values
 - **Trips belong to a database** — each database has its own trips, saved in its companion file (`<name>.companion.db3`), so they are copied, moved, backed up and deleted with it. Switching the database shows that database's trips; copying or moving *caches* to another database does not take trips along
 - Route points can be typed in any coordinate format or picked from your saved home points

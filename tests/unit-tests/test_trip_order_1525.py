@@ -260,7 +260,7 @@ def test_sort_dialog_says_where_the_coordinates_go(qtbot):
     qtbot.addWidget(dlg)
     assert "routing.openstreetmap.de" in dlg._info.text()
     assert not dlg._credit.isHidden()
-    dlg._mode.setCurrentIndex(3)
+    dlg._mode.setCurrentIndex(0)        # the first one in the list
     assert dlg.choice().mode == STRAIGHT
     assert "routing.openstreetmap.de" not in dlg._info.text()
     assert dlg._credit.isHidden()
@@ -439,6 +439,22 @@ def test_tab_sort_and_undo(tab, monkeypatch):
     assert not tab._btn_undo.isEnabled()    # would throw the move away
 
 
+def test_tab_sort_sends_nothing_unless_a_way_to_travel_is_chosen(tab, monkeypatch, server):
+    assert trip_tab.travel_mode() == STRAIGHT
+    monkeypatch.setattr(SortDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    tab._btn_sort.click()       # everything as preselected
+    assert tab._btn_undo.isEnabled()
+    assert server.urls == []
+
+
+def test_the_way_to_travel_is_remembered(qapp):
+    store = trip_tab.get_store()
+    store.set(trip_tab._TRAVEL_MODE_KEY, routing.FOOT)
+    assert trip_tab.travel_mode() == routing.FOOT
+    store.set(trip_tab._TRAVEL_MODE_KEY, "rocket")
+    assert trip_tab.travel_mode() == STRAIGHT
+
+
 def test_tab_sort_cancelled(tab, monkeypatch):
     before = _names(trips.load().current)
     monkeypatch.setattr(SortDialog, "exec", lambda self: QDialog.DialogCode.Rejected)
@@ -578,7 +594,7 @@ def test_the_centre_point_is_start_and_end_by_default(tab, monkeypatch):
     settings.set_active_home(HomePoint("Hut", 47.3, 8.2))
     choice = _offered(tab, monkeypatch)
     assert (choice.start.name, choice.end, choice.round_trip) == ("Hut", None, True)
-    assert choice.mode == routing.CAR
+    assert choice.mode == STRAIGHT
     # Once it is on the trip, that stop is offered instead of another one.
     tab._add_point(point_stop("Hut", 47.3, 8.2))
     assert _offered(tab, monkeypatch).start == 5

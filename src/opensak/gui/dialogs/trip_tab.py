@@ -55,9 +55,10 @@ def set_auto_parking(on: bool) -> None:
 
 
 def travel_mode() -> str:
-    """How the user travels: one of routing.MODES or STRAIGHT."""
-    mode = get_store().get(_TRAVEL_MODE_KEY, routing.CAR)
-    return mode if mode in (*routing.MODES, STRAIGHT) else routing.CAR
+    """How the user travels: one of routing.MODES or STRAIGHT, which is the
+    default because it sends nothing to a server."""
+    mode = get_store().get(_TRAVEL_MODE_KEY, STRAIGHT)
+    return mode if mode in routing.MODES else STRAIGHT
 
 
 def result_text(trip: Trip, result: AddResult) -> str:

@@ -76,11 +76,11 @@ class PointDialog(QDialog):
 
 
 STRAIGHT = "straight"      # besides routing.MODES
-_MODE_KEYS = {
+_MODE_KEYS = {             # in the order of the list
+    STRAIGHT: "trip_mode_straight",
     routing.CAR: "trip_mode_car",
     routing.BIKE: "trip_mode_bike",
     routing.FOOT: "trip_mode_foot",
-    STRAIGHT: "trip_mode_straight",
 }
 
 
