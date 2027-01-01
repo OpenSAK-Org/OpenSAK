@@ -167,7 +167,7 @@ def test_waypoints_tab_empty(monkeypatch, qapp):
     # Regression for #378: cache with no child waypoints shows the empty message.
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
     panel = CacheDetailPanel()
-    panel._render_waypoints(SimpleNamespace(waypoints=[]))
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[]))
     assert tr("detail_no_waypoints") in panel._wp_browser.toPlainText()
     assert panel._tabs.tabText(3) == tr("detail_tab_waypoints")
 
@@ -176,7 +176,7 @@ def test_waypoints_tab_count_in_title(monkeypatch, qapp):
     # Regression for #378: tab title shows count when waypoints are present.
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
     panel = CacheDetailPanel()
-    panel._render_waypoints(SimpleNamespace(waypoints=[_fake_wp(), _fake_wp("SB", "Stages Begin", "Stage 1")]))
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[_fake_wp(), _fake_wp("SB", "Stages Begin", "Stage 1")]))
     assert panel._tabs.tabText(3) == tr("detail_tab_waypoints_count", count=2)
 
 
@@ -185,7 +185,7 @@ def test_waypoints_tab_renders_fields(monkeypatch, qapp):
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
     panel = CacheDetailPanel()
     wp = _fake_wp(prefix="FN", wp_type="Final Location", name="The final", lat=55.1, lon=12.1, description="Dig here")
-    panel._render_waypoints(SimpleNamespace(waypoints=[wp]))
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[wp]))
     html = panel._wp_browser.toHtml()
     assert "FN" in html
     assert "Final Location" in html
@@ -198,7 +198,7 @@ def test_waypoints_tab_no_coords(monkeypatch, qapp):
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
     panel = CacheDetailPanel()
     wp = _fake_wp(lat=None, lon=None)
-    panel._render_waypoints(SimpleNamespace(waypoints=[wp]))
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[wp]))
     assert tr("detail_wp_no_coords") in panel._wp_browser.toHtml()
 
 
@@ -206,7 +206,7 @@ def test_waypoints_tab_cleared_on_clear(monkeypatch, qapp):
     # Regression for #378: clear() resets the waypoints tab to its default state.
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
     panel = CacheDetailPanel()
-    panel._render_waypoints(SimpleNamespace(waypoints=[_fake_wp()]))
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[_fake_wp()]))
     assert panel._tabs.tabText(3) == tr("detail_tab_waypoints_count", count=1)
     panel.clear()
     assert panel._tabs.tabText(3) == tr("detail_tab_waypoints")
@@ -218,7 +218,7 @@ def test_waypoints_tab_shown_signal_emits_coords(monkeypatch, qapp):
     import json
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
     panel = CacheDetailPanel()
-    panel._render_waypoints(SimpleNamespace(waypoints=[
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[
         _fake_wp(prefix="PK", wp_type="Parking Area", name="Park", lat=55.1, lon=12.1),
         _fake_wp(prefix="FN", wp_type="Final Location", name="Final", lat=55.2, lon=12.2),
     ]))
@@ -248,7 +248,7 @@ def test_waypoints_tab_excludes_no_coord_waypoints(monkeypatch, qapp):
     import json
     monkeypatch.setattr(cd, "get_settings", lambda: _fake_settings())
     panel = CacheDetailPanel()
-    panel._render_waypoints(SimpleNamespace(waypoints=[
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[
         _fake_wp(lat=None, lon=None),
         _fake_wp(prefix="FN", lat=55.0, lon=12.0),
     ]))
@@ -269,7 +269,7 @@ def test_waypoints_tab_shown_on_cache_change_while_active(monkeypatch, qapp):
     panel._tabs.setCurrentIndex(3)
     received = []
     panel.waypoints_tab_shown.connect(received.append)
-    panel._render_waypoints(SimpleNamespace(waypoints=[
+    panel._render_waypoints(SimpleNamespace(gc_code="GC1", waypoints=[
         _fake_wp(prefix="SB", lat=55.5, lon=12.5),
     ]))
     assert len(received) == 1

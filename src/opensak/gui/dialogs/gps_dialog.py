@@ -6,6 +6,7 @@ valgte/filtrerede caches som GPX eller GGZ fil direkte til enheden.
 """
 
 from __future__ import annotations
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -98,7 +99,7 @@ class ExportWorker(QThread):
     cancelled = Signal()           # stopped by cancel (#1265)
 
     def __init__(self, caches, device_path, filename, max_caches, export_format="gpx",
-                 settings=None):
+                 settings=None, user_sort=None):
         super().__init__()
         self.caches        = caches
         self.device_path   = device_path
@@ -108,6 +109,8 @@ class ExportWorker(QThread):
         self.cancel        = CancelFlag()
         # #775: the file export settings supplying the content options.
         self.settings      = settings if settings is not None else _default_content_settings()
+        # #1525: GpxContent.user_sort, a trip's stop numbers by GC code.
+        self.user_sort     = user_sort
 
     def _select(self) -> list:
         """The caches to send: max_caches of them, counted as the settings'
@@ -127,7 +130,10 @@ class ExportWorker(QThread):
             from opensak.db.database import iter_caches_full
             from opensak.gps.garmin import gpx_bounds, is_mtp_device
             selected = self._select()
-            content = self.settings.content().for_format(self.export_format)
+            content = replace(
+                self.settings.content().for_format(self.export_format),
+                user_sort=self.user_sort,
+            )
             use_corrected = self.settings.use_corrected_coords
             # #1075: reloaded and written a chunk at a time, so a large
             # export never holds every fully loaded cache in memory.
@@ -184,7 +190,7 @@ class ExportWorker(QThread):
 class GpsExportDialog(WorkerGuardMixin, QDialog):
     """Dialog til at eksportere caches til GPS enhed."""
 
-    def __init__(self, parent=None, caches=None):
+    def __init__(self, parent=None, caches=None, user_sort=None):
         super().__init__(parent)
         self.setWindowTitle(tr("gps_dialog_title"))
         self.setMinimumWidth(520)
@@ -194,6 +200,7 @@ class GpsExportDialog(WorkerGuardMixin, QDialog):
         # scrolling of its own.
         clamp_dialog_height_to_screen(self, parent)
         self._caches        = caches or []
+        self._user_sort     = user_sort   # see ExportWorker
         self._worker        = None
         self._delete_worker = None
         self._cancel_requested = False   # #1265: while deleting old files
@@ -704,7 +711,7 @@ class GpsExportDialog(WorkerGuardMixin, QDialog):
         self._log.append(tr("gps_exporting", count=len(self._caches)))
         self._worker = ExportWorker(
             self._caches, dest, filename, max_caches, self._export_format,
-            settings=self._content_settings(),
+            settings=self._content_settings(), user_sort=self._user_sort,
         )
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
