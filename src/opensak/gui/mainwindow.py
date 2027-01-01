@@ -336,6 +336,8 @@ class MainWindow(QMainWindow):
         self._cache_table.edit_requested.connect(self._edit_waypoint_from_cache)
         self._cache_table.delete_requested.connect(self._delete_cache)
         self._cache_table.center_point_requested.connect(self._set_cache_as_center)
+        self._cache_table.trip_add_requested.connect(lambda code: self._add_to_trip([code]))
+        self._cache_table.trip_remove_requested.connect(self._remove_from_trip)
         self._cache_table.corrected_coords_changed.connect(self._on_corrected_coords_changed)
         self._cache_table.found_status_changed.connect(self._on_found_status_changed)
         self._splitter.addWidget(self._cache_table)
@@ -368,13 +370,17 @@ class MainWindow(QMainWindow):
 
         # Map widget
         from opensak.gui.map_widget import MapWidget
-        self._map_widget = MapWidget(draw_button=True, single_cache_button=True)
+        self._map_widget = MapWidget(draw_button=True, single_cache_button=True,
+                                     trip_button=True)
         self._map_widget.cache_selected.connect(self._on_map_cache_selected)
         self._map_widget.single_cache_toggled.connect(self._on_map_single_cache_toggled)
+        self._map_widget.trip_mode_toggled.connect(self._on_map_trip_mode_toggled)
+        self._map_widget.trip_cache_clicked.connect(self._on_map_trip_cache_clicked)
         self._map_widget.filter_by_shape_requested.connect(self._filter_by_map_shape)
         self._map_widget.set_corrected_requested.connect(self._on_set_corrected_from_map)
         self._map_widget.maximize_requested.connect(self._toggle_maximize_map)
         self._map_widget.popout_requested.connect(self._toggle_popout_map)
+        self._detail_panel.waypoint_trip_requested.connect(self._add_waypoint_to_trip)
         self._detail_panel.waypoints_tab_shown.connect(self._map_widget.show_waypoint_markers)
         self._detail_panel.waypoints_tab_hidden.connect(self._map_widget.clear_waypoint_markers)
         self._map_widget.setMinimumWidth(300)
@@ -625,6 +631,20 @@ class MainWindow(QMainWindow):
         self._act_trip_planner.setShortcut(QKeySequence("Ctrl+T"))
         self._act_trip_planner.triggered.connect(self._open_trip_planner)
         gps_menu.addAction(self._act_trip_planner)
+
+        # Issue #1525: fill the current trip without opening the planner.
+        trip_menu = gps_menu.addMenu(tr("menu_add_to_trip"))
+        self._act_trip_add_selected = QAction(tr("action_trip_add_selected"), self)
+        self._act_trip_add_selected.triggered.connect(self._add_selected_to_trip)
+        trip_menu.addAction(self._act_trip_add_selected)
+        self._act_trip_add_filtered = QAction(tr("action_trip_add_filtered"), self)
+        self._act_trip_add_filtered.triggered.connect(
+            lambda: self._add_to_trip([c.gc_code for c in self._cache_table.get_all_caches()]))
+        trip_menu.addAction(self._act_trip_add_filtered)
+        self._act_trip_add_flagged = QAction(tr("action_trip_add_flagged"), self)
+        self._act_trip_add_flagged.triggered.connect(
+            lambda: self._add_to_trip([c.gc_code for c in self._cache_table.get_flagged_caches()]))
+        trip_menu.addAction(self._act_trip_add_flagged)
 
         # ── Geocaching Værktøjer ──────────────────────────────────────────────
         gc_tools_menu = menubar.addMenu(tr("menu_gc_tools"))
@@ -1828,6 +1848,7 @@ class MainWindow(QMainWindow):
         if get_settings().map_enabled:
             self._update_map_filter_shape()
             self._map_widget.load_caches(map_caches)
+            self._update_trip_on_map()
             logger.info(
                 "mainwindow: map_widget.load_caches done (+%.2fs)",
                 time.monotonic() - _t0,
@@ -2225,6 +2246,7 @@ class MainWindow(QMainWindow):
         full = self._load_full_cache(gc_code)
         if full:
             self._map_widget.update_cache(full)
+            self._update_trip_on_map()
             if getattr(self._detail_panel, "_current_gc_code", None) == gc_code:
                 self._detail_panel.show_cache(full)
 
@@ -3867,12 +3889,75 @@ class MainWindow(QMainWindow):
         # destroyed() fyrer pålideligt uanset hvornår/hvordan objektet går
         # væk, så det er det rigtige sted at nulstille referencen.
         self._trip_planner_win.destroyed.connect(self._on_trip_planner_destroyed)
+        self._trip_planner_win.trip_changed.connect(self._update_trip_on_map)
+        self._trip_planner_win.user_sort_written.connect(lambda: self._refresh_cache_list())
         self._trip_planner_win.show()
         self._trip_planner_win.raise_()
         self._trip_planner_win.activateWindow()
 
     def _on_trip_planner_destroyed(self) -> None:
         self._trip_planner_win = None
+
+    # ── Adding to the current trip (#1525) ────────────────────────────────────
+    # These work while the planner is open too: it then shows the change.
+
+    def _add_selected_to_trip(self) -> None:
+        cache = self._cache_table.selected_cache()
+        self._add_to_trip([cache.gc_code] if cache else [])
+
+    def _add_to_trip(self, gc_codes: list[str]) -> None:
+        from opensak.gui.dialogs.trip_tab import add_caches
+        if not gc_codes:
+            self._statusbar.showMessage(tr("trip_add_none"), 3000)
+            return
+        self._show_trip_change(add_caches(self, gc_codes))
+
+    def _add_waypoint_to_trip(self, stop) -> None:
+        from opensak.gui.dialogs.trip_tab import add_waypoints
+        self._show_trip_change(add_waypoints(self, [stop]))
+
+    def _remove_from_trip(self, gc_code: str) -> None:
+        from opensak.db import trips
+        from opensak.gui.dialogs.trip_tab import save_book
+        book = trips.load()
+        trip = book.current
+        if trip is None or not trip.remove_cache(gc_code):
+            return
+        if save_book(self, book):
+            self._show_trip_change(tr("trip_removed_msg", gc_code=gc_code, trip=trip.name))
+
+    def _show_trip_change(self, message: Optional[str]) -> None:
+        """*message* in the status bar (None: nothing changed), and the
+        change in the planner if it is open."""
+        if message is None:
+            return
+        self._statusbar.showMessage(message, 5000)
+        if self._trip_planner_win is not None and self._trip_planner_active():
+            self._trip_planner_win.reload_trip()    # also updates the map
+        else:
+            self._update_trip_on_map()
+
+    # ── Trip mode on the map (#1525) ──────────────────────────────────────────
+
+    def _on_map_trip_mode_toggled(self, on: bool) -> None:
+        self._update_trip_on_map()
+        if on:
+            self._statusbar.showMessage(tr("status_trip_mode_on"), 5000)
+
+    def _on_map_trip_cache_clicked(self, gc_code: GcCode) -> None:
+        """Add the clicked cache to the current trip, or take it off."""
+        from opensak.db import trips
+        trip = trips.load().current
+        if trip is not None and trip.has_cache(gc_code):
+            self._remove_from_trip(gc_code)
+        else:
+            self._add_to_trip([gc_code])
+
+    def _update_trip_on_map(self) -> None:
+        """Show the current trip's numbers and line while trip mode is on."""
+        from opensak.db import trips
+        trip = trips.load().current if self._map_widget.trip_mode else None
+        self._map_widget.set_trip_route(trips.route_points(trip) if trip else [])
 
     # ── Lua macros (proof of concept) — MacroHost for opensak.macro ─────────
 

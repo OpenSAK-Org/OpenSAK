@@ -35,11 +35,11 @@ dialog's previews and Lua macros share it.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Iterable, Optional, Sequence
 
-from opensak.export.gpx_content import log_id_number
+from opensak.export.gpx_content import DEFAULT_CONTENT, GpxContent, log_id_number
 from opensak.utils.constants import DNF_LOG_TYPES, FOUND_LOG_TYPES
 
 # A cache's custom field values: (name, value) pairs (see
@@ -79,6 +79,7 @@ class TagContext:
     use_miles: bool = False      # %dist in miles
     database: str = ""           # %database
     centre: str = ""             # %centre
+    content: GpxContent = field(default=DEFAULT_CONTENT, repr=False)   # %UserSort (#1525)
 
 
 DEFAULT_CONTEXT = TagContext()
@@ -312,7 +313,7 @@ _TEXT_TAGS: dict[str, _TextGetter] = {
     "user3": lambda c, n, x: _text(getattr(c, "user_data_3", None)),
     "user4": lambda c, n, x: _text(getattr(c, "user_data_4", None)),
     "usernote": lambda c, n, x: _text(getattr(_note(c), "note", None)).strip(),
-    "usersort": lambda c, n, x: _text(getattr(c, "user_sort", None)),
+    "usersort": lambda c, n, x: _text(x.content.user_sort_for(c)),
     "gcid": lambda c, n, x: _text(getattr(c, "gc_cache_id", None)) or gc_id(c.gc_code),
     "dist": lambda c, n, x: _distance(c, x),
     "drop2": lambda c, n, x: _text(c.gc_code)[2:],
@@ -359,7 +360,7 @@ _CACHES_COLUMNS: dict[str, Callable[[Any, str, TagContext], Any]] = {
     "user2": lambda c, n, x: getattr(c, "user_data_2", None),
     "user3": lambda c, n, x: getattr(c, "user_data_3", None),
     "user4": lambda c, n, x: getattr(c, "user_data_4", None),
-    "usersort": lambda c, n, x: getattr(c, "user_sort", None),
+    "usersort": lambda c, n, x: x.content.user_sort_for(c),
     "userflag": lambda c, n, x: bool(getattr(c, "user_flag", False)),
     "found": lambda c, n, x: bool(getattr(c, "found", False)),
     "dnf": lambda c, n, x: bool(getattr(c, "dnf", False)),
@@ -621,7 +622,7 @@ class ExportTemplates:
     @property
     def ctx(self) -> TagContext:
         if self._ctx is None:
-            self._ctx = export_context(self._use_corrected)
+            self._ctx = replace(export_context(self._use_corrected), content=self.content)
         return self._ctx
 
     def _clean(self, text: str) -> str:

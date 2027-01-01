@@ -1628,6 +1628,8 @@ class CacheTableView(QTableView):
     sort_changed = Signal(str, bool)  # (col_id, ascending) videresendes fra model
     location_updated = Signal()       # emitted after right-click location update
     edit_requested = Signal(object)   # emitted when user requests edit of a cache
+    trip_add_requested = Signal(str)     # gc_code — "Add to trip" (#1525)
+    trip_remove_requested = Signal(str)  # gc_code — "Remove from trip" (#1525)
     delete_requested = Signal(object)  # Cache — "Delete cache…" in the context menu (#693)
     center_point_requested = Signal(object)  # emitted with a Cache — "Sæt som centerpunkt" (#511)
     corrected_coords_changed = Signal(str)  # gc_code — emitted after Add/Edit/Clear
@@ -2092,6 +2094,25 @@ class CacheTableView(QTableView):
             act_clear_corrected = menu.addAction(tr("ctx_clear_corrected"))
             act_clear_corrected.triggered.connect(
                 lambda checked=False, c=cache: self._clear_corrected(c)
+            )
+
+        menu.addSeparator()
+
+        # Issue #1525: add the cache to the current trip, or take it off.
+        # A "&" in the trip's name must not become a menu shortcut.
+        from opensak.db import trips
+        trip = trips.load().current
+        trip_name = (trip.name if trip else tr("trip_default_name")).replace("&", "&&")
+        gc_code = cache.gc_code
+        if trip is not None and trip.has_cache(gc_code):
+            act_trip = menu.addAction(tr("ctx_trip_remove", trip=trip_name))
+            act_trip.triggered.connect(
+                lambda checked=False, code=gc_code: self.trip_remove_requested.emit(code)
+            )
+        else:
+            act_trip = menu.addAction(tr("ctx_trip_add", trip=trip_name))
+            act_trip.triggered.connect(
+                lambda checked=False, code=gc_code: self.trip_add_requested.emit(code)
             )
 
         menu.addSeparator()

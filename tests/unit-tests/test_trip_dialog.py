@@ -101,8 +101,8 @@ def dlg(qtbot, settings):
 
 
 class TestConstruction:
-    def test_two_tabs_and_preview(self, dlg):
-        assert dlg._tabs.count() == 2
+    def test_tabs_and_preview(self, dlg):
+        assert dlg._tabs.count() == 3   # Radius, Route, My trip (#1525)
         # radius tab default radius=0 -> all caches in preview
         assert dlg._table.rowCount() == 2
 
@@ -236,7 +236,7 @@ class TestExport:
         opened = []
 
         class FakeGps:
-            def __init__(self, parent, caches=None):
+            def __init__(self, parent, caches=None, user_sort=None):
                 opened.append(caches)
             def exec(self):
                 return 0
@@ -248,7 +248,7 @@ class TestExport:
     def test_export_file_success(self, dlg, monkeypatch, tmp_path):
         monkeypatch.setattr(QFileDialog, "getSaveFileName",
                             lambda *a, **k: (str(tmp_path / "t.gpx"), "f"))
-        monkeypatch.setattr("opensak.gps.garmin.export_to_file", lambda c, p: "ok")
+        monkeypatch.setattr("opensak.gps.garmin.export_to_file", lambda c, p, content: "ok")
         info = MagicMock()
         monkeypatch.setattr(td.QMessageBox, "information", info)
         dlg._selected_caches = [_c("X")]
@@ -264,7 +264,7 @@ class TestExport:
         monkeypatch.setattr(QFileDialog, "getSaveFileName",
                             lambda *a, **k: (str(tmp_path / "t.gpx"), "f"))
         monkeypatch.setattr("opensak.gps.garmin.export_to_file",
-                            lambda c, p: (_ for _ in ()).throw(RuntimeError("io")))
+                            lambda c, p, content: (_ for _ in ()).throw(RuntimeError("io")))
         crit = MagicMock()
         monkeypatch.setattr(td.QMessageBox, "critical", crit)
         dlg._selected_caches = [_c("X")]
@@ -302,7 +302,7 @@ class TestMapPreview:
         shown = []
 
         class FakeWin:
-            def __init__(self, caches):
+            def __init__(self, caches, waypoints, route):
                 shown.append(caches)
             def show(self): pass
             def raise_(self): pass
@@ -316,12 +316,23 @@ class TestMapPreview:
         from PySide6.QtWidgets import QApplication
         updated = []
         win = SimpleNamespace(isVisible=lambda: True,
-                              update_caches=lambda c: updated.append(c))
+                              update_caches=lambda c, w, r: updated.append(c))
         QApplication.instance()._trip_map_win = win
         dlg._tabs.setCurrentIndex(0)
         dlg._update_preview()
         assert updated  # window refreshed with selected caches
         del QApplication.instance()._trip_map_win
+
+    def test_update_after_the_map_window_was_closed(self, dlg, qtbot):
+        # Closing the map deletes it (WA_DeleteOnClose); the next update of the
+        # planner raised "Internal C++ object already deleted".
+        import shiboken6
+        from PySide6.QtWidgets import QApplication
+        dlg._open_map_preview()
+        win = QApplication.instance()._trip_map_win
+        win.close()
+        qtbot.waitUntil(lambda: not shiboken6.isValid(win))
+        dlg._update_preview()
 
     def test_preview_dialog_construct_and_update(self, qtbot, settings):
         win = TripMapPreviewDialog([_c("A")])

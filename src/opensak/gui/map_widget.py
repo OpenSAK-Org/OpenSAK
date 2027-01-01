@@ -136,6 +136,9 @@ class MapBridge(QObject):
     separation_toggled = Signal(bool)
     # Selected cache only (no caches around it) switched on/off (#1328)
     single_cache_toggled = Signal(bool)
+    # Trip mode (#1525): switched on/off, and a cache clicked while it is on
+    trip_mode_toggled = Signal(bool)
+    trip_cache_clicked = Signal(str)   # gc_code
 
     @Slot(str)
     def on_cache_clicked(self, gc_code: GcCode) -> None:
@@ -181,6 +184,16 @@ class MapBridge(QObject):
     def on_single_cache_toggled(self, on: bool) -> None:
         """Called from JavaScript when the single cache button is clicked (#1328)."""
         self.single_cache_toggled.emit(on)
+
+    @Slot(bool)
+    def on_trip_mode_toggled(self, on: bool) -> None:
+        """Called from JavaScript when the trip button is clicked (#1525)."""
+        self.trip_mode_toggled.emit(on)
+
+    @Slot(str)
+    def on_trip_cache_clicked(self, gc_code: GcCode) -> None:
+        """Called from JavaScript when a cache is clicked in trip mode (#1525)."""
+        self.trip_cache_clicked.emit(gc_code)
 
     @Slot(str)
     def on_base_layer_changed(self, layer_id: str) -> None:
@@ -268,6 +281,19 @@ MAP_HTML = """<!DOCTYPE html>
     background: #ffe0b2;
     color: #e65100;
   }
+  .trip-number {
+    display: inline-block;
+    min-width: 12px; height: 16px;
+    padding: 0 3px;
+    background: #1565c0;
+    border-radius: 9px;
+    border: 1px solid #fff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.5);
+    color: #fff;
+    font: bold 11px/16px sans-serif;
+    text-align: center;
+  }
+  .trip-number-waypoint { background: #7b1fa2; }
   .draw-point-marker {
     width: 12px; height: 12px;
     background: #d81b60;
@@ -286,7 +312,8 @@ MAP_HTML = """<!DOCTYPE html>
     white-space: nowrap;
   }
   .leaflet-control-mapactions a.clustering-on,
-  .leaflet-control-mapactions a.singlecache-on {
+  .leaflet-control-mapactions a.singlecache-on,
+  .leaflet-control-mapactions a.tripmode-on {
     background: #ffe0b2;
     color: #e65100;
   }
@@ -596,6 +623,92 @@ L.Control.SingleCache = L.Control.extend({
 });
 if (MAP_SINGLE_CACHE_BUTTON) {
     new L.Control.SingleCache().addTo(map);
+}
+
+// ── Issue #1525: trip mode and the trip's route ──────────────────────────────
+// Trip mode (the map button): clicking a cache adds it to the current trip or
+// takes it off, instead of selecting it. Python owns the trip and sends its
+// stops with setTripRoute().
+//
+// The numbers are a layer of their own, not part of the pins: a stop keeps its
+// number at its real position when its pin is inside a cluster or not loaded
+// at all (filtered out, or outside the area around the selected cache).
+var tripMode = MAP_TRIP_MODE_ON;
+var tripLayer = L.layerGroup().addTo(map);
+
+L.Control.TripMode = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd: function(map) {
+        var container = L.DomUtil.create('div', 'leaflet-control-mapactions leaflet-bar');
+        var btn = L.DomUtil.create('a', tripMode ? 'tripmode-on' : '', container);
+        btn.innerHTML = '①';
+        btn.title = MAP_TIP_TRIP_MODE;
+        btn.href = '#';
+        btn.setAttribute('role', 'button');
+        L.DomEvent.disableClickPropagation(btn);
+        L.DomEvent.on(btn, 'click', function(e) {
+            L.DomEvent.preventDefault(e);
+            tripMode = !tripMode;
+            if (tripMode) {
+                L.DomUtil.addClass(btn, 'tripmode-on');
+                map.closePopup();
+            } else {
+                L.DomUtil.removeClass(btn, 'tripmode-on');
+            }
+            if (bridge) bridge.on_trip_mode_toggled(tripMode);
+        });
+        return container;
+    }
+});
+if (MAP_TRIP_BUTTON) {
+    new L.Control.TripMode().addTo(map);
+}
+
+// No popups in trip mode: they would cover the next cache to click, and move
+// the map to make room for themselves. Hovering still shows the name.
+var openPopupOn = L.Popup.prototype.openOn;
+L.Popup.include({
+    openOn: function() {
+        return tripMode ? this : openPopupOn.apply(this, arguments);
+    }
+});
+
+function onCacheMarkerClick(gcCode) {
+    if (tripMode) {
+        if (bridge) bridge.on_trip_cache_clicked(gcCode);
+        return;
+    }
+    if (bridge) bridge.on_cache_clicked(gcCode);
+    selectMarker(gcCode);
+}
+
+// *points*: [{number, lat, lon, gc_code, name, is_cache}, …] in trip order;
+// an empty list removes the route.
+function setTripRoute(points) {
+    tripLayer.clearLayers();
+    if (points.length > 1) {
+        tripLayer.addLayer(L.polyline(
+            points.map(function(p) { return [p.lat, p.lon]; }),
+            {color: '#1565c0', weight: 3, opacity: 0.7, interactive: false, pmIgnore: true}
+        ));
+    }
+    points.forEach(function(p) {
+        var badge = L.marker([p.lat, p.lon], {
+            icon: L.divIcon({
+                className: '',
+                html: '<span class="trip-number' + (p.is_cache ? '' : ' trip-number-waypoint') +
+                      '">' + escapeHtml(p.number) + '</span>',
+                iconSize: null,
+                iconAnchor: [-8, 22]    // beside the pin, at its top right
+            }),
+            title: p.number + '. ' + p.name,
+            zIndexOffset: 2000,
+            pmIgnore: true
+        });
+        // The pin itself may be hidden in a cluster.
+        if (p.is_cache) badge.on('click', function() { onCacheMarkerClick(p.gc_code); });
+        tripLayer.addLayer(badge);
+    });
 }
 
 // ── Issue #1087: separation circles ──────────────────────────────────────────
@@ -963,10 +1076,7 @@ function loadCaches(caches, focusGcCode) {
         marker.bindPopup(cachePopupHtml(c));
         bindCacheLabel(marker, c);
 
-        marker.on('click', function() {
-            if (bridge) bridge.on_cache_clicked(c.gc_code);
-            selectMarker(c.gc_code);
-        });
+        marker.on('click', function() { onCacheMarkerClick(c.gc_code); });
 
         markers[c.gc_code] = marker;
         markerArray.push(marker);
@@ -1296,10 +1406,7 @@ function updateCacheMarker(c) {
     marker.bindPopup(cachePopupHtml(c));
     bindCacheLabel(marker, c);
 
-    marker.on('click', function() {
-        if (bridge) bridge.on_cache_clicked(c.gc_code);
-        selectMarker(c.gc_code);
-    });
+    marker.on('click', function() { onCacheMarkerClick(c.gc_code); });
 
     markers[c.gc_code] = marker;
     clusterGroup.addLayer(marker);
@@ -1335,15 +1442,20 @@ class MapWidget(QWidget):
     filter_by_shape_requested = Signal(str, object)
     # The single cache button was clicked (#1328); already saved in settings
     single_cache_toggled = Signal(bool)
+    # Trip mode (#1525): the button was clicked; a cache was clicked while on
+    trip_mode_toggled = Signal(bool)
+    trip_cache_clicked = Signal(str)   # gc_code
 
     def __init__(self, parent=None, *, map_actions: bool = True,
                  draw_button: bool = False, auto_fit_caches: bool = True,
-                 center: Optional[Point] = None, single_cache_button: bool = False):
+                 center: Optional[Point] = None, single_cache_button: bool = False,
+                 trip_button: bool = False):
         """*map_actions* shows the maximize/pop-out (and draw) buttons;
         *draw_button* adds the draw button with its menu (the main map);
         *auto_fit_caches* zooms to the caches after every load; *center*
         is where the map opens instead of Home; *single_cache_button* adds
-        the "selected cache only" on/off button (the main map, #1328)."""
+        the "selected cache only" on/off button (the main map, #1328);
+        *trip_button* adds the trip mode on/off button (the main map, #1525)."""
         super().__init__(parent)
         self._caches: list[Cache] = []
         # The caches last sent to the page — load_caches()' set, or the
@@ -1359,10 +1471,17 @@ class MapWidget(QWidget):
         self._map_actions = map_actions
         self._draw_button = draw_button
         self._single_cache_button = single_cache_button
+        self._trip_button = trip_button
+        # Session only: a mode that changes what a click does should not be a
+        # surprise after a restart. Kept here so it survives reload_map().
+        self._trip_mode = False
+        self._trip_route: list[dict] = []
         # #1328: waypoints of the cache shown by show_single_cache() — they
         # stay on the map when the Waypoints tab is left. None otherwise.
         self._single_cache_wps: Optional[list[dict]] = None
         self._waypoints_tab_open = False
+        self._extra_waypoints: list[dict] = []
+        self._extra_waypoints_fit = False
         self._auto_fit_caches = auto_fit_caches
         self._center = center
         # The drawn shape, kept here so it survives reload_map() (re-sent in
@@ -1402,6 +1521,8 @@ class MapWidget(QWidget):
             self._bridge.separation_toggled.connect(self._on_separation_toggled)
             self._bridge.base_layer_changed.connect(self._on_base_layer_changed)
             self._bridge.single_cache_toggled.connect(self._on_single_cache_toggled)
+            self._bridge.trip_mode_toggled.connect(self._on_trip_mode_toggled)
+            self._bridge.trip_cache_clicked.connect(self.trip_cache_clicked)
             self._ready = False
             layout.addWidget(QLabel("Map disabled (headless test mode)"))  # i18n: ignore — tests only
             return
@@ -1431,6 +1552,8 @@ class MapWidget(QWidget):
         self._bridge.separation_toggled.connect(self._on_separation_toggled)
         self._bridge.base_layer_changed.connect(self._on_base_layer_changed)
         self._bridge.single_cache_toggled.connect(self._on_single_cache_toggled)
+        self._bridge.trip_mode_toggled.connect(self._on_trip_mode_toggled)
+        self._bridge.trip_cache_clicked.connect(self.trip_cache_clicked)
         self._channel.registerObject("bridge", self._bridge)
         self._page.setWebChannel(self._channel)
 
@@ -1480,6 +1603,10 @@ class MapWidget(QWidget):
         if self._pending_caches is not None:
             self._do_load_caches(self._pending_caches)
             self._pending_caches = None
+        if self._extra_waypoints:
+            self._draw_extra_waypoints()
+        if self._trip_route:
+            self._draw_trip_route()
 
         # The shapes live in the page — put them back after a (re)load.
         if self._filter_shape is not None:
@@ -1520,7 +1647,8 @@ class MapWidget(QWidget):
                 "label_mode": s.map_labels,
                 "base_layers": layers, "active_base_layer": s.map_base_layer,
                 "single_cache_button": self._single_cache_button,
-                "single_cache": self._single_cache_button and s.map_single_cache}
+                "single_cache": self._single_cache_button and s.map_single_cache,
+                "trip_button": self._trip_button, "trip_mode": self._trip_mode}
 
     @staticmethod
     def _render_map_html(lat: float, lon: float, *, map_actions: bool = True,
@@ -1530,7 +1658,8 @@ class MapWidget(QWidget):
                          base_layers: Optional[list[dict]] = None,
                          active_base_layer: str = "",
                          single_cache_button: bool = False,
-                         single_cache: bool = False) -> str:
+                         single_cache: bool = False,
+                         trip_button: bool = False, trip_mode: bool = False) -> str:
         """Render MAP_HTML template with dynamic values and localized tooltips.
 
         *base_layers* are map_layers.layer_js_defs() entries (default:
@@ -1553,6 +1682,8 @@ class MapWidget(QWidget):
         html = html.replace("MAP_LABEL_MODE", _js_inline_arg(label_mode))
         html = html.replace("MAP_SINGLE_CACHE_BUTTON", "true" if single_cache_button else "false")
         html = html.replace("MAP_SINGLE_CACHE_ON", "true" if single_cache else "false")
+        html = html.replace("MAP_TRIP_BUTTON", "true" if trip_button else "false")
+        html = html.replace("MAP_TRIP_MODE_ON", "true" if trip_mode else "false")
         html = html.replace("GEOMAN_LANG", _js_inline_arg(_geoman_lang()))
         # Issue #806: HINT_TEXT_COLOR is a template token, not a JS symbol —
         # it must be resolved to a literal hex value here in Python before
@@ -1583,6 +1714,7 @@ class MapWidget(QWidget):
         html = html.replace(
             "MAP_TIP_SINGLE_CACHE", _js_inline_arg(tr("map_single_cache_tooltip"))
         )
+        html = html.replace("MAP_TIP_TRIP_MODE", _js_inline_arg(tr("map_trip_mode_tooltip")))
         # #747: layer names hold translated text too — substituted last.
         html = html.replace("MAP_ACTIVE_BASE_LAYER", _js_inline_arg(active_base_layer))
         html = html.replace("MAP_BASE_LAYERS", _js_inline_arg(base_layers))
@@ -1756,6 +1888,40 @@ class MapWidget(QWidget):
             return
         # Round-trip through json so only well-formed JSON reaches the page.
         self._run_js(f"showWaypointMarkers({_js_arg(json.loads(waypoints_json))})")
+
+    def set_extra_waypoints(self, waypoints: list[dict], fit: bool = False) -> None:
+        """Show *waypoints* next to the loaded caches, for a map without a
+        details panel (the trip preview, #1525). Kept until the page is ready.
+        *fit* zooms to them; otherwise the view stays on the caches."""
+        self._extra_waypoints = waypoints
+        self._extra_waypoints_fit = fit
+        if self._ready:
+            self._draw_extra_waypoints()
+
+    def _draw_extra_waypoints(self) -> None:
+        self._run_js(
+            f"showWaypointMarkers({_js_arg(self._extra_waypoints)}, "
+            f"{_js_arg(not self._extra_waypoints_fit)})"
+        )
+
+    @property
+    def trip_mode(self) -> bool:
+        """True while clicks add caches to the trip (#1525)."""
+        return self._trip_mode
+
+    def set_trip_route(self, points: list[dict]) -> None:
+        """Number the stops of a trip and connect them (#1525): *points* from
+        trips.route_points(), [] for none. Kept until the page is ready."""
+        self._trip_route = points
+        if self._ready:
+            self._draw_trip_route()
+
+    def _draw_trip_route(self) -> None:
+        self._run_js(f"setTripRoute({_js_arg(self._trip_route)})")
+
+    def _on_trip_mode_toggled(self, on: bool) -> None:
+        self._trip_mode = on
+        self.trip_mode_toggled.emit(on)
 
     def clear_waypoint_markers(self) -> None:
         """Remove all waypoint markers (called when Waypoints tab is left)."""
