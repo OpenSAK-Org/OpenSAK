@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Optional
 import math
 
 import shiboken6
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QGroupBox, QSpinBox, QDoubleSpinBox,
@@ -151,6 +151,7 @@ class _PreviewMixin(_PreviewMixinBase):
     _selected_waypoints: list   # TripStop — only the My trip tab has any
     # Stop numbers by GC code, exported as UserSort; None for other results.
     _stop_numbers: Optional[dict[str, int]]
+    _selected_route: list       # its stops for the map, numbered
 
     def _build_preview_widget(self) -> QWidget:
         w = QWidget()
@@ -320,7 +321,8 @@ class _PreviewMixin(_PreviewMixinBase):
         # Gem reference på QApplication så vinduet lever uafhængigt af dialogen
         # og ikke lukkes når Trip Planner lukkes
         app = QApplication.instance()
-        win = TripMapPreviewDialog(self._selected_caches, self._selected_waypoints)
+        win = TripMapPreviewDialog(
+            self._selected_caches, self._selected_waypoints, self._selected_route)
         # Gem på app-objektet så GC ikke sletter det
         if app is not None:
             app._trip_map_win = win  # type: ignore[attr-defined]
@@ -427,6 +429,8 @@ class _PreviewMixin(_PreviewMixinBase):
 class TripPlannerDialog(_PreviewMixin, QDialog):
     """Dialog til at planlægge en geocaching-tur."""
 
+    trip_changed = Signal()     # the saved trip, or which one is current (#1525)
+
     MAX_ROUTE_POINTS = 10
     TAB_ROUTE = 1
     TAB_TRIP = 2
@@ -446,6 +450,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         self._selected_caches: list = []
         self._selected_waypoints: list = []
         self._stop_numbers: Optional[dict[str, int]] = None
+        self._selected_route: list = []
         self._route_points: list[tuple[str, float, float]] = []  # (label, lat, lon)
         self._setup_ui()
         # A trip in progress is what the user most likely comes back for.
@@ -947,6 +952,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
             self._selected_caches = caches if not warning else []
             self._selected_waypoints = []
             self._stop_numbers = None
+            self._selected_route = []
             self._populate_table(caches, dist_map, warning)
 
         # Opdater kortvinduet automatisk hvis det er åbent
@@ -958,7 +964,8 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         if win is not None and shiboken6.isValid(win) and win.isVisible() and (
             self._selected_caches or self._selected_waypoints
         ):
-            win.update_caches(self._selected_caches, self._selected_waypoints)
+            win.update_caches(
+                self._selected_caches, self._selected_waypoints, self._selected_route)
 
     # ── My trip (#1525) ───────────────────────────────────────────────────────
 
@@ -967,6 +974,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
         self._selected_caches = self._trip_tab.caches()
         self._selected_waypoints = self._trip_tab.waypoints()
         self._stop_numbers = self._trip_tab.positions()
+        self._selected_route = self._trip_tab.route()
         self._result_lbl.setText(self._trip_tab.summary())
         self._result_lbl.setStyleSheet("font-weight: bold; color: inherit;")
         self._enable_buttons(bool(self._selected_caches))
@@ -976,6 +984,7 @@ class TripPlannerDialog(_PreviewMixin, QDialog):
     def _on_trip_changed(self) -> None:
         if self._tabs.currentIndex() == self.TAB_TRIP:
             self._update_preview()
+        self.trip_changed.emit()
 
     def _add_results_to_trip(self) -> None:
         """Add the Radius or Route results to the trip, and show it."""
@@ -994,7 +1003,8 @@ class TripMapPreviewDialog(QWidget):
     Gemmes på QApplication så det lever uafhængigt af Trip Planner dialogen.
     """
 
-    def __init__(self, caches: list, waypoints: Optional[list] = None):
+    def __init__(self, caches: list, waypoints: Optional[list] = None,
+                 route: Optional[list] = None):
         # Ingen parent + Qt.Window = ægte selvstændigt vindue
         super().__init__(None, Qt.WindowType.Window)
         self.setWindowTitle(tr("trip_map_preview_title"))
@@ -1003,6 +1013,7 @@ class TripMapPreviewDialog(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._caches = caches
         self._waypoints = waypoints or []
+        self._route = route or []
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -1033,17 +1044,21 @@ class TripMapPreviewDialog(QWidget):
         self._show_waypoints()
 
     def _show_waypoints(self) -> None:
-        """Draw the trip's waypoint stops next to the caches."""
+        """Draw the trip's waypoint stops next to the caches, and number
+        all stops."""
+        self._map.set_trip_route(self._route)
         self._map.set_extra_waypoints([
             {"lat": s.lat, "lon": s.lon, "prefix": s.prefix,
              "wp_type": s.wp_type, "name": s.name}
             for s in self._waypoints
         ], fit=not self._caches)
 
-    def update_caches(self, caches: list, waypoints: Optional[list] = None) -> None:
+    def update_caches(self, caches: list, waypoints: Optional[list] = None,
+                      route: Optional[list] = None) -> None:
         """Opdater kortet med nye caches — kaldes automatisk fra Trip Planner."""
         self._caches = caches
         self._info_lbl.setText(tr("trip_map_preview_info", count=len(caches)))
         self._map.load_caches(caches)
         self._waypoints = waypoints or []
+        self._route = route or []
         self._show_waypoints()

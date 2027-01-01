@@ -302,7 +302,7 @@ class TestMapPreview:
         shown = []
 
         class FakeWin:
-            def __init__(self, caches, waypoints):
+            def __init__(self, caches, waypoints, route):
                 shown.append(caches)
             def show(self): pass
             def raise_(self): pass
@@ -316,7 +316,7 @@ class TestMapPreview:
         from PySide6.QtWidgets import QApplication
         updated = []
         win = SimpleNamespace(isVisible=lambda: True,
-                              update_caches=lambda c, w: updated.append(c))
+                              update_caches=lambda c, w, r: updated.append(c))
         QApplication.instance()._trip_map_win = win
         dlg._tabs.setCurrentIndex(0)
         dlg._update_preview()

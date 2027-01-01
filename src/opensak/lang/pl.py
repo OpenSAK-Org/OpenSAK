@@ -1960,6 +1960,8 @@ STRINGS: dict[str, str] = {
     "action_trip_add_selected":               "Wybrana skrytka",
     "action_trip_add_filtered":               "Wszystkie skrytki w filtrze",
     "action_trip_add_flagged":                "Oznaczone skrytki w filtrze",
+    "map_trip_mode_tooltip":                  "Tryb wycieczki wł./wył.: klikaj skrytki, aby dodać je do wycieczki lub usunąć",
+    "status_trip_mode_on":                    "Tryb wycieczki: kliknij skrytkę na mapie, aby dodać ją do wycieczki; kliknij ponownie, aby ją usunąć.",
 
     # ── Geocaching.com integration ────────────────────────────────────────────
     "settings_tab_general":         "Ogólne",

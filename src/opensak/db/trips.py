@@ -497,6 +497,29 @@ def _write_trip(conn: sqlite3.Connection, trip: Trip) -> None:
     )
 
 
+def route_points(trip: Trip) -> list[dict[str, Any]]:
+    """The trip's stops for the map: number, coordinates (corrected ones if
+    set) and name, in trip order.
+
+    The number is the stop's place in the trip, as in the planner's table, so
+    a stop that can't be shown (its cache is missing) leaves a gap.
+    """
+    places = _load_places(trip.cache_codes())
+    points = []
+    for number, stop in enumerate(trip.stops, start=1):
+        lat, lon, name = stop.lat, stop.lon, stop.name
+        if stop.is_cache:
+            place = places.get(stop.gc_code)
+            if place is None:
+                continue
+            lat, lon, name = place.lat, place.lon, place.name
+        if not lat or not lon:
+            continue
+        points.append({"number": number, "lat": lat, "lon": lon, "gc_code": stop.gc_code,
+                       "name": name, "is_cache": stop.is_cache})
+    return points
+
+
 def load_caches(gc_codes: Iterable[str]) -> dict[str, Any]:
     """The Cache objects of *gc_codes* by GC code, usable after the session
     is closed: with the user note (corrected coordinates) and the texts, but

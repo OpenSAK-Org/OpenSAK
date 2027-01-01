@@ -124,6 +124,11 @@ class TripStopsTab(QWidget):
     def waypoints(self) -> list[TripStop]:
         return [s for s in self.stops() if not s.is_cache]
 
+    def route(self) -> list[dict]:
+        """The stops for the map's numbers and line."""
+        trip = self._book.current
+        return trips.route_points(trip) if trip else []
+
     def summary(self) -> str:
         # Without the parking areas: they count as their cache.
         waypoints = sum(1 for s in self.stops() if not s.stands_for_cache)

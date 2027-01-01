@@ -1961,6 +1961,8 @@ STRINGS: dict[str, str] = {
     "action_trip_add_selected":               "Ausgewählter Cache",
     "action_trip_add_filtered":               "Alle Caches im Filter",
     "action_trip_add_flagged":                "Markierte Caches im Filter",
+    "map_trip_mode_tooltip":                  "Ausflugsmodus ein/aus: Caches anklicken, um sie zum Ausflug hinzuzufügen oder zu entfernen",
+    "status_trip_mode_on":                    "Ausflugsmodus: Cache auf der Karte anklicken, um ihn hinzuzufügen; nochmals anklicken, um ihn zu entfernen.",
 
     # ── Geocaching.com integration ────────────────────────────────────────────
     "settings_tab_general":         "Allgemein",

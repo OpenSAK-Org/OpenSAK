@@ -1959,6 +1959,8 @@ STRINGS: dict[str, str] = {
     "action_trip_add_selected":               "Vald cache",
     "action_trip_add_filtered":               "Alla cacher i filtret",
     "action_trip_add_flagged":                "Flaggade cacher i filtret",
+    "map_trip_mode_tooltip":                  "Reseläge på/av: klicka på cacher för att lägga till dem i resan eller ta bort dem",
+    "status_trip_mode_on":                    "Reseläge: klicka på en cache på kartan för att lägga till den i resan, klicka igen för att ta bort den.",
 
     # ── Geocaching.com integration ────────────────────────────────────────────
     "settings_tab_general":         "Allmänt",

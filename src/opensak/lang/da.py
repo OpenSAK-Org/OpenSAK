@@ -1959,6 +1959,8 @@ STRINGS: dict[str, str] = {
     "action_trip_add_selected":               "Valgt cache",
     "action_trip_add_filtered":               "Alle caches i filteret",
     "action_trip_add_flagged":                "Caches med flag i filteret",
+    "map_trip_mode_tooltip":                  "Turtilstand til/fra: klik på caches for at tilføje dem til turen eller fjerne dem",
+    "status_trip_mode_on":                    "Turtilstand: klik på en cache på kortet for at tilføje den til turen, og klik igen for at fjerne den.",
 
     # ── Geocaching.com integration ────────────────────────────────────────────
     "settings_tab_general":         "Generelt",

@@ -98,3 +98,42 @@ def test_add_to_trip_from_menu_list_and_details(seeded_window, qtbot):
     assert "Lot" not in [w.name for w in dlg._selected_waypoints]
 
     dlg.close()
+
+
+def test_trip_mode_on_the_map(seeded_window, qtbot):
+    # Clicks add to and remove from the trip, and the numbers follow every
+    # change, wherever it is made.
+    from opensak.db import trips
+
+    window = seeded_window
+    bridge = window._map_widget._bridge
+    codes = [c.gc_code for c in window._cache_table.get_all_caches()]
+
+    def numbered():
+        return [p["gc_code"] for p in window._map_widget._trip_route if p["is_cache"]]
+
+    window._add_to_trip([codes[0]])
+    assert numbered() == []                     # trip mode is off
+    bridge.on_trip_mode_toggled(True)
+    assert numbered() == [codes[0]]
+
+    bridge.on_trip_cache_clicked(codes[1])
+    assert numbered() == codes[:2]
+    assert window._cache_table.selected_cache() is None     # added, not selected
+    bridge.on_trip_cache_clicked(codes[0])
+    assert numbered() == [codes[1]]
+
+    window._open_trip_planner()
+    qtbot.wait(100)
+    dlg = window._trip_planner_win
+    bridge.on_trip_cache_clicked(codes[2])      # works while the planner is open
+    assert [c.gc_code for c in dlg._selected_caches] == codes[1:3]
+    dlg._trip_tab._table.selectAll()
+    dlg._trip_tab._remove_selected()
+    assert trips.load().current.stops == []
+    assert numbered() == []
+    dlg.close()
+
+    window._add_to_trip([codes[0]])
+    bridge.on_trip_mode_toggled(False)
+    assert numbered() == []

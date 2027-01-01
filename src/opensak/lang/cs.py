@@ -1955,6 +1955,8 @@ STRINGS: dict[str, str] = {
     "action_trip_add_selected":               "Vybraná keš",
     "action_trip_add_filtered":               "Všechny keše ve filtru",
     "action_trip_add_flagged":                "Keše s příznakem ve filtru",
+    "map_trip_mode_tooltip":                  "Režim výletu zap./vyp.: kliknutím na keš ji přidáte do výletu nebo odeberete",
+    "status_trip_mode_on":                    "Režim výletu: kliknutím na keš na mapě ji přidáte do výletu, dalším kliknutím ji odeberete.",
 
     # ── Geocaching.com integration ────────────────────────────────────────────
     "settings_tab_general":         "Obecné",
