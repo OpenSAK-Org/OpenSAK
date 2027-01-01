@@ -1363,6 +1363,8 @@ class MapWidget(QWidget):
         # stay on the map when the Waypoints tab is left. None otherwise.
         self._single_cache_wps: Optional[list[dict]] = None
         self._waypoints_tab_open = False
+        self._extra_waypoints: list[dict] = []
+        self._extra_waypoints_fit = False
         self._auto_fit_caches = auto_fit_caches
         self._center = center
         # The drawn shape, kept here so it survives reload_map() (re-sent in
@@ -1480,6 +1482,8 @@ class MapWidget(QWidget):
         if self._pending_caches is not None:
             self._do_load_caches(self._pending_caches)
             self._pending_caches = None
+        if self._extra_waypoints:
+            self._draw_extra_waypoints()
 
         # The shapes live in the page — put them back after a (re)load.
         if self._filter_shape is not None:
@@ -1756,6 +1760,21 @@ class MapWidget(QWidget):
             return
         # Round-trip through json so only well-formed JSON reaches the page.
         self._run_js(f"showWaypointMarkers({_js_arg(json.loads(waypoints_json))})")
+
+    def set_extra_waypoints(self, waypoints: list[dict], fit: bool = False) -> None:
+        """Show *waypoints* next to the loaded caches, for a map without a
+        details panel (the trip preview, #1525). Kept until the page is ready.
+        *fit* zooms to them; otherwise the view stays on the caches."""
+        self._extra_waypoints = waypoints
+        self._extra_waypoints_fit = fit
+        if self._ready:
+            self._draw_extra_waypoints()
+
+    def _draw_extra_waypoints(self) -> None:
+        self._run_js(
+            f"showWaypointMarkers({_js_arg(self._extra_waypoints)}, "
+            f"{_js_arg(not self._extra_waypoints_fit)})"
+        )
 
     def clear_waypoint_markers(self) -> None:
         """Remove all waypoint markers (called when Waypoints tab is left)."""

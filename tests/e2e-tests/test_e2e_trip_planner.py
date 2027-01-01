@@ -23,14 +23,14 @@ def test_trip_planner_opens_from_main_window(seeded_window, qtbot):
     qtbot.wait(50)
 
 
-def test_trip_planner_has_radius_and_route_tabs(seeded_window, qtbot):
-    # The dialog exposes two tabs: Radius and Route.
+def test_trip_planner_has_radius_route_and_trip_tabs(seeded_window, qtbot):
+    # The dialog exposes three tabs: Radius, Route and My trip (#1525).
     window = seeded_window
     window._open_trip_planner()
     qtbot.wait(100)
 
     dlg = window._trip_planner_win
-    assert dlg._tabs.count() == 2
+    assert dlg._tabs.count() == 3
 
     dlg.close()
 
@@ -58,4 +58,43 @@ def test_trip_planner_route_tab_switches(seeded_window, qtbot):
     qtbot.wait(50)
 
     assert dlg._tabs.currentIndex() == 1
+    dlg.close()
+
+
+# ── Adding from the main window (#1525) ───────────────────────────────────────
+
+
+def test_add_to_trip_from_menu_list_and_details(seeded_window, qtbot):
+    # Every way of adding reaches the same trip, and an open planner shows it.
+    from opensak.db import trips
+    from opensak.db.trips import KIND_WAYPOINT, TripStop
+
+    window = seeded_window
+    codes = [c.gc_code for c in window._cache_table.get_all_caches()]
+
+    window._act_trip_add_selected.trigger()     # nothing selected
+    assert trips.load().trips == []
+
+    window._cache_table.trip_add_requested.emit(codes[0])
+    window._cache_table.select_by_gc_code(codes[1])
+    window._act_trip_add_selected.trigger()
+    assert trips.load().current.cache_codes() == codes[:2]
+
+    window._open_trip_planner()
+    qtbot.wait(100)
+    dlg = window._trip_planner_win
+    assert dlg._tabs.currentIndex() == dlg.TAB_TRIP
+
+    window._act_trip_add_filtered.trigger()
+    assert trips.load().current.cache_codes() == codes
+    assert [c.gc_code for c in dlg._selected_caches] == codes
+
+    window._detail_panel.waypoint_trip_requested.emit(
+        TripStop(KIND_WAYPOINT, codes[0], "Lot", "PK", "Parking Area", 55.0, 12.0))
+    assert "Lot" in [w.name for w in dlg._selected_waypoints]
+
+    window._cache_table.trip_remove_requested.emit(codes[0])
+    assert trips.load().current.cache_codes() == codes[1:]
+    assert "Lot" not in [w.name for w in dlg._selected_waypoints]
+
     dlg.close()

@@ -13,10 +13,10 @@ defaults are the export's behaviour before these options existed.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from opensak.utils.timestamps import utc_to_local
 
@@ -193,6 +193,10 @@ class GpxContent:
     # that refresh a cache online lose its corrected coordinates, but keep
     # its child waypoints.
     corrected_final_wp: bool = False
+    # #1525: UserSort by GC code, written instead of the caches' own values: a
+    # trip's export numbers its stops without changing the database. None =
+    # the caches' own. Set by the exporting code, not an export setting.
+    user_sort: Optional[Mapping[str, int]] = field(default=None, hash=False)
 
     def __post_init__(self) -> None:
         if self.children not in CHILDREN_CHOICES:
@@ -222,6 +226,12 @@ class GpxContent:
         if fmt == "gpx":
             return self
         return GpxContent()
+
+    def user_sort_for(self, cache: Any) -> Optional[int]:
+        """The UserSort to write for *cache* (see user_sort)."""
+        if self.user_sort is None:
+            return getattr(cache, "user_sort", None)
+        return self.user_sort.get(cache.gc_code)
 
     def writes_children(self) -> bool:
         return self.children != "none" or self.corrected_final_wp

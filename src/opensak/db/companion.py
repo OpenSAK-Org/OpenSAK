@@ -3,8 +3,8 @@ src/opensak/db/companion.py — the companion database of a cache database.
 
 Every cache database can have a companion: a second SQLite file next to it,
 ``Found.db`` → ``Found.companion.db3``, for data that doesn't belong in the
-main schema — tables of Lua macros, shared by all macros, and later the
-custom fields (#1028). Design: discussion #1034 and plans/companion-database.md.
+main schema — tables of Lua macros, shared by all macros, the custom fields
+(#1028) and the trips (#1525, trips.py). Design: discussion #1034 and plans/companion-database.md.
 
 The ``.db3`` suffix keeps it out of the database scan (db/discover.py looks
 for ``.db``) and away from the macros' file functions, which refuse every
